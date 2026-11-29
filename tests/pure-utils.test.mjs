@@ -104,13 +104,13 @@ test("fileFilters: filters ignored and hidden paths cleanly", () => {
   assert.equal(isNodeVisible("README.md", false), true);
 });
 
-test("mcpPresets: AKBO preset pins akbo-cli@3.2.0 and respects workspacePath", () => {
+test("mcpPresets: AKBO preset pins akbo-cli@3.3.0 and respects workspacePath", () => {
   const presets = buildMcpPresets("C:\\repos\\sample-app");
   const akbo = presets.find((p) => p.id === "akbo");
   assert.ok(akbo, "akbo preset should exist");
   assert.equal(akbo.config.command, "npx");
-  assert.deepEqual(akbo.config.args, ["-y", "akbo-cli@3.2.0", "mcp"]);
-  assert.ok(!akbo.config.args.some((a) => a.includes("@latest") || a.includes("3.1.0")));
+  assert.deepEqual(akbo.config.args, ["-y", "akbo-cli@3.3.0", "mcp"]);
+  assert.ok(!akbo.config.args.some((a) => a.includes("@latest") || a.includes("3.2.0")));
 
   const fsPreset = presets.find((p) => p.id === "filesystem");
   assert.ok(fsPreset);

@@ -232,8 +232,8 @@ fn akbo_manifest_json() -> serde_json::Value {
     serde_json::json!({
         "name": "akbo",
         "displayName": "AKBO Knowledge Oracle & Central Memory Pool",
-        "version": "3.2.0",
-        "description": "Hybrid AST Codebase Knowledge Graph (Semantic TS Program/TypeChecker + WASM tree-sitter), centralized cross-project knowledge pooling, AST-backed convention guardrails, and staged post-conversation memory consolidation ('dreaming')."
+        "version": "3.3.0",
+        "description": "Hybrid AST Codebase Knowledge Graph (Semantic TS Program/TypeChecker + WASM tree-sitter), warm in-memory MCP graph cache with file-level compact context, centralized cross-project knowledge pooling, AST-backed convention guardrails, and staged post-conversation memory consolidation ('dreaming')."
     })
 }
 
@@ -464,7 +464,7 @@ function main() {
   // Run dreaming exclusively in targetProjectPool
   try {
     const stageArg = stageOnly ? ' --stage-only' : ' --auto-approve';
-    const PINNED_PKG = 'akbo-cli@3.2.0';
+    const PINNED_PKG = 'akbo-cli@3.3.0';
     let runner = `npx -y ${PINNED_PKG}`;
 
     try {
@@ -521,7 +521,7 @@ trigger: always_on
 # 🧠 AKBO Centralized Knowledge & Memory Rules
 
 ## 1. Pre-Execution Grounding
-- Before proposing code modifications, investigating unfamiliar project architectures, or querying dependencies, pass the active project workspace root as `dir` when calling `akbo_context`, `akbo_search`, or `akbo_list_invariants` to retrieve the project's Codebase Knowledge Graph (CKG) and approved architectural constraints with 0 token waste.
+- Before proposing code modifications, investigating unfamiliar project architectures, or querying dependencies, pass the active project workspace root as `dir` when calling `akbo_context`, `akbo_search`, or `akbo_list_invariants` to retrieve the project's Codebase Knowledge Graph (CKG) and approved architectural constraints with 0 token waste (`akbo_context` returns compact file-level context from the warm MCP graph cache by default; pass `scope: "symbol"` or `hops: 1` when symbol call/import edges are needed).
 - Never perform speculative raw file grepping if high-level architectural standards exist in the central knowledge pool.
 
 ## 2. Project Analysis & Baseline Knowledge Onboarding
@@ -780,7 +780,7 @@ if (isPluginFallback) {
   env.AKBO_POOL_DIR = pinnedProjectPool;
 }
 
-const PINNED_PKG = 'akbo-cli@3.2.0';
+const PINNED_PKG = 'akbo-cli@3.3.0';
 let command = 'npx';
 let args = pinnedProjectPool
   ? ['-y', PINNED_PKG, 'mcp', workspacePath, '--pool', pinnedProjectPool]
@@ -926,32 +926,33 @@ Use this skill when you want to inspect project architecture invariants, trigger
 ### 1. Memory Consolidation (`/dream`)
 Consolidates recorded observations and recent conversation error traces out-of-band into staged proposals in `.akb/staged/` (default) for review:
 ```powershell
-npx -y akbo-cli@3.2.0 dream --stage-only
-npx -y akbo-cli@3.2.0 dream --list-staged
-npx -y akbo-cli@3.2.0 dream --approve all
+npx -y akbo-cli@3.3.0 dream --stage-only
+npx -y akbo-cli@3.3.0 dream --list-staged
+npx -y akbo-cli@3.3.0 dream --approve all
 ```
 To auto-approve and immediately update the central pool without manual staging:
 ```powershell
-npx -y akbo-cli@3.2.0 dream --auto-approve
+npx -y akbo-cli@3.3.0 dream --auto-approve
 ```
 
 ### 2. Inspect Invariants (`/invariants`)
 Retrieves all approved architecture and development invariants for the active project from the central pool:
 ```powershell
-npx -y akbo-cli@3.2.0 invariants
+npx -y akbo-cli@3.3.0 invariants
 ```
 
 ### 3. Hybrid AST Codebase Knowledge Graph Harvest (`/harvest`)
 Deterministically scans project topology using the Hybrid AST Engine (Semantic TS `ts.Program`/`TypeChecker` + WASM tree-sitter for C#, Java, Python, Rust, Go with comment-stripped regex fallback, 0 LLM tokens) and updates the CKG cache in the central pool:
 ```powershell
-npx -y akbo-cli@3.2.0 harvest .
+npx -y akbo-cli@3.3.0 harvest .
 ```
 
-### 4. Scoped Blast-Radius & Convention Guardrails
-Traces architectural boundaries and cross-file TS `IMPORTS`/`CALLS_SYMBOL` (`scope: all | architectural | symbol` on `akbo_impact`, `file#symbol` disambiguation) before refactoring, and evaluates `ast_query` + diff-aware guardrails:
+### 4. Scoped Blast-Radius, Compact File Context & Convention Guardrails
+Traces architectural boundaries and cross-file TS `IMPORTS`/`CALLS_SYMBOL` (`scope: architectural | symbol | all` on `akbo_context` / `akbo_impact`, `file#symbol` disambiguation, compact file-level aggregation, and warm in-memory MCP graph cache) before refactoring, and evaluates `ast_query` + diff-aware guardrails:
 ```powershell
-npx -y akbo-cli@3.2.0 context <symbol_or_file>
-npx -y akbo-cli@3.2.0 guard <file> -c "<code_or_diff>"
+npx -y akbo-cli@3.3.0 context <symbol_or_file>
+npx -y akbo-cli@3.3.0 context <symbol_or_file> --scope symbol --depth 1
+npx -y akbo-cli@3.3.0 guard <file> -c "<code_or_diff>"
 ```
 "#
 }
@@ -1562,8 +1563,8 @@ mod tests {
     #[test]
     fn test_akbo_on_stop_script_syntax() {
         let on_stop = akbo_on_stop_script();
-        assert!(on_stop.contains("akbo-cli@3.2.0"));
-        assert!(!on_stop.contains("akbo-cli@3.1.0"));
+        assert!(on_stop.contains("akbo-cli@3.3.0"));
+        assert!(!on_stop.contains("akbo-cli@3.2.0"));
         assert!(on_stop.contains("dream \"${workspacePath}\""));
         assert!(on_stop.contains("payload.continuationActive || payload.continuation_active"));
         assert!(on_stop.contains("process.stdout.write('{}')"));
@@ -1579,7 +1580,7 @@ mod tests {
     fn test_akbo_manifest_and_rules_contracts() {
         let manifest = akbo_manifest_json();
         assert_eq!(manifest.get("name").and_then(|v| v.as_str()), Some("akbo"));
-        assert_eq!(manifest.get("version").and_then(|v| v.as_str()), Some("3.2.0"));
+        assert_eq!(manifest.get("version").and_then(|v| v.as_str()), Some("3.3.0"));
         assert!(manifest.get("skills").is_none(), "skills should be auto-discovered by agy");
         assert!(manifest.get("rules").is_none(), "rules should be auto-discovered by agy");
         assert!(manifest.get("mcpServers").is_none(), "mcpServers should be auto-discovered by agy");
@@ -1590,19 +1591,23 @@ mod tests {
         assert!(rules.contains("`finding`"));
         assert!(rules.contains("local+pool"));
         assert!(rules.contains("as `dir`"));
+        assert!(rules.contains("compact file-level context"));
+        assert!(rules.contains("warm MCP graph cache"));
         assert!(!rules.contains("`content`: Concrete technical description"));
 
         let skill = akbo_skill_markdown();
-        assert!(skill.contains("akbo-cli@3.2.0"));
-        assert!(!skill.contains("akbo-cli@3.1.0"));
+        assert!(skill.contains("akbo-cli@3.3.0"));
+        assert!(skill.contains("--scope symbol --depth 1"));
+        assert!(skill.contains("warm in-memory MCP graph cache"));
+        assert!(!skill.contains("akbo-cli@3.2.0"));
         assert!(!skill.contains("@latest"));
     }
 
     #[test]
     fn test_akbo_mcp_wrapper_syntax() {
         let mcp = akbo_mcp_script();
-        assert!(mcp.contains("akbo-cli@3.2.0"));
-        assert!(!mcp.contains("akbo-cli@3.1.0"));
+        assert!(mcp.contains("akbo-cli@3.3.0"));
+        assert!(!mcp.contains("akbo-cli@3.2.0"));
         assert!(!mcp.contains("@latest"));
         assert!(mcp.contains("AKBO_CENTRAL_POOL_DIR"));
         assert!(mcp.contains("isPluginFallback"));
@@ -1888,7 +1893,7 @@ process.stdin.on('data', (chunk) => {
     }
 
     #[test]
-    fn test_write_builtin_akbo_plugin_bundle_generates_3_2_0_and_preserves_pool_config() {
+    fn test_write_builtin_akbo_plugin_bundle_generates_3_3_0_and_preserves_pool_config() {
         let fake_home = std::env::temp_dir().join(format!(
             "gemini_desktop_akbo_bundle_test_{}",
             uuid::Uuid::new_v4()
@@ -1904,15 +1909,16 @@ process.stdin.on('data', (chunk) => {
         let manifest_raw = std::fs::read_to_string(plugin_dir.join("plugin.json")).unwrap();
         let manifest: serde_json::Value = serde_json::from_str(&manifest_raw).unwrap();
         assert_eq!(manifest["name"], "akbo");
-        assert_eq!(manifest["version"], "3.2.0");
+        assert_eq!(manifest["version"], "3.3.0");
         assert!(manifest["description"].as_str().unwrap_or("").contains("TypeChecker"));
+        assert!(manifest["description"].as_str().unwrap_or("").contains("MCP graph cache"));
         assert!(manifest.get("skills").is_none());
         assert!(manifest.get("rules").is_none());
         assert!(manifest.get("mcpServers").is_none());
 
         let mcp_js = std::fs::read_to_string(plugin_dir.join("mcp.cjs")).unwrap();
-        assert!(mcp_js.contains("akbo-cli@3.2.0"));
-        assert!(!mcp_js.contains("akbo-cli@3.1.0"));
+        assert!(mcp_js.contains("akbo-cli@3.3.0"));
+        assert!(!mcp_js.contains("akbo-cli@3.2.0"));
 
         let mcp_cfg: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(plugin_dir.join("mcp_config.json")).unwrap(),
@@ -1931,8 +1937,8 @@ process.stdin.on('data', (chunk) => {
         );
 
         let on_stop_js = std::fs::read_to_string(plugin_dir.join("hooks").join("on-stop.cjs")).unwrap();
-        assert!(on_stop_js.contains("akbo-cli@3.2.0"));
-        assert!(!on_stop_js.contains("akbo-cli@3.1.0"));
+        assert!(on_stop_js.contains("akbo-cli@3.3.0"));
+        assert!(!on_stop_js.contains("akbo-cli@3.2.0"));
 
         let rules_md = std::fs::read_to_string(plugin_dir.join("rules").join("AGENTS.md")).unwrap();
         assert!(rules_md.contains("akbo_upsert_units"));
@@ -1940,8 +1946,8 @@ process.stdin.on('data', (chunk) => {
 
         let skill_md =
             std::fs::read_to_string(plugin_dir.join("skills").join("akbo").join("SKILL.md")).unwrap();
-        assert!(skill_md.contains("akbo-cli@3.2.0"));
-        assert!(!skill_md.contains("akbo-cli@3.1.0"));
+        assert!(skill_md.contains("akbo-cli@3.3.0"));
+        assert!(!skill_md.contains("akbo-cli@3.2.0"));
 
         // Default akbo_pool.json created with stageOnly: true
         let pool_cfg_path = fake_home.join(".gemini").join("config").join("akbo_pool.json");

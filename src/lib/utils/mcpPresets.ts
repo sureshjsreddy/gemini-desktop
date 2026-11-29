@@ -82,7 +82,7 @@ export function buildMcpPresets(workspacePath?: string): McpPreset[] {
       config: {
         key: "akbo",
         command: "npx",
-        args: ["-y", "akbo-cli@3.2.0", "mcp"],
+        args: ["-y", "akbo-cli@3.3.0", "mcp"],
         env: {},
       },
     },

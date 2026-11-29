@@ -77,7 +77,7 @@
       id: "akbo",
       name: "AKBO Knowledge Oracle & Central Memory Pool",
       category: "Knowledge & Memory",
-      description: "Structural Codebase Knowledge Graph (CKG), centralized cross-project memory pooling, and staged post-turn consolidation ('dreaming').",
+      description: "Hybrid AST Codebase Knowledge Graph (CKG) with warm MCP cache, centralized cross-project memory pooling, and staged post-turn consolidation ('dreaming').",
       skills: ["akbo"],
     },
     {

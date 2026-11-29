@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.13.1] - 2026-11-29
+
+### Changed
+- **AKBO CLI v3.3.0 Upgrade (`plugins.rs`, `mcpPresets.ts`, `PluginsModal.svelte`)**:
+  - Updated the built-in AKBO plugin installer manifest (`version: "3.3.0"`, updated description for warm in-memory MCP graph caching and file-level compact context), `mcp.cjs` launcher, `hooks/on-stop.cjs`, generated `rules/AGENTS.md` (documenting compact file-level `akbo_context` defaults and `scope: "symbol"` / `hops: 1` edge expansion), and generated `skills/akbo/SKILL.md` (`akbo_skill_markdown` with `--scope symbol --depth 1` and warm MCP graph cache guidance) to pin `akbo-cli@3.3.0`.
+  - Updated the 1-click **AKBO AI Knowledge & Dreaming** preset in `src/lib/utils/mcpPresets.ts` to `npx -y akbo-cli@3.3.0 mcp` and refreshed the curated `akbo` catalog description in `src/lib/components/PluginsModal.svelte`.
+
+### Verification & Knowledge Base
+- Updated Rust unit tests in `src-tauri/src/commands/plugins.rs` (`test_akbo_on_stop_script_syntax`, `test_akbo_manifest_and_rules_contracts`, `test_akbo_mcp_wrapper_syntax`, `test_write_builtin_akbo_plugin_bundle_generates_3_3_0_and_preserves_pool_config`) and frontend preset tests in `tests/pure-utils.test.mjs` (**11/11** JS/TS suites & **155/155** Rust tests).
+- Updated Knowledge Units [`PROD-PLUGIN-001.yaml`](knowledge/product/PROD-PLUGIN-001.yaml) (v1.6.0), [`DEV-TEST-001.yaml`](knowledge/development/DEV-TEST-001.yaml) (v1.12.0), [`knowledge/index.yaml`](knowledge/index.yaml), and `README.md`, verified via `npx -y akbo-cli@3.3.0 validate .` (**30 units**).
+
 ## [0.13.0] - 2026-11-28
 
 ### Added & Redesigned
