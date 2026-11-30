@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.14.0] - 2026-12-01
+
+### Added & Changed
+- **AKBO CLI v3.5.0 Upgrade & Outdated Offline-Runtime Detection (`plugins.rs`, `PluginsModal.svelte`, `mcpPresets.ts`)**:
+  - Upgraded the built-in `akbo` plugin manifest (`version: "3.5.0"`, `AKBO_CLI_VERSION`, updated description for incremental `ts.Program`/`TypeChecker` AST reuse and filtered 5-minute watched `McpGraphCache`), local offline installer (`install_akbo_cli_local_internal`), launchers (`mcp.cjs`, `cli.cjs`, `hooks/on-stop.cjs`, `hooks/on-session-start.cjs`), `skills/akbo/SKILL.md`, and 1-click MCP preset (`PINNED_AKBO_CLI_VERSION` in `src/lib/utils/mcpPresets.ts`) to pin `akbo-cli@3.5.0`.
+  - Added version-mismatch detection (`isAkboCliVersionOutdated`) in `mcpPresets.ts` / `PluginsModal.svelte` so existing local `plugins/akbo/node_modules/akbo-cli` installs older than `v3.5.0` display an amber update badge (`Offline CLI v<ver> (Update)`) and an `Update to v3.5.0` action button.
+- **AKBO CLI v3.4.0 Corporate No-MCP CLI Fallback (`plugins.rs`, `PluginsModal.svelte`, `lib.rs`, `types.ts`)**:
+  - Upgraded launchers (`mcp.cjs`, `hooks/on-stop.cjs`), and 1-click MCP preset to check plugin-local `node_modules/akbo-cli/dist/cli.js` and global `akbo` binaries before falling back to `npx`.
+  - Added `cli.cjs` (`akbo_cli_script`) to the AKBO plugin bundle, forwarding `AKBO_DISALLOW_DIRS` and `--central` so every fallback CLI call (`search`, `impact`, `context --raw`, `harvest --summary --no-write-skeleton`, `invariants`, `guard`, `observe`, `upsert --from-file`, `dream`, `pool-sync`) preserves Central Pool Isolation with zero `.akb/` workspace pollution.
+  - Added `hooks/on-session-start.cjs` (`SessionStart` hook in `hooks.json`) to mirror repo-local `knowledge/` on turn 1 even when MCP never launches (without calling `npx`) and inject a compact fallback path/writability notice.
+  - Kept `rules/AGENTS.md` lean with a 3-line **Transport Mode (MCP vs. No-MCP CLI Fallback)** rule while placing the full 1:1 MCP-to-CLI mapping table, Windows PowerShell `--from-file` pattern, and sandbox boundary notes into `skills/akbo/SKILL.md`.
+  - Added `cliOnlyMode` (`~/.gemini/config/akbo_pool.json` + `sync_akbo_mcp_config_file` omitting `mcp_config.json`), `get_akbo_cli_status` / `get_akbo_cli_status_for_home`, `install_akbo_cli_local`, BAIC policy diagnostics banner, offline CLI status pill, and **Install Offline CLI** / **CLI-Only Mode** controls in `PluginsModal.svelte`.
+
+### Verification & Knowledge Base
+- Added/updated Rust unit tests in `src-tauri/src/commands/plugins.rs` (including runtime tests for `cli.cjs` `--central`/skip flags, `on-session-start.cjs`, `cliOnlyMode`, `get_akbo_cli_status_for_home`, and `3.5.0` bundle contracts — **156/156** Rust tests) and `tests/pure-utils.test.mjs` (`mcpPresets` + `isAkboCliVersionOutdated` — **11/11** frontend suites), validated with `npm run check`, `npm test`, `cargo test --lib`, `npx -y akbo-cli@3.5.0 validate .`, and `npm run tauri build`.
+- Updated [`PROD-PLUGIN-001.yaml`](knowledge/product/PROD-PLUGIN-001.yaml) (v1.8.0), [`DEV-TEST-001.yaml`](knowledge/development/DEV-TEST-001.yaml) (v1.14.0), [`knowledge/index.yaml`](knowledge/index.yaml), and `README.md`.
+
+---
+
 ## [0.13.1] - 2026-11-29
 
 ### Changed

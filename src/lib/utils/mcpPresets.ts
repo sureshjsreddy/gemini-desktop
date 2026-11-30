@@ -1,3 +1,5 @@
+export const PINNED_AKBO_CLI_VERSION = "3.5.0";
+
 export interface McpPreset {
   id: string;
   label: string;
@@ -10,6 +12,17 @@ export interface McpPreset {
     env: Record<string, string>;
     cwd?: string;
   };
+}
+
+/**
+ * Returns true when an offline plugin-local akbo-cli install exists at an older/different version than expected.
+ */
+export function isAkboCliVersionOutdated(
+  status?: { localInstalled: boolean; localVersion?: string | null } | null,
+  expectedVersion: string = PINNED_AKBO_CLI_VERSION,
+): boolean {
+  if (!status?.localInstalled || !status.localVersion) return false;
+  return status.localVersion.trim() !== expectedVersion;
 }
 
 /**
@@ -82,7 +95,7 @@ export function buildMcpPresets(workspacePath?: string): McpPreset[] {
       config: {
         key: "akbo",
         command: "npx",
-        args: ["-y", "akbo-cli@3.3.0", "mcp"],
+        args: ["-y", `akbo-cli@${PINNED_AKBO_CLI_VERSION}`, "mcp"],
         env: {},
       },
     },

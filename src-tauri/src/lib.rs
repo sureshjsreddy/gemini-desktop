@@ -140,7 +140,9 @@ pub fn run() {
             create_custom_plugin,
             open_plugin_directory,
             get_akbo_pool_config,
-            save_akbo_pool_config
+            save_akbo_pool_config,
+            get_akbo_cli_status,
+            install_akbo_cli_local
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

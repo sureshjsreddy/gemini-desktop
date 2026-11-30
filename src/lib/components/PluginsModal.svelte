@@ -7,6 +7,8 @@
     AgyPluginValidationResult,
     CreateCustomPluginRequest,
     AkboPoolConfig,
+    AkboCliInstallStatus,
+    McpRuntimeDiagnostics,
   } from "$lib/types";
   import { dialogManager } from "$lib/dialog.svelte";
   import {
@@ -30,6 +32,7 @@
     AlertCircle,
   } from "lucide-svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
+  import { PINNED_AKBO_CLI_VERSION, isAkboCliVersionOutdated } from "$lib/utils/mcpPresets";
 
   let {
     isOpen = false,
@@ -58,7 +61,15 @@
   let isPoolConfigOpen = $state(false);
   let akboPoolDir = $state("");
   let akboStageOnly = $state(true);
+  let akboCliOnlyMode = $state(false);
+  let initialAkboCliOnlyMode = $state(false);
   let isSavingPoolConfig = $state(false);
+  let akboCliStatus = $state<AkboCliInstallStatus | null>(null);
+  let isInstallingAkboCli = $state(false);
+  let mcpDiagnostics = $state<McpRuntimeDiagnostics | null>(null);
+
+  const AKBO_CLI_VERSION = PINNED_AKBO_CLI_VERSION;
+  let isLocalAkboOutdated = $derived(isAkboCliVersionOutdated(akboCliStatus, AKBO_CLI_VERSION));
 
   // Create plugin form state
   let formName = $state("");
@@ -77,7 +88,7 @@
       id: "akbo",
       name: "AKBO Knowledge Oracle & Central Memory Pool",
       category: "Knowledge & Memory",
-      description: "Hybrid AST Codebase Knowledge Graph (CKG) with warm MCP cache, centralized cross-project memory pooling, and staged post-turn consolidation ('dreaming').",
+      description: `Hybrid AST Codebase Knowledge Graph (CKG) with incremental TS AST reuse, filtered 5m MCP cache, No-MCP CLI fallback (cli.cjs, --central, search, impact, pool-sync via akbo-cli@${AKBO_CLI_VERSION}), centralized cross-project memory pooling, and staged post-turn consolidation ('dreaming').`,
       skills: ["akbo"],
     },
     {
@@ -147,8 +158,41 @@
       const cfg = await invoke<AkboPoolConfig>("get_akbo_pool_config");
       akboPoolDir = cfg.centralPoolDir;
       akboStageOnly = cfg.stageOnly;
+      akboCliOnlyMode = Boolean(cfg.cliOnlyMode);
+      initialAkboCliOnlyMode = Boolean(cfg.cliOnlyMode);
     } catch (e: any) {
       console.error("Failed to load AKBO pool config:", e);
+    }
+  }
+
+  async function loadAkboEnvironmentStatus() {
+    if (activeEngine !== "agy") return;
+    const [cliRes, diagRes] = await Promise.allSettled([
+      invoke<AkboCliInstallStatus>("get_akbo_cli_status"),
+      invoke<McpRuntimeDiagnostics>("diagnose_mcp_runtime", { engine: "agy" }),
+    ]);
+    if (cliRes.status === "fulfilled") {
+      akboCliStatus = cliRes.value;
+    }
+    if (diagRes.status === "fulfilled") {
+      mcpDiagnostics = diagRes.value;
+    }
+  }
+
+  async function handleInstallAkboCliLocal() {
+    isInstallingAkboCli = true;
+    statusMessage = {
+      text: `Installing akbo-cli@${AKBO_CLI_VERSION} locally into AKBO plugin for offline CLI & hook execution...`,
+      type: "info",
+    };
+    try {
+      const res = await invoke<AgyPluginOpResult>("install_akbo_cli_local");
+      statusMessage = { text: res.message, type: res.success ? "success" : "error" };
+      await loadAkboEnvironmentStatus();
+    } catch (e: any) {
+      statusMessage = { text: `Failed to install local akbo-cli: ${e}`, type: "error" };
+    } finally {
+      isInstallingAkboCli = false;
     }
   }
 
@@ -163,11 +207,18 @@
         config: {
           centralPoolDir: akboPoolDir.trim(),
           stageOnly: akboStageOnly,
+          cliOnlyMode: akboCliOnlyMode,
         },
       });
       if (res.success) {
+        const cliModeChanged = akboCliOnlyMode !== initialAkboCliOnlyMode;
+        initialAkboCliOnlyMode = akboCliOnlyMode;
         statusMessage = { text: res.message, type: "success" };
         isPoolConfigOpen = false;
+        if (cliModeChanged) {
+          await invoke("restart_gemini_session").catch(() => {});
+          await loadPlugins();
+        }
       } else {
         statusMessage = { text: res.message, type: "error" };
       }
@@ -182,6 +233,7 @@
     if (isOpen) {
       loadPlugins();
       loadAkboPoolConfig();
+      loadAkboEnvironmentStatus();
     }
   });
 
@@ -248,6 +300,7 @@
         customInstallTarget = "";
         await invoke("restart_gemini_session").catch(() => {});
         await loadPlugins();
+        await loadAkboEnvironmentStatus();
         activeTab = "installed";
       } else {
         statusMessage = { text: res.message, type: "error" };
@@ -612,6 +665,19 @@
                       </div>
                     </div>
 
+                    {#if plugin.name === "akbo" && (mcpDiagnostics?.admin_blocked || akboCliOnlyMode)}
+                      <div class="px-3 py-2 rounded-lg text-[11px] flex items-start gap-2 {mcpDiagnostics?.admin_blocked ? 'bg-amber-500/10 border border-amber-500/25 text-amber-300' : 'bg-sky-500/10 border border-sky-500/25 text-sky-300'}">
+                        <AlertCircle size={13} class="shrink-0 mt-0.5 {mcpDiagnostics?.admin_blocked ? 'text-amber-400' : 'text-sky-400'}" />
+                        <span>
+                          {#if mcpDiagnostics?.admin_blocked}
+                            <strong>MCP Blocked by BAIC Admin Controls:</strong> Antigravity policy restricts MCP tools. AKBO automatically operates via <code class="font-mono">cli.cjs</code> + <code class="font-mono">SessionStart</code>/<code class="font-mono">Stop</code> hooks (<code class="font-mono">akbo-cli@{AKBO_CLI_VERSION}</code>).
+                          {:else}
+                            <strong>CLI-Only Mode Active:</strong> <code class="font-mono">mcp_config.json</code> is omitted; AKBO runs via <code class="font-mono">cli.cjs</code> + <code class="font-mono">SessionStart</code>/<code class="font-mono">Stop</code> hooks.
+                          {/if}
+                        </span>
+                      </div>
+                    {/if}
+
                     <!-- Component Pills & Actions -->
                     <div class="pt-2 border-t border-subtle/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <div class="flex flex-wrap items-center gap-2">
@@ -636,6 +702,31 @@
                             <Shield size={11} class="text-sky-400" />
                             <span>Rules</span>
                           </span>
+                        {/if}
+                        {#if plugin.name === "akbo" && akboCliStatus}
+                          <Tooltip
+                            text={akboCliStatus.localInstalled
+                              ? isLocalAkboOutdated
+                                ? `Local plugin runtime is v${akboCliStatus.localVersion}; update to v${AKBO_CLI_VERSION} in Configure Pool`
+                                : `Offline plugin runtime ready (v${akboCliStatus.localVersion || AKBO_CLI_VERSION})`
+                              : akboCliStatus.globalAkboAvailable
+                                ? "Using global akbo binary on PATH"
+                                : "No local or global akbo binary found; falls back to npx (requires npm registry access)"}
+                            position="top"
+                          >
+                            <span class="flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-elevated border border-subtle {akboCliStatus.localInstalled ? (isLocalAkboOutdated ? 'text-amber-300' : 'text-emerald-400') : akboCliStatus.globalAkboAvailable ? 'text-sky-400' : 'text-amber-300'}">
+                              <CheckCircle2 size={11} />
+                              <span>
+                                {#if akboCliStatus.localInstalled}
+                                  Offline CLI {akboCliStatus.localVersion ? `v${akboCliStatus.localVersion}` : 'Ready'}{isLocalAkboOutdated ? ' (Update)' : ''}
+                                {:else if akboCliStatus.globalAkboAvailable}
+                                  Global CLI
+                                {:else}
+                                  CLI via npx
+                                {/if}
+                              </span>
+                            </span>
+                          </Tooltip>
                         {/if}
                       </div>
 
@@ -745,6 +836,59 @@
                             <span
                               class="absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full bg-white transition-transform {akboStageOnly ? 'translate-x-3.5' : 'translate-x-0'}"
                             ></span>
+                          </button>
+                        </div>
+
+                        <div class="flex items-center justify-between pt-1">
+                          <div class="text-[11px]">
+                            <span class="font-medium text-primary-theme">CLI-Only Mode (Disable MCP server)</span>
+                            <p class="text-muted-theme text-[10px]">When ON, omits <code class="text-[10px]">mcp_config.json</code> so Antigravity skips MCP preloading (recommended when BAIC blocks MCP) and uses <code class="text-[10px]">cli.cjs</code> + Hooks exclusively.</p>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label="Toggle CLI-only mode"
+                            aria-checked={akboCliOnlyMode}
+                            onclick={() => (akboCliOnlyMode = !akboCliOnlyMode)}
+                            class="w-8 h-4.5 rounded-full transition-colors relative cursor-pointer {akboCliOnlyMode ? 'bg-accent-theme' : 'bg-surface border border-subtle'}"
+                          >
+                            <span
+                              class="absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full bg-white transition-transform {akboCliOnlyMode ? 'translate-x-3.5' : 'translate-x-0'}"
+                            ></span>
+                          </button>
+                        </div>
+
+                        <div class="pt-2 border-t border-subtle/60 flex flex-wrap items-center justify-between gap-2">
+                          <div class="text-[11px]">
+                            <span class="font-medium text-primary-theme">Offline Plugin CLI Runtime (<code class="text-xs">akbo-cli@{AKBO_CLI_VERSION}</code>)</span>
+                            <p class="text-muted-theme text-[10px]">
+                              {#if akboCliStatus?.localInstalled && isLocalAkboOutdated}
+                                Local plugin runtime is <code class="text-[10px]">v{akboCliStatus.localVersion}</code> — update to <code class="text-[10px]">v{AKBO_CLI_VERSION}</code> for incremental TS AST &amp; filtered cache improvements.
+                              {:else if akboCliStatus?.localInstalled}
+                                Installed locally in plugin (<code class="text-[10px]">v{akboCliStatus.localVersion || AKBO_CLI_VERSION}</code>) — zero <code class="text-[10px]">npx</code> or proxy calls needed.
+                              {:else}
+                                Install once into <code class="text-[10px]">plugins/akbo/node_modules</code> for offline/proxy-free <code class="text-[10px]">cli.cjs</code> and hook execution.
+                              {/if}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onclick={handleInstallAkboCliLocal}
+                            disabled={isInstallingAkboCli || isSubmitting}
+                            class="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-theme-default text-xs font-medium text-primary-theme transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+                          >
+                            <Download size={12} class={isInstallingAkboCli ? "animate-spin text-accent-theme" : "text-accent-theme"} />
+                            <span>
+                              {#if isInstallingAkboCli}
+                                Installing...
+                              {:else if isLocalAkboOutdated}
+                                Update to v{AKBO_CLI_VERSION}
+                              {:else if akboCliStatus?.localInstalled}
+                                Reinstall Offline CLI
+                              {:else}
+                                Install Offline CLI
+                              {/if}
+                            </span>
                           </button>
                         </div>
 

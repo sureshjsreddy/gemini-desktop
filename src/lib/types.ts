@@ -579,6 +579,24 @@ export interface CreateCustomPluginRequest {
 export interface AkboPoolConfig {
   centralPoolDir: string;
   stageOnly: boolean;
+  cliOnlyMode?: boolean;
+}
+
+export interface AkboCliInstallStatus {
+  localInstalled: boolean;
+  localVersion?: string | null;
+  globalAkboAvailable: boolean;
+  pluginDir: string;
+}
+
+export interface McpRuntimeDiagnostics {
+  engine: string;
+  active_servers: string[];
+  preloaded_count: number | null;
+  admin_blocked: boolean;
+  preload_timeout: boolean;
+  server_errors: string[];
+  latest_log_path: string | null;
 }
 
 
