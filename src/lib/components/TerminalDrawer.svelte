@@ -309,13 +309,23 @@
             </button>
           </Tooltip>
 
-          <Tooltip text="Antigravity Agent Personas" subtext="List available agent personas configured for agy --agent" position="bottom">
+          <Tooltip text="Antigravity Agent Personas" subtext="Inspect agent persona flags and usage for agy --agent" position="bottom">
             <button
               type="button"
-              onclick={() => executeCommand("agy agent list")}
+              onclick={() => executeCommand("agy agent")}
               class="px-2 py-1 rounded text-[11px] text-purple-300 hover:text-purple-200 hover:bg-purple-900/30 border border-purple-500/20 flex items-center gap-1 transition-colors cursor-pointer"
             >
               <span>agy agents</span>
+            </button>
+          </Tooltip>
+
+          <Tooltip text="Antigravity Quota Usage" subtext="Show 5-hour and weekly account quota limits" position="bottom">
+            <button
+              type="button"
+              onclick={() => executeCommand("agy usage")}
+              class="px-2 py-1 rounded text-[11px] text-purple-300 hover:text-purple-200 hover:bg-purple-900/30 border border-purple-500/20 flex items-center gap-1 transition-colors cursor-pointer"
+            >
+              <span>agy usage</span>
             </button>
           </Tooltip>
 

@@ -135,13 +135,22 @@ impl CliEngineAdapter for AgyEngineAdapter {
                     }],
                 },
             ],
-            extra_slash_commands: vec![EngineSlashCommandMeta {
-                id: "plugins".to_string(),
-                label: "/plugins".to_string(),
-                title: "Antigravity Plugins & Skills".to_string(),
-                description: "Open Antigravity plugins hub, install extensions, or import from Gemini/Claude".to_string(),
-                category: "tool".to_string(),
-            }],
+            extra_slash_commands: vec![
+                EngineSlashCommandMeta {
+                    id: "plugins".to_string(),
+                    label: "/plugins".to_string(),
+                    title: "Antigravity Plugins & Skills".to_string(),
+                    description: "Open Antigravity plugins hub, install extensions, or import from Gemini/Claude".to_string(),
+                    category: "tool".to_string(),
+                },
+                EngineSlashCommandMeta {
+                    id: "usage".to_string(),
+                    label: "/usage".to_string(),
+                    title: "Account Quota & Limits".to_string(),
+                    description: "Inspect Antigravity 5-hour and weekly quota limits (agy usage)".to_string(),
+                    category: "tool".to_string(),
+                },
+            ],
         }
     }
 
@@ -317,5 +326,9 @@ mod tests {
 
         let ws_mcp = adapter.resolve_mcp_config_path(Some("C:\\Work\\Proj")).unwrap();
         assert!(ws_mcp.ends_with(".agents\\mcp_config.json") || ws_mcp.ends_with(".agents/mcp_config.json"));
+
+        let desc = adapter.static_descriptor();
+        assert!(desc.extra_slash_commands.iter().any(|c| c.id == "plugins"));
+        assert!(desc.extra_slash_commands.iter().any(|c| c.id == "usage"));
     }
 }

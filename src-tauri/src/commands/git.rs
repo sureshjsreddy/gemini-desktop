@@ -1455,6 +1455,27 @@ pub fn generate_commit_message_with_llm(
     generate_commit_message_with_llm_for_engine("gemini", ws_path, full_diff, context_hint)
 }
 
+pub fn build_agy_commit_print_args(prompt: &str) -> Vec<String> {
+    let mut arg_prompt = prompt.to_string();
+    if arg_prompt.len() > 6000 {
+        let mut end = 6000;
+        while end > 0 && !arg_prompt.is_char_boundary(end) {
+            end -= 1;
+        }
+        arg_prompt.truncate(end);
+        arg_prompt.push_str("\n... [diff truncated]");
+    }
+    vec![
+        "-p".to_string(),
+        arg_prompt,
+        "--disable-slash-commands".to_string(),
+        "--print-timeout".to_string(),
+        "10s".to_string(),
+        "--output-format".to_string(),
+        "text".to_string(),
+    ]
+}
+
 pub fn generate_commit_message_with_llm_for_engine(
     engine: &str,
     ws_path: &Path,
@@ -1545,6 +1566,10 @@ Git Diff:\n{}",
             );
             crate::process_manager::ProcessSupervisor::build_cli_command(&bin, &args)
         }
+    } else if adapter.id() == "agy" {
+        let args = build_agy_commit_print_args(&prompt);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        crate::process_manager::ProcessSupervisor::build_cli_command(&bin, &arg_refs)
     } else {
         // Keep CLI argument size safely below Windows CreateProcess limits
         let mut arg_prompt = prompt.clone();
@@ -2278,5 +2303,20 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_build_agy_commit_print_args_flags_and_truncation() {
+        let short_args = build_agy_commit_print_args("Summarize diff");
+        assert!(short_args.contains(&"--disable-slash-commands".to_string()));
+        assert!(short_args.windows(2).any(|w| w == ["--print-timeout", "10s"]));
+        assert!(short_args.windows(2).any(|w| w == ["--output-format", "text"]));
+        assert_eq!(short_args[0], "-p");
+        assert_eq!(short_args[1], "Summarize diff");
+
+        let unicode_prompt = "🎉".repeat(2000); // 8000 bytes
+        let long_args = build_agy_commit_print_args(&unicode_prompt);
+        assert!(long_args[1].ends_with("\n... [diff truncated]"));
+        assert!(long_args[1].len() < 6050);
     }
 }

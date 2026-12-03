@@ -3,7 +3,7 @@ type: product_standard
 title: Dual-Engine Setup, In-App Upgrades, Dual Auth & CrowdStrike EDR Safe Execution Standard
 domain: product
 status: approved
-version: 1.4.0
+version: 1.5.0
 authority:
   level: official
   confidence: high
@@ -35,6 +35,8 @@ do:
   - "Enforce the 3-Tier Enterprise Working Directory Hierarchy for process execution and diagnostics: Priority 1 = User's Active Project Workspace; Priority 2 = User Home Directory (`%USERPROFILE%`, e.g. `C:\\Users\\<username>`); Priority 3 = LocalAppData persistent directory (`%LOCALAPPDATA%\\GeminiDesktop`)."
   - "Perform lightweight diagnostic pings (`gemini --skip-trust -p \"Respond with 'OK'\" --model <selected_model> --output-format text`) defaulting to `gemini-3.8-flash` (or `auto`) rather than deprecated `gemini-2.5-flash`, with structured diagnostic reporting, timing latency in milliseconds and mapping API errors (missing keys, invalid credentials, disabled Vertex AI API, quota exhaustion, deprecated model) into actionable recommendations."
   - "Support dynamic model discovery via `discover_gemini_models`: route to `agy models` when `agy` is active and `gemini models` when `gemini` is active, allowing users to query live available models and context limits directly from the CLI."
+  - "Harden `test_agy_cli` live probes using `build_agy_live_probe_args` (`--disable-slash-commands`, `--print-timeout 15s`, `--output-format json`) and `parse_agy_probe_json_result`, classifying HTTP `403` (forbidden/suspended), HTTP `407` (proxy authentication required), `401`, `402`, and `--print-timeout` failures."
+  - "Display live Antigravity account quota and rate windows (`get_agy_usage` via `agy usage --json`) in `CliSetupModal.svelte` (5-hour and weekly buckets with reset times, Refresh control, empty state, and last-known snapshot fallback when refresh fails)."
   - "Eliminate external shell process spawning during environment diagnostics: read Windows User PATH directly from the Windows Registry (`HKCU\\Environment\\Path`) via native Win32 APIs (`RegOpenKeyExW`, `RegQueryValueExW`) instead of spawning `powershell.exe`, check Google Cloud CLI config directly on disk instead of invoking `where.exe gcloud`, and use an in-memory thread-safe cache (`CLI_PATH_CACHE`) to avoid repeated `where.exe` child process forks when opening CLI Setup or Settings."
   - "Set Windows `CREATE_NO_WINDOW` (creation flag `0x08000000`) on all background child process commands to prevent command prompt window flickering during CLI verification pings."
 

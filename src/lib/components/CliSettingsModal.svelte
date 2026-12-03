@@ -4,7 +4,10 @@
     GlobalCliSettings,
     SaveGlobalCliSettingsPayload,
     CliEngine,
+    AgyConversationsListResult,
+    AgyConversationOpResult,
   } from "$lib/types";
+  import { dialogManager } from "$lib/dialog.svelte";
   import {
     Sliders,
     Zap,
@@ -18,6 +21,9 @@
     FolderOpen,
     Copy,
     AlertCircle,
+    Database,
+    Trash2,
+    Minimize2,
   } from "lucide-svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
   import EngineSwitcher from "$lib/components/EngineSwitcher.svelte";
@@ -32,8 +38,16 @@
     onClose: () => void;
   } = $props();
 
-  type TabType = "general" | "raw";
+  type TabType = "general" | "storage" | "raw";
   let activeTab = $state<TabType>("general");
+
+  // Trajectory Storage State (agy conversations)
+  let convSort = $state<"size" | "age">("size");
+  let convLimit = $state(50);
+  let convData = $state<AgyConversationsListResult | null>(null);
+  let isLoadingConvs = $state(false);
+  let isMutatingConvs = $state(false);
+  let convActionResult = $state<AgyConversationOpResult | null>(null);
 
   let isLoading = $state(false);
   let isSaving = $state(false);
@@ -99,10 +113,93 @@
       ]);
       syncSettingsState(res);
       activeEngine = engineStore.activeEngine;
+      if (activeEngine !== "agy" && activeTab === "storage") {
+        activeTab = "general";
+      }
+      if (activeEngine === "agy" && activeTab === "storage") {
+        await loadConversations();
+      }
     } catch (e: any) {
       errorMessage = typeof e === "string" ? e : e?.message || "Failed to load global CLI settings.";
     } finally {
       isLoading = false;
+    }
+  }
+
+  async function loadConversations() {
+    if (activeEngine !== "agy") return;
+    isLoadingConvs = true;
+    try {
+      convData = await invoke<AgyConversationsListResult>("list_agy_conversations", {
+        limit: convLimit,
+        sort: convSort,
+      });
+    } catch (e: any) {
+      errorMessage = typeof e === "string" ? e : e?.message || "Failed to list Antigravity conversations.";
+    } finally {
+      isLoadingConvs = false;
+    }
+  }
+
+  async function handleCompactConversations(ids?: string[], dryRun: boolean = false) {
+    if (isMutatingConvs) return;
+    isMutatingConvs = true;
+    convActionResult = null;
+    errorMessage = null;
+    try {
+      const res = await invoke<AgyConversationOpResult>("compact_agy_conversations", {
+        ids: ids && ids.length > 0 ? ids : null,
+        dryRun,
+        undo: false,
+        deleteBackups: false,
+      });
+      convActionResult = res;
+      if (res.success && !dryRun) {
+        await loadConversations();
+      }
+    } catch (e: any) {
+      errorMessage = typeof e === "string" ? e : e?.message || "Failed to compact conversations.";
+    } finally {
+      isMutatingConvs = false;
+    }
+  }
+
+  async function handleCleanConversations(opts: {
+    ids?: string[];
+    keepRecent?: number;
+    olderThan?: string;
+    label: string;
+  }) {
+    if (isMutatingConvs) return;
+    const confirmed = await dialogManager.confirm(
+      `This will permanently remove matching saved Antigravity CLI trajectories (${opts.label}). Continue?`,
+      {
+        title: "Clean Saved Trajectories",
+        confirmText: "Delete Trajectories",
+        isDestructive: true,
+      },
+    );
+    if (!confirmed) return;
+
+    isMutatingConvs = true;
+    convActionResult = null;
+    errorMessage = null;
+    try {
+      const res = await invoke<AgyConversationOpResult>("clean_agy_conversations", {
+        ids: opts.ids && opts.ids.length > 0 ? opts.ids : null,
+        dryRun: false,
+        keepRecent: opts.keepRecent ?? null,
+        minSize: null,
+        olderThan: opts.olderThan ?? null,
+      });
+      convActionResult = res;
+      if (res.success) {
+        await loadConversations();
+      }
+    } catch (e: any) {
+      errorMessage = typeof e === "string" ? e : e?.message || "Failed to clean conversations.";
+    } finally {
+      isMutatingConvs = false;
     }
   }
 
@@ -262,8 +359,29 @@
           class="px-3 py-2 text-xs font-medium border-b-2 transition-colors flex items-center gap-2 cursor-pointer {activeTab === 'general' ? 'border-accent-theme text-accent-theme font-semibold' : 'border-transparent text-secondary-theme hover:text-primary-theme'}"
         >
           <Zap size={14} />
-          <span>General & Compaction</span>
+          <span>General &amp; Compaction</span>
         </button>
+
+        {#if activeEngine === "agy"}
+          <button
+            type="button"
+            onclick={() => {
+              activeTab = "storage";
+              if (!convData && !isLoadingConvs) {
+                loadConversations();
+              }
+            }}
+            class="px-3 py-2 text-xs font-medium border-b-2 transition-colors flex items-center gap-2 cursor-pointer {activeTab === 'storage' ? 'border-accent-theme text-accent-theme font-semibold' : 'border-transparent text-secondary-theme hover:text-primary-theme'}"
+          >
+            <Database size={14} />
+            <span>CLI Trajectories</span>
+            {#if convData}
+              <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-purple-500/15 text-purple-300 border border-purple-500/25">
+                {convData.totalSize}
+              </span>
+            {/if}
+          </button>
+        {/if}
 
         <button
           type="button"
@@ -611,6 +729,148 @@
           </div>
           {/if}
 
+        {:else if activeTab === "storage" && activeEngine === "agy"}
+          <!-- Antigravity CLI Trajectory Storage Tab (agy conversations) -->
+          <div class="space-y-3">
+            <div class="p-4 rounded-lg border border-purple-500/25 bg-surface space-y-3">
+              <div class="flex items-start justify-between gap-3">
+                <div>
+                  <h3 class="text-xs font-semibold text-primary-theme flex items-center gap-1.5">
+                    <Database size={14} class="text-purple-400" />
+                    <span>Antigravity CLI Saved Trajectories (<code class="font-mono text-[11px]">agy conversations</code>)</span>
+                  </h3>
+                  <p class="text-[11px] text-muted-theme mt-0.5">
+                    {#if convData}
+                      {convData.totalCount} saved conversations occupying <strong class="text-primary-theme font-mono">{convData.totalSize}</strong> on disk.
+                    {:else}
+                      Inspect, compact idle trajectories, or prune old session storage under <code class="font-mono">~/.gemini/antigravity-cli/</code>.
+                    {/if}
+                  </p>
+                </div>
+
+                <div class="flex items-center gap-2 shrink-0">
+                  <select
+                    aria-label="Sort trajectories"
+                    bind:value={convSort}
+                    onchange={() => loadConversations()}
+                    class="px-2 py-1.5 rounded-lg border border-theme-default bg-surface-elevated text-xs text-primary-theme font-mono focus:outline-none focus:border-accent-theme"
+                  >
+                    <option value="size">Sort: Size</option>
+                    <option value="age">Sort: Age</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onclick={() => loadConversations()}
+                    disabled={isLoadingConvs || isMutatingConvs}
+                    class="px-2.5 py-1.5 rounded-lg border border-theme-default bg-surface-elevated hover:bg-surface-hover text-xs text-primary-theme flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw size={12} class={isLoadingConvs ? "animate-spin" : ""} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Bulk Maintenance Actions -->
+              <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-subtle">
+                <button
+                  type="button"
+                  onclick={() => handleCompactConversations()}
+                  disabled={isMutatingConvs || isLoadingConvs || !convData?.items.length}
+                  class="px-2.5 py-1.5 rounded-lg bg-purple-600/90 hover:bg-purple-500 text-white text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  <Minimize2 size={12} />
+                  <span>Compact All Idle</span>
+                </button>
+                <button
+                  type="button"
+                  onclick={() => handleCleanConversations({ olderThan: "30d", label: "older than 30 days" })}
+                  disabled={isMutatingConvs || isLoadingConvs || !convData?.items.length}
+                  class="px-2.5 py-1.5 rounded-lg bg-surface-elevated hover:bg-rose-500/15 hover:text-rose-300 border border-theme-default hover:border-rose-500/30 text-secondary-theme text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  <Trash2 size={12} />
+                  <span>Clean &gt; 30d</span>
+                </button>
+                <button
+                  type="button"
+                  onclick={() => handleCleanConversations({ keepRecent: 20, label: "all except 20 most recent" })}
+                  disabled={isMutatingConvs || isLoadingConvs || !convData || convData.totalCount <= 20}
+                  class="px-2.5 py-1.5 rounded-lg bg-surface-elevated hover:bg-rose-500/15 hover:text-rose-300 border border-theme-default hover:border-rose-500/30 text-secondary-theme text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  <Trash2 size={12} />
+                  <span>Keep 20 Recent</span>
+                </button>
+              </div>
+            </div>
+
+            {#if convActionResult}
+              <div class="p-3 rounded-lg border text-xs {convActionResult.success ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' : 'border-rose-500/30 bg-rose-500/10 text-rose-300'}">
+                <div class="font-medium">{convActionResult.message}</div>
+                {#if convActionResult.output && convActionResult.output !== convActionResult.message}
+                  <pre class="mt-1.5 text-[10px] font-mono whitespace-pre-wrap max-h-24 overflow-y-auto opacity-85">{convActionResult.output}</pre>
+                {/if}
+              </div>
+            {/if}
+
+            {#if isLoadingConvs && !convData}
+              <div class="p-6 text-center text-xs text-muted-theme flex items-center justify-center gap-2">
+                <RefreshCw size={14} class="animate-spin text-purple-400" />
+                <span>Scanning Antigravity CLI trajectories...</span>
+              </div>
+            {:else if convData && convData.items.length === 0}
+              <div class="p-6 text-center text-xs text-muted-theme rounded-lg border border-subtle bg-surface">
+                No saved CLI trajectories found.
+              </div>
+            {:else if convData}
+              <div class="rounded-lg border border-subtle bg-surface overflow-hidden">
+                <div class="max-h-72 overflow-y-auto divide-y divide-subtle/60">
+                  {#each convData.items as item (item.id)}
+                    <div class="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-surface-hover/50 text-xs">
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2 min-w-0">
+                          <span class="font-medium text-primary-theme truncate">{item.title || "Untitled conversation"}</span>
+                          <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-surface-elevated border border-subtle text-secondary-theme shrink-0">
+                            {item.status}
+                          </span>
+                        </div>
+                        <div class="text-[10px] font-mono text-muted-theme mt-0.5 flex items-center gap-2.5 truncate">
+                          <span>{item.size}</span>
+                          <span>&bull;</span>
+                          <span>{item.modified}</span>
+                          <span>&bull;</span>
+                          <span class="truncate opacity-80">{item.id}</span>
+                        </div>
+                      </div>
+
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onclick={() => handleCompactConversations([item.id])}
+                          disabled={isMutatingConvs}
+                          class="p-1.5 rounded-md border border-subtle bg-surface-elevated hover:bg-purple-500/15 hover:text-purple-300 text-secondary-theme transition-colors cursor-pointer disabled:opacity-40"
+                          title="Compact this trajectory (keeps backup)"
+                          aria-label={`Compact ${item.id}`}
+                        >
+                          <Minimize2 size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => handleCleanConversations({ ids: [item.id], label: item.title || item.id })}
+                          disabled={isMutatingConvs}
+                          class="p-1.5 rounded-md border border-subtle bg-surface-elevated hover:bg-rose-500/15 hover:text-rose-300 text-secondary-theme transition-colors cursor-pointer disabled:opacity-40"
+                          title="Delete this saved trajectory"
+                          aria-label={`Delete ${item.id}`}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          </div>
+
         {:else}
           <!-- Raw JSON Editor Tab -->
           <div class="space-y-3">
@@ -650,12 +910,12 @@
       <div class="px-5 py-3 border-t border-subtle bg-surface flex items-center justify-between">
         <button
           type="button"
-          onclick={loadSettings}
-          disabled={isLoading || isSaving}
+          onclick={() => (activeTab === "storage" ? loadConversations() : loadSettings())}
+          disabled={isLoading || isSaving || isLoadingConvs}
           class="flex items-center gap-1.5 px-3 py-1.5 text-xs text-secondary-theme hover:text-primary-theme rounded-lg hover:bg-surface-hover transition-colors border border-theme-default cursor-pointer disabled:opacity-50"
         >
-          <RefreshCw size={13} class={isLoading ? "animate-spin" : ""} />
-          <span>Reload</span>
+          <RefreshCw size={13} class={isLoading || isLoadingConvs ? "animate-spin" : ""} />
+          <span>{activeTab === "storage" ? "Refresh List" : "Reload"}</span>
         </button>
 
         <div class="flex items-center gap-2">
@@ -664,24 +924,26 @@
             onclick={onClose}
             class="px-3 py-1.5 text-xs text-secondary-theme hover:text-primary-theme rounded-lg hover:bg-surface-hover transition-colors border border-theme-default cursor-pointer"
           >
-            Cancel
+            {activeTab === "storage" ? "Close" : "Cancel"}
           </button>
 
-          <button
-            type="button"
-            onclick={activeTab === "raw" ? handleSaveRawJson : handleSaveStructured}
-            disabled={isLoading || isSaving}
-            class="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white rounded-lg transition-all shadow-md cursor-pointer disabled:opacity-50"
-            style="background: var(--accent-gradient);"
-          >
-            {#if isSaving}
-              <RefreshCw size={13} class="animate-spin" />
-              <span>Saving...</span>
-            {:else}
-              <Save size={13} />
-              <span>Save Settings</span>
-            {/if}
-          </button>
+          {#if activeTab !== "storage"}
+            <button
+              type="button"
+              onclick={activeTab === "raw" ? handleSaveRawJson : handleSaveStructured}
+              disabled={isLoading || isSaving}
+              class="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white rounded-lg transition-all shadow-md cursor-pointer disabled:opacity-50"
+              style="background: var(--accent-gradient);"
+            >
+              {#if isSaving}
+                <RefreshCw size={13} class="animate-spin" />
+                <span>Saving...</span>
+              {:else}
+                <Save size={13} />
+                <span>Save Settings</span>
+              {/if}
+            </button>
+          {/if}
         </div>
       </div>
     </div>

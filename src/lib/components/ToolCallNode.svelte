@@ -189,14 +189,14 @@
         </div>
       {/if}
 
-      {#if step.error}
+      {#if step.error && step.status === "failed"}
         <div>
           <div class="text-rose-400 mb-1 font-semibold uppercase text-[10px] tracking-wider">Error Details</div>
           <pre class="p-2 rounded-lg bg-rose-950/20 text-rose-300 overflow-x-auto whitespace-pre-wrap leading-relaxed border border-rose-500/20">{step.error}</pre>
         </div>
       {/if}
 
-      {#if !formattedParams && !step.raw_output && !step.error}
+      {#if !formattedParams && !step.raw_output && (!step.error || step.status !== "failed")}
         <div class="text-muted-theme italic py-1">
           {step.status === "in_progress" ? "Executing task in background..." : "Task completed with no additional output."}
         </div>

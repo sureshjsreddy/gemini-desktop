@@ -556,6 +556,11 @@ impl AcpSession {
 
 pub fn extract_file_paths_from_acp_update(val: &Value) -> Vec<String> {
     let mut paths = Vec::new();
+    let push_path = |out: &mut Vec<String>, candidate: &str| {
+        if let Some(resolved) = crate::commands::session_diff::normalize_file_uri_or_path(candidate) {
+            out.push(resolved);
+        }
+    };
 
     // 0. Explicit read-only tool guard: do not extract paths for read-only tools
     for ptr in &[
@@ -587,14 +592,33 @@ pub fn extract_file_paths_from_acp_update(val: &Value) -> Vec<String> {
         if let Some(locs) = val.pointer(ptr).and_then(|v| v.as_array()) {
             for loc in locs {
                 if let Some(uri) = loc.get("uri").and_then(|u| u.as_str()) {
-                    if let Some(stripped) = uri.strip_prefix("file:///") {
-                        paths.push(stripped.replace('/', "\\"));
-                    } else if let Some(stripped) = uri.strip_prefix("file://") {
-                        paths.push(stripped.to_string());
-                    }
+                    push_path(&mut paths, uri);
                 }
                 if let Some(p) = loc.get("path").and_then(|p| p.as_str()) {
-                    paths.push(p.to_string());
+                    push_path(&mut paths, p);
+                }
+            }
+        }
+    }
+
+    // 1b. Check ACP content diff blocks (e.g. edit_file multi-hunk previews)
+    for ptr in &[
+        "/params/update/content",
+        "/params/content",
+        "/params/toolCall/content",
+    ] {
+        if let Some(items) = val.pointer(ptr).and_then(|v| v.as_array()) {
+            for item in items {
+                if item.get("type").and_then(|t| t.as_str()) == Some("diff")
+                    || item.get("oldText").is_some()
+                    || item.get("newText").is_some()
+                {
+                    if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
+                        push_path(&mut paths, p);
+                    }
+                    if let Some(u) = item.get("uri").and_then(|v| v.as_str()) {
+                        push_path(&mut paths, u);
+                    }
                 }
             }
         }
@@ -616,9 +640,9 @@ pub fn extract_file_paths_from_acp_update(val: &Value) -> Vec<String> {
         "/params/toolCall/arguments",
     ] {
         if let Some(obj) = val.pointer(ptr).and_then(|v| v.as_object()) {
-            for key in &["filePath", "file_path", "path", "target_path", "targetPath", "file", "filename", "destination", "source"] {
+            for key in &["filePath", "file_path", "path", "Path", "target_path", "targetPath", "file", "filename", "destination", "source"] {
                 if let Some(f) = obj.get(*key).and_then(|v| v.as_str()) {
-                    paths.push(f.to_string());
+                    push_path(&mut paths, f);
                 }
             }
         }
@@ -638,7 +662,7 @@ pub fn extract_file_paths_from_acp_update(val: &Value) -> Vec<String> {
                     let cand = &title[idx + prefix.len()..];
                     let trimmed = cand.trim().trim_matches(|c| c == '`' || c == '"' || c == '\'' || c == '.' || c == ':');
                     if !trimmed.is_empty() {
-                        paths.push(trimmed.to_string());
+                        push_path(&mut paths, trimmed);
                     }
                 }
             }
@@ -1075,6 +1099,124 @@ pub fn generate_concise_tool_summary(
     format!("✅ Completed: {}", title_clean)
 }
 
+/// Formats a single ACP diff content object (`{ type: "diff", path, oldText, newText }`)
+/// into a readable unified-style snippet when conversational text is absent.
+fn format_acp_diff_block(val: &Value) -> Option<String> {
+    let obj = val.as_object()?;
+    let is_diff = obj.get("type").and_then(|v| v.as_str()) == Some("diff")
+        || obj.contains_key("oldText")
+        || obj.contains_key("newText")
+        || obj.contains_key("old_text")
+        || obj.contains_key("new_text");
+    if !is_diff {
+        return None;
+    }
+
+    let path = obj.get("path").and_then(|v| v.as_str()).unwrap_or("file");
+    let old_text = obj
+        .get("oldText")
+        .or_else(|| obj.get("old_text"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let new_text = obj
+        .get("newText")
+        .or_else(|| obj.get("new_text"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    let mut lines = Vec::new();
+    lines.push(format!("--- a/{}", path));
+    lines.push(format!("+++ b/{}", path));
+    for l in old_text.lines() {
+        lines.push(format!("-{}", l));
+    }
+    for l in new_text.lines() {
+        lines.push(format!("+{}", l));
+    }
+    Some(lines.join("\n"))
+}
+
+/// Extracts error details ONLY when a `tool_call_update` represents a failed execution,
+/// preventing successful MCP or file-read outputs in `content` from being treated as errors.
+pub fn extract_tool_call_error(val: &Value, status: &str) -> Option<String> {
+    if status != "failed" {
+        return None;
+    }
+
+    val.pointer("/params/update/error")
+        .and_then(|v| {
+            v.as_str()
+                .map(|s| s.to_string())
+                .or_else(|| v.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()))
+        })
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            val.pointer("/params/update/content/0/content/text")
+                .or_else(|| val.pointer("/params/update/content/text"))
+                .and_then(|t| t.as_str())
+                .map(|s| s.to_string())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            val.pointer("/params/update/content")
+                .map(extract_acp_text)
+                .filter(|s| !s.trim().is_empty())
+        })
+}
+
+/// Extracts human-readable output from `tool_call_update` across `content`, `output`, `rawOutput`,
+/// `result`, and optional ACP `diff` content blocks.
+pub fn extract_tool_call_output_text(val: &Value) -> Option<String> {
+    if let Some(s) = val
+        .pointer("/params/update/content")
+        .or_else(|| val.pointer("/params/update/output"))
+        .or_else(|| val.pointer("/params/update/rawOutput"))
+        .or_else(|| val.pointer("/params/update/result"))
+        .map(extract_acp_text)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(s);
+    }
+
+    if let Some(content_val) = val.pointer("/params/update/content") {
+        if let Some(arr) = content_val.as_array() {
+            let diffs: Vec<String> = arr.iter().filter_map(format_acp_diff_block).collect();
+            if !diffs.is_empty() {
+                return Some(diffs.join("\n\n"));
+            }
+        } else if let Some(single) = format_acp_diff_block(content_val) {
+            return Some(single);
+        }
+    }
+
+    None
+}
+
+/// Formats a PowerShell `-Command` string safely for ACP `terminal/create` requests.
+/// When explicit `args` are passed, quotes executable and arguments with single quotes via `&`.
+pub fn build_acp_terminal_command_line(cmd: &str, args: Option<&[Value]>) -> String {
+    let ps_quote = |s: &str| -> String {
+        format!("'{}'", s.replace('\'', "''"))
+    };
+    let str_args: Vec<&str> = args
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|a| a.as_str())
+        .collect();
+
+    if str_args.is_empty() {
+        return cmd.to_string();
+    }
+
+    let mut parts = Vec::with_capacity(str_args.len() + 2);
+    parts.push("&".to_string());
+    parts.push(ps_quote(cmd));
+    for arg in str_args {
+        parts.push(ps_quote(arg));
+    }
+    parts.join(" ")
+}
+
 /// Extracts a concise human-readable error message from a JSON-RPC `error` payload,
 /// translating common Antigravity / Gemini auth, billing, and quota codes into guidance.
 pub fn format_acp_error_message(err_val: &Value) -> String {
@@ -1098,10 +1240,24 @@ pub fn format_acp_error_message(err_val: &Value) -> String {
     };
 
     let lower = combined.to_lowercase();
-    if lower.contains("unauthenticated") || lower.contains("401") || lower.contains("invalid api key") {
+    if lower.contains("407") || lower.contains("proxy authentication") || lower.contains("proxy_auth") {
+        format!(
+            "Corporate proxy authentication required (HTTP 407): {}. Configure HTTPS_PROXY credentials or corporate proxy trust.",
+            combined
+        )
+    } else if lower.contains("unauthenticated") || lower.contains("401") || lower.contains("invalid api key") {
         format!("Authentication required: {}. Sign in via CLI Setup or configure your API key.", combined)
     } else if lower.contains("prepaid") || lower.contains("402") || lower.contains("quota") || lower.contains("billing") {
         format!("Quota or billing limit reached: {}. Check your account balance or switch models.", combined)
+    } else if lower.contains("403")
+        || lower.contains("forbidden")
+        || lower.contains("suspended")
+        || lower.contains("terms of service")
+    {
+        format!(
+            "Access forbidden or account suspended (HTTP 403): {}. Verify your account standing, license, or permissions.",
+            combined
+        )
     } else {
         combined
     }
@@ -1451,17 +1607,8 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                                 .or_else(|| val.pointer("/params/update/input"))
                                 .or_else(|| val.pointer("/params/update/rawInput"));
                             let title = resolve_human_friendly_tool_title(tool_name, raw_title, update_params);
-                            let err_msg = val.pointer("/params/update/content/0/content/text")
-                                .or_else(|| val.pointer("/params/update/content/text"))
-                                .or_else(|| val.pointer("/params/update/error"))
-                                .and_then(|t| t.as_str())
-                                .map(|s| s.to_string());
-                            let raw_out = val.pointer("/params/update/content")
-                                .or_else(|| val.pointer("/params/update/output"))
-                                .or_else(|| val.pointer("/params/update/rawOutput"))
-                                .or_else(|| val.pointer("/params/update/result"))
-                                .map(extract_acp_text)
-                                .filter(|s| !s.is_empty());
+                            let err_msg = extract_tool_call_error(&val, status);
+                            let raw_out = extract_tool_call_output_text(&val);
 
                             // Deterministic context reduction: prune output stored in tool telemetry to 4KB max
                             let pruned_out = raw_out.as_ref().map(|s| prune_terminal_output(s, 4096).0);
@@ -1709,13 +1856,9 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
 
                     let is_mutating = crate::commands::session_diff::is_mutating_tool(Some(&tool_name), title.as_deref());
                     if acp_session.is_track_file_changes_enabled() && is_mutating {
-                        if let Some(obj) = parameters.as_object() {
-                            for key in &["filePath", "file_path", "path", "target_path", "targetPath", "file", "filename", "destination"] {
-                                if let Some(f) = obj.get(*key).and_then(|v| v.as_str()) {
-                                    if let Some(ws_dir) = acp_session.get_workspace_dir() {
-                                        let _ = crate::commands::session_diff::snapshot_file_before_edit(&session_id, &ws_dir, f);
-                                    }
-                                }
+                        if let Some(ws_dir) = acp_session.get_workspace_dir() {
+                            for f in extract_file_paths_from_acp_update(&val) {
+                                let _ = crate::commands::session_diff::snapshot_file_before_edit(&session_id, &ws_dir, &f);
                             }
                         }
                     }
@@ -1951,16 +2094,8 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                                 }
                                 "terminal/create" => {
                                     let cmd = val_clone.pointer("/params/command").and_then(|c| c.as_str()).unwrap_or("");
-                                    let args_val = val_clone.pointer("/params/args").and_then(|a| a.as_array());
-                                    let mut full_cmd = cmd.to_string();
-                                    if let Some(args) = args_val {
-                                        for arg in args {
-                                            if let Some(s) = arg.as_str() {
-                                                full_cmd.push(' ');
-                                                full_cmd.push_str(s);
-                                            }
-                                        }
-                                    }
+                                    let args_slice = val_clone.pointer("/params/args").and_then(|a| a.as_array()).map(|v| v.as_slice());
+                                    let full_cmd = build_acp_terminal_command_line(cmd, args_slice);
 
                                     let cwd = val_clone.pointer("/params/cwd")
                                         .and_then(|c| c.as_str())
@@ -2774,6 +2909,147 @@ mod tests {
             })
         );
         assert!(explicit_turn.is_some());
+    }
+
+    #[test]
+    fn test_extract_tool_call_error_and_output_status_gating() {
+        let mcp_success = serde_json::json!({
+            "params": {
+                "update": {
+                    "status": "completed",
+                    "content": [
+                        {
+                            "type": "content",
+                            "content": { "type": "text", "text": "MCP query returned 3 rows" }
+                        }
+                    ]
+                }
+            }
+        });
+        assert_eq!(extract_tool_call_error(&mcp_success, "completed"), None);
+        assert_eq!(
+            extract_tool_call_output_text(&mcp_success),
+            Some("MCP query returned 3 rows".to_string())
+        );
+
+        let explicit_failure = serde_json::json!({
+            "params": {
+                "update": {
+                    "status": "failed",
+                    "error": "Permission denied",
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "ignored fallback" } }]
+                }
+            }
+        });
+        assert_eq!(
+            extract_tool_call_error(&explicit_failure, "failed"),
+            Some("Permission denied".to_string())
+        );
+
+        let fallback_failure = serde_json::json!({
+            "params": {
+                "update": {
+                    "status": "failed",
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "ENOENT: no such file" } }]
+                }
+            }
+        });
+        assert_eq!(
+            extract_tool_call_error(&fallback_failure, "failed"),
+            Some("ENOENT: no such file".to_string())
+        );
+    }
+
+    #[test]
+    fn test_extract_tool_call_output_text_diff_block() {
+        let diff_update = serde_json::json!({
+            "params": {
+                "update": {
+                    "status": "completed",
+                    "content": [
+                        {
+                            "type": "diff",
+                            "path": "src/main.rs",
+                            "oldText": "let v = 1;",
+                            "newText": "let v = 2;"
+                        }
+                    ]
+                }
+            }
+        });
+        let output = extract_tool_call_output_text(&diff_update).expect("expected diff summary output");
+        assert!(output.contains("src/main.rs"));
+        assert!(output.contains("let v = 1;"));
+        assert!(output.contains("let v = 2;"));
+    }
+
+    #[test]
+    fn test_extract_file_paths_from_acp_update_content_diffs_and_uris() {
+        let update = serde_json::json!({
+            "params": {
+                "update": {
+                    "name": "edit_file",
+                    "locations": [
+                        { "uri": "file:///C:/repo/a%20b.ts" },
+                        { "uri": "file://remote-server/share/skip.ts" }
+                    ],
+                    "content": [
+                        {
+                            "type": "diff",
+                            "path": "file://localhost/C:/repo/c.ts",
+                            "oldText": "a",
+                            "newText": "b"
+                        }
+                    ],
+                    "rawInput": {
+                        "Path": "C:\\repo\\d.ts"
+                    }
+                }
+            }
+        });
+        let paths = extract_file_paths_from_acp_update(&update);
+        assert!(paths.contains(&"C:/repo/a b.ts".to_string()));
+        assert!(paths.contains(&"C:/repo/c.ts".to_string()));
+        assert!(paths.contains(&"C:\\repo\\d.ts".to_string()));
+        assert!(!paths.iter().any(|p| p.contains("remote-server")));
+
+        let read_only = serde_json::json!({
+            "params": {
+                "update": {
+                    "name": "read_file",
+                    "locations": [{ "path": "C:/repo/a.ts" }]
+                }
+            }
+        });
+        assert!(extract_file_paths_from_acp_update(&read_only).is_empty());
+    }
+
+    #[test]
+    fn test_build_acp_terminal_command_line_quoting() {
+        assert_eq!(build_acp_terminal_command_line("npm test", None), "npm test");
+        let args = vec![
+            serde_json::json!("commit"),
+            serde_json::json!("-m"),
+            serde_json::json!("it's ready"),
+        ];
+        assert_eq!(
+            build_acp_terminal_command_line("git", Some(&args)),
+            "& 'git' 'commit' '-m' 'it''s ready'"
+        );
+    }
+
+    #[test]
+    fn test_format_acp_error_message_403_and_407() {
+        let err_403 = serde_json::json!({ "message": "HTTP 403 forbidden: account suspended" });
+        let formatted_403 = format_acp_error_message(&err_403);
+        assert!(formatted_403.contains("HTTP 403"));
+
+        let err_407 = serde_json::json!({
+            "message": "Proxy error",
+            "data": { "details": "HTTP 407 Proxy Authentication Required" }
+        });
+        let formatted_407 = format_acp_error_message(&err_407);
+        assert!(formatted_407.contains("HTTP 407"));
     }
 }
 

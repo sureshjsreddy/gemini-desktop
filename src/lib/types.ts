@@ -331,6 +331,7 @@ export interface WorkspaceContextProbe {
   has_agents_md: boolean;
   has_gemini_skills: boolean;
   has_agents_skills: boolean;
+  has_dot_agent?: boolean;
   detected_stack: string[];
 }
 
@@ -597,6 +598,56 @@ export interface McpRuntimeDiagnostics {
   preload_timeout: boolean;
   server_errors: string[];
   latest_log_path: string | null;
+}
+
+export interface AgyUsageBucket {
+  id: string;
+  name: string;
+  description: string;
+  window: string;
+  remainingFraction: number;
+  resetTime?: string | null;
+}
+
+export interface AgyUsageGroup {
+  name: string;
+  description: string;
+  buckets: AgyUsageBucket[];
+}
+
+export interface AgyUsageReport {
+  success: boolean;
+  description?: string | null;
+  groups: AgyUsageGroup[];
+  error?: string | null;
+  fetchedAt: string;
+}
+
+export interface AgyConversationItem {
+  id: string;
+  size: string;
+  modified: string;
+  status: string;
+  title: string;
+}
+
+export interface AgyConversationsListResult {
+  totalCount: number;
+  totalSize: string;
+  items: AgyConversationItem[];
+  rawOutput: string;
+}
+
+export interface AgyConversationOpResult {
+  success: boolean;
+  message: string;
+  output: string;
+}
+
+export interface AgyAgentPersona {
+  name: string;
+  description?: string | null;
+  source: string;
 }
 
 

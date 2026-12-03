@@ -48,6 +48,18 @@ import {
   getGitStatusBadge,
   splitGitFilePath,
 } from "../src/lib/utils/gitStatus.ts";
+import {
+  formatPermissionLocation,
+  extractPermissionPreviewData,
+} from "../src/lib/utils/permissionDiffs.ts";
+import {
+  ALLOWED_MARKDOWN_URI_REGEXP,
+  classifyMarkdownLink,
+  extractConversationId,
+  stripLatexLabels,
+  transformMathSegments,
+  evaluateEscEscRewind,
+} from "../src/lib/utils/markdownMath.ts";
 
 test("engineModels: cross-engine sanitization & fallback labels", () => {
   assert.equal(sanitizeModelForEngine("gemini-2.5-pro", "agy"), "auto");
@@ -568,4 +580,193 @@ test("gitStatus: maps repo-relative paths, monorepo subpaths, and priority badge
   assert.equal(getGitStatusBadge("modified").letter, "M");
   assert.deepEqual(splitGitFilePath("src/lib/types.ts"), { name: "types.ts", dir: "src/lib" });
   assert.deepEqual(splitGitFilePath("README.md"), { name: "README.md", dir: "" });
+});
+
+test("permissionDiffs formats file URIs and extracts per-hunk diffs cleanly", () => {
+  // 1. URI and location formatting
+  assert.equal(
+    formatPermissionLocation("file:///C:/Users/dev/my%20app/src/main.ts"),
+    "C:/Users/dev/my app/src/main.ts",
+  );
+  assert.equal(formatPermissionLocation("file://localhost/C:/repo/file.ts"), "C:/repo/file.ts");
+  assert.equal(
+    formatPermissionLocation({ path: "file:///C:/repo/app.svelte", line: 42 }),
+    "C:/repo/app.svelte:42",
+  );
+  assert.equal(
+    formatPermissionLocation("file://server/share/doc.txt"),
+    "file://server/share/doc.txt",
+  );
+
+  // 2. Multi-hunk ACP content diff + text block (agy 1.5.22 edit_file format)
+  const preview = extractPermissionPreviewData(
+    [
+      {
+        type: "diff",
+        path: "file:///C:/repo/src/lib.rs",
+        oldText: "fn a() {\n    let x = 1;\n    println!(\"{}\", x);\n}",
+        newText: "fn a() {\n    let x = 2;\n    println!(\"{}\", x);\n}",
+      },
+      {
+        type: "diff",
+        path: "file:///C:/repo/src/lib.rs",
+        oldText: "const V: u32 = 1;",
+        newText: "const V: u32 = 2;",
+      },
+      {
+        type: "content",
+        content: { type: "text", text: "Applying 2 hunks cleanly" },
+      },
+    ],
+    { TargetFile: "C:/repo/src/lib.rs" },
+  );
+
+  assert.equal(preview.diffs.length, 2);
+  assert.equal(preview.diffs[0].path, "C:/repo/src/lib.rs");
+  assert.equal(preview.diffs[0].removedCount, 1);
+  assert.equal(preview.diffs[0].addedCount, 1);
+  assert.equal(
+    preview.diffs[0].lines.some((l) => l.kind === "removed" && l.text.includes("let x = 1")),
+    true,
+  );
+  assert.equal(
+    preview.diffs[0].lines.some((l) => l.kind === "added" && l.text.includes("let x = 2")),
+    true,
+  );
+  assert.equal(preview.diffs[1].removedCount, 1);
+  assert.equal(preview.diffs[1].addedCount, 1);
+  assert.deepEqual(preview.texts, ["Applying 2 hunks cleanly"]);
+
+  // 3. Fallback from parameters.edits when content is absent
+  const fallbackEdits = extractPermissionPreviewData(undefined, {
+    TargetFile: "src/app.ts",
+    edits: [{ Target: "oldCall()", Replacement: "newCall()" }],
+  });
+  assert.equal(fallbackEdits.diffs.length, 1);
+  assert.equal(fallbackEdits.diffs[0].path, "src/app.ts");
+  assert.equal(fallbackEdits.diffs[0].removedCount, 1);
+  assert.equal(fallbackEdits.diffs[0].addedCount, 1);
+
+  // 4. Unified patch string fallback + truncation cap
+  const manyNewLines = Array.from({ length: 100 }, (_, i) => `line_${i}`).join("\n");
+  const largeDiff = extractPermissionPreviewData(
+    [{ type: "diff", path: "big.txt", oldText: "initial", newText: manyNewLines }],
+    null,
+  );
+  assert.equal(largeDiff.diffs.length, 1);
+  assert.equal(largeDiff.diffs[0].truncated, true);
+  assert.equal(largeDiff.diffs[0].lines[largeDiff.diffs[0].lines.length - 1].kind, "truncated");
+});
+
+test("markdownMath handles conversation links, label stripping, shell-safe inline math, and Esc-Esc guards", () => {
+  // 1. URI classification & DOMPurify allowlist
+  assert.equal(ALLOWED_MARKDOWN_URI_REGEXP.test("conversation://7f8571b5-b38b"), true);
+  assert.equal(classifyMarkdownLink("conversation://7f8571b5-b38b"), "conversation");
+  assert.equal(extractConversationId("conversation://7f8571b5-b38b"), "7f8571b5-b38b");
+  assert.equal(classifyMarkdownLink("file:///C:/repo/src/lib.rs"), "file");
+  assert.equal(classifyMarkdownLink("https://github.com/google-antigravity"), "web");
+
+  // 2. \label{...} stripping inside math segments
+  assert.equal(stripLatexLabels("\\label{eq:one}\n  a^2 + b^2 = c^2  "), "a^2 + b^2 = c^2");
+
+  const captured = [];
+  const rendered = transformMathSegments(
+    "Inline $E = mc^2$, pair ($a$,$b$), labeled $$\\label{eq:einstein} E = mc^2$$, URL http://$host:${port}/api, path $src_dir/${name}, range $50-$100, expanded ${src}/${dst} and $(a)/$(b), code `$x + y$`.",
+    (expr, display) => {
+      captured.push({ expr, display });
+      return `[[M:${display ? "D" : "I"}:${expr}]]`;
+    },
+  );
+
+  assert.deepEqual(captured, [
+    { expr: "E = mc^2", display: true },
+    { expr: "E = mc^2", display: false },
+    { expr: "a", display: false },
+    { expr: "b", display: false },
+  ]);
+  assert.equal(rendered.includes("http://$host:${port}/api"), true);
+  assert.equal(rendered.includes("$src_dir/${name}"), true);
+  assert.equal(rendered.includes("$50-$100"), true);
+  assert.equal(rendered.includes("${src}/${dst}"), true);
+  assert.equal(rendered.includes("$(a)/$(b)"), true);
+  assert.equal(rendered.includes("`$x + y$`"), true);
+
+  // 3. Esc-Esc rewind guard when modals, dialogs, popovers, or streaming are active
+  const firstIdle = evaluateEscEscRewind({
+    key: "Escape",
+    isStreaming: false,
+    defaultPrevented: false,
+    repeat: false,
+    activeModal: null,
+    dialogOpen: false,
+    hasBlockingOverlay: false,
+    nowMs: 1000,
+    lastEscTimeMs: 0,
+  });
+  assert.deepEqual(firstIdle, { nextLastEscTimeMs: 1000, shouldOpenRewind: false });
+
+  const secondIdle = evaluateEscEscRewind({
+    key: "Escape",
+    isStreaming: false,
+    defaultPrevented: false,
+    repeat: false,
+    activeModal: null,
+    dialogOpen: false,
+    hasBlockingOverlay: false,
+    nowMs: 1250,
+    lastEscTimeMs: firstIdle.nextLastEscTimeMs,
+  });
+  assert.deepEqual(secondIdle, { nextLastEscTimeMs: 0, shouldOpenRewind: true });
+
+  const blockedModal = evaluateEscEscRewind({
+    key: "Escape",
+    isStreaming: false,
+    defaultPrevented: false,
+    repeat: false,
+    activeModal: "search",
+    dialogOpen: false,
+    hasBlockingOverlay: false,
+    nowMs: 1200,
+    lastEscTimeMs: 1000,
+  });
+  assert.deepEqual(blockedModal, { nextLastEscTimeMs: 0, shouldOpenRewind: false });
+
+  const blockedOverlay = evaluateEscEscRewind({
+    key: "Escape",
+    isStreaming: false,
+    defaultPrevented: true,
+    repeat: false,
+    activeModal: null,
+    dialogOpen: false,
+    hasBlockingOverlay: true,
+    nowMs: 1200,
+    lastEscTimeMs: 1000,
+  });
+  assert.deepEqual(blockedOverlay, { nextLastEscTimeMs: 0, shouldOpenRewind: false });
+
+  // Additional edge cases: streaming cancellation & open dialog reset Esc-Esc timer, unified patch & object uri location
+  const blockedStreaming = evaluateEscEscRewind({
+    key: "Escape",
+    isStreaming: true,
+    defaultPrevented: false,
+    repeat: false,
+    activeModal: null,
+    dialogOpen: false,
+    hasBlockingOverlay: false,
+    nowMs: 1200,
+    lastEscTimeMs: 1000,
+  });
+  assert.deepEqual(blockedStreaming, { nextLastEscTimeMs: 0, shouldOpenRewind: false });
+
+  assert.equal(
+    formatPermissionLocation({ uri: "file:///workspace/foo%20bar.rs", line: 12 }),
+    "/workspace/foo bar.rs:12"
+  );
+  const patchPreview = extractPermissionPreviewData(undefined, {
+    path: "src/main.rs",
+    diff: "--- a/src/main.rs\n+++ b/src/main.rs\n-old()\n+new()\n",
+  });
+  assert.equal(patchPreview.diffs.length, 1);
+  assert.equal(patchPreview.diffs[0].removedCount, 1);
+  assert.equal(patchPreview.diffs[0].addedCount, 1);
 });

@@ -46,20 +46,73 @@ pub fn get_session_snapshots_dir(session_id: &str) -> PathBuf {
     get_snapshots_base_dir().join(session_id)
 }
 
-pub fn normalize_relative_path(raw: &str, ws_path: &Path) -> Option<String> {
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h1), Some(h2)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16)) {
+                out.push(((h1 << 4) | h2) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// Converts a raw path or `file:///` URI into a local filesystem path string.
+/// Rejects remote UNC `file://server/share` URIs to prevent unintended network resolution.
+pub fn normalize_file_uri_or_path(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`');
-    if trimmed.is_empty() || trimmed.contains("..") {
+    if trimmed.is_empty() {
         return None;
     }
 
-    let p_str = trimmed.replace('\\', "/");
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("file://") {
+        let after_scheme = &trimmed["file://".len()..];
+        let after_scheme_lower = after_scheme.to_lowercase();
+        let rest = if after_scheme.starts_with('/') {
+            &after_scheme[1..]
+        } else if after_scheme_lower.starts_with("localhost/") {
+            &after_scheme["localhost/".len()..]
+        } else {
+            return None;
+        };
+
+        let decoded = percent_decode_utf8(rest);
+        let bytes = decoded.as_bytes();
+        // Windows drive path (e.g. `C:/...` or `c:\...`) drops the URI root slash; POSIX paths retain `/`.
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return Some(decoded);
+        }
+        if decoded.starts_with('/') {
+            return Some(decoded);
+        }
+        return Some(format!("/{}", decoded));
+    }
+
+    Some(trimmed.to_string())
+}
+
+pub fn normalize_relative_path(raw: &str, ws_path: &Path) -> Option<String> {
+    let resolved = normalize_file_uri_or_path(raw)?;
+    if resolved.is_empty() || resolved.contains("..") {
+        return None;
+    }
+
+    let p_str = resolved.replace('\\', "/");
     let ws_str = ws_path.to_string_lossy().replace('\\', "/");
 
     // Case-insensitive drive letter / prefix handling on Windows
     let norm = if p_str.to_lowercase().starts_with(&ws_str.to_lowercase()) {
         p_str[ws_str.len()..].trim_start_matches('/').to_string()
     } else {
-        let p = Path::new(trimmed);
+        let p = Path::new(&resolved);
         if p.is_absolute() {
             if let Ok(rel) = p.strip_prefix(ws_path) {
                 rel.to_string_lossy().replace('\\', "/")
@@ -219,7 +272,7 @@ pub fn extract_files_from_session_messages(
                             .or_else(|| item.get("rawInput"))
                             .and_then(|p| p.as_object())
                         {
-                            for key in &["filePath", "file_path", "path", "file", "target", "filename", "destination"] {
+                            for key in &["filePath", "file_path", "path", "Path", "target_path", "targetPath", "file", "target", "filename", "destination"] {
                                 if let Some(p) = params.get(*key).and_then(|v| v.as_str()) {
                                     if let Some(norm) = normalize_relative_path(p, ws_path) {
                                         files.push(norm);
@@ -1190,5 +1243,54 @@ mod tests {
 
         let _ = fs::remove_dir_all(&temp_dir);
         let _ = fs::remove_dir_all(&session_dir);
+    }
+
+    #[test]
+    fn test_normalize_file_uri_and_unc_rejection() {
+        assert_eq!(
+            normalize_file_uri_or_path("file:///C:/Users/dev/my%20app/src/main.rs"),
+            Some("C:/Users/dev/my app/src/main.rs".to_string())
+        );
+        assert_eq!(
+            normalize_file_uri_or_path("file://localhost/D:/repo/lib.rs"),
+            Some("D:/repo/lib.rs".to_string())
+        );
+        assert_eq!(
+            normalize_file_uri_or_path("file:///usr/local/bin/agy"),
+            Some("/usr/local/bin/agy".to_string())
+        );
+        assert_eq!(
+            normalize_file_uri_or_path("file://remote-server/share/secret.txt"),
+            None
+        );
+
+        let ws = Path::new("C:\\repo");
+        assert_eq!(
+            normalize_relative_path("file:///C:/repo/src/my%20file.ts", ws),
+            Some("src/my file.ts".to_string())
+        );
+        assert_eq!(
+            normalize_relative_path("file://remote-server/share/a.ts", ws),
+            None
+        );
+    }
+
+    #[test]
+    fn test_extract_files_from_session_messages_pascal_case_path() {
+        let messages = vec![crate::database::Message {
+            id: "m1".to_string(),
+            session_id: "s1".to_string(),
+            role: "model".to_string(),
+            content: String::new(),
+            tool_calls_json: Some(
+                r#"[{"tool_name":"edit_file","status":"completed","parameters":{"Path":"file:///C:/repo/src/App.svelte"}}]"#
+                    .to_string(),
+            ),
+            token_count: 0,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        }];
+
+        let files = extract_files_from_session_messages(&messages, Path::new("C:\\repo"));
+        assert_eq!(files, vec!["src/App.svelte".to_string()]);
     }
 }

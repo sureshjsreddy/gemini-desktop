@@ -146,6 +146,67 @@ pub struct PromptAttachment {
     pub name: Option<String>,
 }
 
+/// Builds a compact, bounded prior-turn context recap when ACP `session/resume` fails
+/// (e.g. `-32002` resource not found) and execution falls back to `session/new`.
+pub fn build_resume_fallback_context_prefix(
+    messages: &[Message],
+    exclude_message_id: &str,
+    max_chars: usize,
+) -> Option<String> {
+    if max_chars == 0 {
+        return None;
+    }
+
+    let mut chunks: Vec<String> = Vec::new();
+    let mut used_chars = 0usize;
+
+    for msg in messages.iter().rev() {
+        if msg.id == exclude_message_id {
+            continue;
+        }
+        let trimmed = msg.content.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let role_label = if msg.role == "user" {
+            "User"
+        } else if msg.role == "assistant" {
+            "Assistant"
+        } else {
+            "System"
+        };
+
+        let mut snippet = trimmed.to_string();
+        if snippet.len() > 1200 {
+            let mut end = 1200;
+            while end > 0 && !snippet.is_char_boundary(end) {
+                end -= 1;
+            }
+            snippet.truncate(end);
+            snippet.push_str("...");
+        }
+
+        let formatted = format!("[{}]: {}", role_label, snippet);
+        let added_len = formatted.len() + if chunks.is_empty() { 0 } else { 2 };
+        if !chunks.is_empty() && used_chars + added_len > max_chars {
+            break;
+        }
+        used_chars += added_len;
+        chunks.push(formatted);
+    }
+
+    if chunks.is_empty() {
+        return None;
+    }
+
+    chunks.reverse();
+    Some(format!(
+        "[Recovered Prior Conversation Context — original CLI session could not be resumed]\n{}\n\n---\n[Current User Request]\n",
+        chunks.join("\n\n")
+    ))
+}
+
 #[tauri::command]
 pub async fn send_prompt(
     app: AppHandle,
@@ -166,7 +227,7 @@ pub async fn send_prompt(
 
     // 1. Save user prompt to local database
     let user_msg = Message {
-        id: final_msg_id,
+        id: final_msg_id.clone(),
         session_id: session_id.clone(),
         role: "user".to_string(),
         content: prompt.clone(),
@@ -462,8 +523,8 @@ pub async fn send_prompt(
     let mut acp_session_res_val: Option<serde_json::Value> = None;
 
     // 4. Establish session context & send prompt over ACP (preferring session/resume when supported)
-    let acp_session_id = match state.acp_session.get_acp_session_id(&session_id) {
-        Some(id) => id,
+    let (acp_session_id, resume_fallback_context) = match state.acp_session.get_acp_session_id(&session_id) {
+        Some(id) => (id, None),
         None => {
             let active_mcp_servers = crate::commands::mcp::get_active_mcp_servers_for_session(
                 ws.as_ref().map(|w| w.path.as_str()),
@@ -471,6 +532,7 @@ pub async fn send_prompt(
             );
 
             let mut resumed_id: Option<String> = None;
+            let mut resume_failed_reason: Option<String> = None;
             if caps.supports_resume {
                 if let Ok(Some(db_session)) = state.db.get_session(&session_id) {
                     if let (Some(saved_acp_id), Some(saved_engine)) = (db_session.acp_session_id, db_session.acp_engine) {
@@ -480,14 +542,19 @@ pub async fn send_prompt(
                                 "cwd": ws_path_str,
                                 "mcpServers": active_mcp_servers,
                             });
-                            if let Ok(res) = state.acp_session.send_request_with_response("session/resume", resume_params).await {
-                                let sid = res.get("sessionId")
-                                    .and_then(|s| s.as_str())
-                                    .unwrap_or(&saved_acp_id)
-                                    .to_string();
-                                state.acp_session.register_session_mapping(&session_id, &sid);
-                                acp_session_res_val = Some(res);
-                                resumed_id = Some(sid);
+                            match state.acp_session.send_request_with_response("session/resume", resume_params).await {
+                                Ok(res) => {
+                                    let sid = res.get("sessionId")
+                                        .and_then(|s| s.as_str())
+                                        .unwrap_or(&saved_acp_id)
+                                        .to_string();
+                                    state.acp_session.register_session_mapping(&session_id, &sid);
+                                    acp_session_res_val = Some(res);
+                                    resumed_id = Some(sid);
+                                }
+                                Err(err_msg) => {
+                                    resume_failed_reason = Some(err_msg);
+                                }
                             }
                         }
                     }
@@ -495,7 +562,7 @@ pub async fn send_prompt(
             }
 
             if let Some(id) = resumed_id {
-                id
+                (id, None)
             } else {
                 let mut new_session_map = serde_json::Map::new();
                 new_session_map.insert("cwd".to_string(), serde_json::Value::String(ws_path_str.clone()));
@@ -537,7 +604,33 @@ pub async fn send_prompt(
                 state.acp_session.register_session_mapping(&session_id, &assigned_id);
                 let _ = state.db.update_session_acp_binding(&session_id, Some(&assigned_id), Some(&active_engine));
                 acp_session_res_val = Some(res);
-                assigned_id
+
+                let fallback_prefix = if let Some(reason) = resume_failed_reason {
+                    let seed = state
+                        .db
+                        .list_messages(&session_id)
+                        .ok()
+                        .and_then(|msgs| build_resume_fallback_context_prefix(&msgs, &final_msg_id, 6000));
+                    let seeded = seed.is_some();
+                    let is_32002 = reason.contains("-32002");
+                    let notice_msg = match (seeded, is_32002) {
+                        (true, true) => "Previous CLI trajectory could not be resumed (-32002). Started a fresh CLI session seeded with prior conversation history.".to_string(),
+                        (true, false) => "Previous CLI session could not be resumed. Started a fresh CLI session seeded with prior conversation history.".to_string(),
+                        (false, true) => "Previous CLI trajectory was not found (-32002). Started a fresh CLI session.".to_string(),
+                        (false, false) => "Previous CLI session could not be resumed. Started a fresh CLI session.".to_string(),
+                    };
+                    let _ = app.emit("acp-session-reset", serde_json::json!({
+                        "sessionId": session_id,
+                        "reason": reason,
+                        "seededHistory": seeded,
+                        "message": notice_msg,
+                    }));
+                    seed
+                } else {
+                    None
+                };
+
+                (assigned_id, fallback_prefix)
             }
         }
     };
@@ -574,7 +667,12 @@ pub async fn send_prompt(
         let _ = state.acp_session.send_request_with_response("session/set_mode", set_mode_params).await;
     }
 
-    let final_prompt = resolve_git_context(&prompt, ws_path.as_deref());
+    let base_prompt = resolve_git_context(&prompt, ws_path.as_deref());
+    let final_prompt = if let Some(prefix) = resume_fallback_context {
+        format!("{}{}", prefix, base_prompt)
+    } else {
+        base_prompt
+    };
     let mut prompt_blocks = vec![serde_json::json!({
         "type": "text",
         "text": final_prompt
@@ -1334,5 +1432,88 @@ mod tests {
         assert_eq!(sanitize_model_for_engine("gemini", "gemini-4"), "auto");
         assert_eq!(sanitize_model_for_engine("gemini", "gemini-4-hydrogen-xhigh"), "auto");
         assert_eq!(sanitize_model_for_engine("agy", "orchestrator"), "orchestrator");
+    }
+
+    #[test]
+    fn test_build_resume_fallback_context_prefix_bounds_and_order() {
+        let msgs = vec![
+            Message {
+                id: "m1".to_string(),
+                session_id: "s1".to_string(),
+                role: "user".to_string(),
+                content: "First question about architecture".to_string(),
+                tool_calls_json: None,
+                token_count: 10,
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            },
+            Message {
+                id: "m2".to_string(),
+                session_id: "s1".to_string(),
+                role: "assistant".to_string(),
+                content: "Answer explaining Tauri backend".to_string(),
+                tool_calls_json: None,
+                token_count: 20,
+                created_at: "2026-01-01T00:01:00Z".to_string(),
+            },
+            Message {
+                id: "m3-current".to_string(),
+                session_id: "s1".to_string(),
+                role: "user".to_string(),
+                content: "Current new question".to_string(),
+                tool_calls_json: None,
+                token_count: 5,
+                created_at: "2026-01-01T00:02:00Z".to_string(),
+            },
+        ];
+
+        let prefix = build_resume_fallback_context_prefix(&msgs, "m3-current", 6000)
+            .expect("expected non-empty recovered prefix");
+        assert!(prefix.contains("[User]: First question about architecture"));
+        assert!(prefix.contains("[Assistant]: Answer explaining Tauri backend"));
+        assert!(!prefix.contains("Current new question"));
+
+        // Verify ordering: earlier user turn appears before assistant reply
+        let idx_user = prefix.find("[User]: First question").unwrap();
+        let idx_asst = prefix.find("[Assistant]: Answer explaining").unwrap();
+        assert!(idx_user < idx_asst);
+
+        // Verify empty prior history (only current message exists) returns None
+        let only_current = vec![msgs[2].clone()];
+        assert!(build_resume_fallback_context_prefix(&only_current, "m3-current", 6000).is_none());
+
+        // Verify character budget truncation prefers most recent prior turns chronologically
+        let huge_msgs = vec![
+            Message {
+                id: "m-old".to_string(),
+                session_id: "s1".to_string(),
+                role: "user".to_string(),
+                content: "Old turn that should be dropped".to_string(),
+                tool_calls_json: None,
+                token_count: 10,
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            },
+            Message {
+                id: "m-mid".to_string(),
+                session_id: "s1".to_string(),
+                role: "assistant".to_string(),
+                content: "A".repeat(400),
+                tool_calls_json: None,
+                token_count: 100,
+                created_at: "2026-01-01T00:01:00Z".to_string(),
+            },
+            Message {
+                id: "m-recent".to_string(),
+                session_id: "s1".to_string(),
+                role: "user".to_string(),
+                content: "Recent prior question".to_string(),
+                tool_calls_json: None,
+                token_count: 10,
+                created_at: "2026-01-01T00:02:00Z".to_string(),
+            },
+        ];
+        let bounded = build_resume_fallback_context_prefix(&huge_msgs, "cur", 60)
+            .expect("expected bounded prefix");
+        assert!(bounded.contains("Recent prior question"));
+        assert!(!bounded.contains("Old turn that should be dropped"));
     }
 }

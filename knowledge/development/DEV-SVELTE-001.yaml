@@ -3,7 +3,7 @@ type: development_standard
 title: Svelte 5 Runes State Management & Tailwind CSS v4 Component Standard
 domain: development
 status: approved
-version: 1.13.0
+version: 1.14.0
 authority:
   level: official
   confidence: high
@@ -22,7 +22,8 @@ do:
   - "Provide proper accessible labels (`<label for='...'>` + `<input id='...'>`) for all form controls."
   - "Use Tailwind CSS v4 theme colors (`slate-*`, `sky-*`, `emerald-*`, `rose-*`) for consistent dark-mode UI design."
   - "Support eye-comfort themes (`soft-dark` default with low-glare charcoal slate and `warm-dusk` sepia night reading) and modern developer typography (Plus Jakarta Sans, Inter, JetBrains Mono, Cascadia Code) with optional comfortable text scaling (`data-font-size=\"comfortable\"`)."
-  - "Sanitize and render markdown safely with code syntax highlighting using marked, highlight.js, and DOMPurify for strict XSS defense, using delegated event handlers for code block copy buttons instead of inline script strings."
+  - "Sanitize and render markdown safely with code syntax highlighting using marked, highlight.js, KaTeX, and DOMPurify (`ALLOWED_MARKDOWN_URI_REGEXP`) for strict XSS defense, using delegated event handlers for code block copy buttons instead of inline script strings, handling `conversation://` references cleanly in `ChatView.svelte` without hitting workspace file creation, stripping `\\label{...}` before KaTeX rendering, and tightening inline `$...$` delimiters (`markdownMath.ts`) so shell variables and URL templates remain literal text."
+  - "Guard `Esc Esc` rewind activation via `evaluateEscEscRewind` (`markdownMath.ts`) so open modals, `dialogManager` dialogs, streaming cancellations, `defaultPrevented`, and overlay menus reset the double-escape timer."
   - "Ensure streaming token updates append smoothly without triggering layout jank or memory leaks."
   - "Use `dialogManager` (`dialog.alert`, `dialog.confirm`, `dialog.prompt`) with `DialogModal.svelte` for asynchronous, theme-adaptive user confirmations instead of browser dialogs."
   - "Ensure all dialog modals enforce strict accessibility: backdrop has `role=\"presentation\"` and `onkeydown` Escape handler; inner card has `role=\"dialog\"`, `aria-modal=\"true\"`, `tabindex=\"-1\"`, and `onkeydown={(e) => e.stopPropagation()}`."

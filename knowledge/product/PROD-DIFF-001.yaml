@@ -3,7 +3,7 @@ type: product_standard
 title: Session File Changes, In-Memory Snapshots & Visual Diff Standard
 domain: product
 status: approved
-version: 1.5.0
+version: 1.6.0
 authority:
   level: official
   confidence: high
@@ -31,7 +31,7 @@ do:
   - "Perform automatic manifest auditing and repair: if an entry in `manifest.json` claims `status_at_snapshot: 'did_not_exist'`, verify whether Git HEAD possesses the file. If present in Git HEAD, correct the status to `'existed'` and cache the HEAD content as the snapshot."
   - "Purge clean manifest entries: if a file in `manifest.json` was never modified by a mutating tool and its disk content is identical to Git HEAD or its snapshot, automatically purge the entry and snapshot file to eliminate spurious diff badges."
   - "Enforce Safe Revert Guarantee (`revert_session_file_internal`): verify Git tracking (`is_file_tracked_by_git`) before ever deleting a file. If tracked by Git, restore its original content from Git HEAD or snapshot; NEVER delete committed files with `fs::remove_file`."
-  - "Normalize Windows file paths case-insensitively (`normalize_relative_path`): ensure drive letter variations (`c:/` vs `C:/`) strip workspace prefixes cleanly without returning None."
+  - "Normalize Windows file paths and `file:///` / `file://localhost/` URIs case-insensitively with UTF-8 percent-decoding via `normalize_file_uri_or_path` and `normalize_relative_path` (rejecting remote UNC `file://server/...` URIs), and inspect `locations`, ACP `content` `diff` blocks, and PascalCase `Path` keys across `extract_file_paths_from_acp_update` and `extract_files_from_session_messages`."
   - "Cap snapshots at 10 MB (MAX_SNAPSHOT_FILE_SIZE) to prevent disk and memory exhaustion when large files (e.g. databases, binaries, media) are encountered."
   - "Detect binary files and render concise size/binary status instead of running expensive text diffs."
   - "Normalize line endings (converting `\\r\\n` to `\\n`) and ignore trailing whitespace differences when comparing baseline and disk content in `compute_file_changes_internal` to prevent files with only CRLF/LF or whitespace differences from displaying as entire-file deletions."

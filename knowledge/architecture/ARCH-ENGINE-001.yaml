@@ -3,7 +3,7 @@ type: architecture_standard
 title: "Dual Engine Runtime Architecture: Gemini CLI and Antigravity CLI (agy)"
 domain: architecture
 status: approved
-version: 2.0.0
+version: 2.1.0
 authority:
   level: official
   confidence: high
@@ -46,7 +46,9 @@ do:
   - "Support Model Context Protocol (MCP) server migration: provide 1-click import from Gemini CLI (`settings.json`) to Antigravity CLI (`mcp_config.json`) at both Global and Workspace scopes via `import_mcp_from_gemini` and `detect_importable_gemini_mcp`."
   - "Support extension & skill migration: execute `agy plugin import gemini` to auto-convert Gemini CLI extensions, TOML commands, and global skills into native Antigravity plugins."
   - "Support workspace skill synchronization: copy custom workspace skills from `.gemini/skills/` to `.agents/skills/` via `sync_workspace_skills_for_agy` for seamless backward compatibility."
-  - "Adapt integrated terminal console: dynamically prepend detected CLI binary directories to terminal `PATH`, display engine badge, provide adaptive quick action tools (`agy models`, `agy mcp`, `agy plugins`), and support dynamic session reloading for both engines."
+  - "Adapt integrated terminal console: dynamically prepend detected CLI binary directories to terminal `PATH`, display engine badge, provide adaptive quick action tools (`agy models`, `agy mcp list`, `agy plugins list`, `agy agent`, `agy usage`, `agy changelog`), and support dynamic session reloading for both engines."
+  - "Pass headless safety flags `--disable-slash-commands` and `--print-timeout` when invoking `agy -p` for AI commit generation (`build_agy_commit_print_args`) and live verification probes (`build_agy_live_probe_args`), inspecting JSON `status`/`error`/`result.error` envelopes via `parse_agy_probe_json_result`."
+  - "Expose Antigravity CLI operational surfaces natively: inspect 5h/weekly quota windows via `get_agy_usage` (`agy usage --json`), compact or clean saved trajectories via `list_agy_conversations`, `compact_agy_conversations`, and `clean_agy_conversations`, and discover `.agent/` + `agy agent` personas via `list_agy_agents`."
   - "Support stateful conversation rewind across both engines via `rewind_turn`: because conversations, turns, and message pruning reside in local-first SQLite (`gemini_desktop.db`) and file reversions use Git restore, rewinding operates deterministically regardless of active CLI engine."
   - "Provide a 1-click action to add either CLI executable directory to the Windows User Environment Variable `Path` (`[Environment]::SetEnvironmentVariable('Path', ..., 'User')`) without corrupting or duplicating paths."
 

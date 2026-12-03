@@ -1,0 +1,412 @@
+export type DiffLineKind = "context" | "removed" | "added" | "truncated";
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  text: string;
+}
+
+export interface PermissionDiffHunk {
+  path: string;
+  lines: DiffLine[];
+  addedCount: number;
+  removedCount: number;
+  truncated: boolean;
+}
+
+export interface PermissionPreviewData {
+  diffs: PermissionDiffHunk[];
+  texts: string[];
+}
+
+const MAX_DIFF_LINES = 80;
+const MAX_LCS_CELLS = 14400;
+const CONTEXT_LINES = 2;
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Normalizes a local `file://` URI for user-facing display while preserving
+ * regular paths and non-local/UNC URIs intact.
+ */
+export function normalizeLocationUri(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+
+  const lower = trimmed.toLowerCase();
+  if (!lower.startsWith("file://")) {
+    return trimmed;
+  }
+
+  let rest = trimmed.slice("file://".length);
+  if (rest.toLowerCase().startsWith("localhost/")) {
+    rest = rest.slice("localhost".length);
+  } else if (!rest.startsWith("/")) {
+    // Reject remote UNC authorities like file://server/share/path
+    return trimmed;
+  }
+
+  // Handle Windows drive letters like /C:/path -> C:/path
+  if (rest.length >= 3 && rest[0] === "/" && /[a-zA-Z]/.test(rest[1]) && rest[2] === ":") {
+    rest = rest.slice(1);
+  }
+
+  const decoded = safeDecodeURIComponent(rest);
+  // Strip Windows drive leading slash if encoding had %2F etc., or leave POSIX root intact
+  if (decoded.length >= 3 && decoded[0] === "/" && /[a-zA-Z]/.test(decoded[1]) && decoded[2] === ":") {
+    return decoded.slice(1);
+  }
+  return decoded;
+}
+
+/**
+ * Formats an ACP location entry (string, `{ path, line }`, `{ uri, line }`, etc.)
+ * into a clean path string with optional `:line` suffix.
+ */
+export function formatPermissionLocation(loc: unknown): string {
+  if (typeof loc === "string") {
+    return normalizeLocationUri(loc);
+  }
+
+  if (loc && typeof loc === "object") {
+    const record = loc as Record<string, unknown>;
+    const rawPath =
+      typeof record.path === "string"
+        ? record.path
+        : typeof record.uri === "string"
+          ? record.uri
+          : typeof record.file === "string"
+            ? record.file
+            : typeof record.TargetFile === "string"
+              ? record.TargetFile
+              : "";
+
+    if (rawPath) {
+      const normalized = normalizeLocationUri(rawPath);
+      const line = typeof record.line === "number" && Number.isFinite(record.line) ? record.line : null;
+      return line !== null ? `${normalized}:${line}` : normalized;
+    }
+
+    try {
+      return JSON.stringify(loc);
+    } catch {
+      return String(loc);
+    }
+  }
+
+  return loc == null ? "" : String(loc);
+}
+
+function splitLines(text: string): string[] {
+  if (!text) return [];
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines;
+}
+
+function computeLineDiff(oldText: string, newText: string): { lines: DiffLine[]; addedCount: number; removedCount: number } {
+  const oldLines = splitLines(oldText);
+  const newLines = splitLines(newText);
+
+  let prefixLen = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefixLen < minLen && oldLines[prefixLen] === newLines[prefixLen]) {
+    prefixLen += 1;
+  }
+
+  let suffixLen = 0;
+  while (
+    suffixLen < oldLines.length - prefixLen &&
+    suffixLen < newLines.length - prefixLen &&
+    oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
+  ) {
+    suffixLen += 1;
+  }
+
+  const leadingStart = Math.max(0, prefixLen - CONTEXT_LINES);
+  const trailingEnd = Math.min(oldLines.length, oldLines.length - suffixLen + CONTEXT_LINES);
+
+  const lines: DiffLine[] = [];
+  for (let i = leadingStart; i < prefixLen; i += 1) {
+    lines.push({ kind: "context", text: oldLines[i] });
+  }
+
+  const oldCore = oldLines.slice(prefixLen, oldLines.length - suffixLen);
+  const newCore = newLines.slice(prefixLen, newLines.length - suffixLen);
+  let addedCount = 0;
+  let removedCount = 0;
+
+  if (oldCore.length === 0 && newCore.length === 0) {
+    // Identical content: show concise context lines if nothing changed
+    const sampleCount = Math.min(oldLines.length, 6);
+    const unchanged: DiffLine[] = [];
+    for (let i = 0; i < sampleCount; i += 1) {
+      unchanged.push({ kind: "context", text: oldLines[i] });
+    }
+    return { lines: unchanged, addedCount: 0, removedCount: 0 };
+  }
+
+  if (oldCore.length > 0 && newCore.length > 0 && oldCore.length * newCore.length <= MAX_LCS_CELLS) {
+    const m = oldCore.length;
+    const n = newCore.length;
+    const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+    for (let i = m - 1; i >= 0; i -= 1) {
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (oldCore[i] === newCore[j]) {
+          dp[i][j] = dp[i + 1][j + 1] + 1;
+        } else {
+          dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+        }
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (oldCore[i] === newCore[j]) {
+        lines.push({ kind: "context", text: oldCore[i] });
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        lines.push({ kind: "removed", text: oldCore[i] });
+        removedCount += 1;
+        i += 1;
+      } else {
+        lines.push({ kind: "added", text: newCore[j] });
+        addedCount += 1;
+        j += 1;
+      }
+    }
+    while (i < m) {
+      lines.push({ kind: "removed", text: oldCore[i] });
+      removedCount += 1;
+      i += 1;
+    }
+    while (j < n) {
+      lines.push({ kind: "added", text: newCore[j] });
+      addedCount += 1;
+      j += 1;
+    }
+  } else {
+    for (const line of oldCore) {
+      lines.push({ kind: "removed", text: line });
+      removedCount += 1;
+    }
+    for (const line of newCore) {
+      lines.push({ kind: "added", text: line });
+      addedCount += 1;
+    }
+  }
+
+  for (let i = oldLines.length - suffixLen; i < trailingEnd; i += 1) {
+    lines.push({ kind: "context", text: oldLines[i] });
+  }
+
+  return { lines, addedCount, removedCount };
+}
+
+function buildDiffHunk(rawPath: string, oldText: string, newText: string): PermissionDiffHunk {
+  const { lines, addedCount, removedCount } = computeLineDiff(oldText, newText);
+  const path = normalizeLocationUri(rawPath);
+
+  if (lines.length > MAX_DIFF_LINES) {
+    const omitted = lines.length - MAX_DIFF_LINES;
+    return {
+      path,
+      lines: [
+        ...lines.slice(0, MAX_DIFF_LINES),
+        { kind: "truncated", text: `... (${omitted} more lines truncated)` },
+      ],
+      addedCount,
+      removedCount,
+      truncated: true,
+    };
+  }
+
+  return {
+    path,
+    lines,
+    addedCount,
+    removedCount,
+    truncated: false,
+  };
+}
+
+function buildUnifiedDiffHunk(rawPath: string, diffText: string): PermissionDiffHunk | null {
+  const rawLines = splitLines(diffText);
+  if (rawLines.length === 0) return null;
+
+  const lines: DiffLine[] = [];
+  let addedCount = 0;
+  let removedCount = 0;
+
+  for (const line of rawLines) {
+    if (line.startsWith("--- ") || line.startsWith("+++ ")) {
+      lines.push({ kind: "context", text: line });
+    } else if (line.startsWith("-")) {
+      lines.push({ kind: "removed", text: line.slice(1) });
+      removedCount += 1;
+    } else if (line.startsWith("+")) {
+      lines.push({ kind: "added", text: line.slice(1) });
+      addedCount += 1;
+    } else if (line.startsWith(" ")) {
+      lines.push({ kind: "context", text: line.slice(1) });
+    } else {
+      lines.push({ kind: "context", text: line });
+    }
+  }
+
+  const truncated = lines.length > MAX_DIFF_LINES;
+  const clipped = truncated
+    ? [
+        ...lines.slice(0, MAX_DIFF_LINES),
+        { kind: "truncated" as const, text: `... (${lines.length - MAX_DIFF_LINES} more lines truncated)` },
+      ]
+    : lines;
+
+  return {
+    path: normalizeLocationUri(rawPath),
+    lines: clipped,
+    addedCount,
+    removedCount,
+    truncated,
+  };
+}
+
+function pickString(record: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === "string") {
+      return val;
+    }
+  }
+  return "";
+}
+
+function extractDiffBlock(record: Record<string, unknown>, fallbackPath = ""): PermissionDiffHunk | null {
+  const path = pickString(record, ["path", "uri", "file_path", "filePath", "TargetFile", "Path"]) || fallbackPath;
+  const oldVal =
+    typeof record.oldText === "string"
+      ? record.oldText
+      : typeof record.old_text === "string"
+        ? record.old_text
+        : typeof record.old_string === "string"
+          ? record.old_string
+          : typeof record.Target === "string"
+            ? record.Target
+            : null;
+  const newVal =
+    typeof record.newText === "string"
+      ? record.newText
+      : typeof record.new_text === "string"
+        ? record.new_text
+        : typeof record.new_string === "string"
+          ? record.new_string
+          : typeof record.Replacement === "string"
+            ? record.Replacement
+            : null;
+
+  if (oldVal !== null || newVal !== null) {
+    return buildDiffHunk(path, oldVal ?? "", newVal ?? "");
+  }
+  return null;
+}
+
+function visitContentItem(item: unknown, diffs: PermissionDiffHunk[], texts: string[]): void {
+  if (typeof item === "string") {
+    const trimmed = item.trim();
+    if (trimmed) texts.push(trimmed);
+    return;
+  }
+
+  if (Array.isArray(item)) {
+    for (const child of item) {
+      visitContentItem(child, diffs, texts);
+    }
+    return;
+  }
+
+  if (!item || typeof item !== "object") return;
+  const record = item as Record<string, unknown>;
+  const itemType = typeof record.type === "string" ? record.type : "";
+
+  if (itemType === "diff" || record.oldText !== undefined || record.old_text !== undefined || record.newText !== undefined || record.new_text !== undefined) {
+    const hunk = extractDiffBlock(record);
+    if (hunk) {
+      diffs.push(hunk);
+      return;
+    }
+  }
+
+  if (itemType === "text" && typeof record.text === "string") {
+    const trimmed = record.text.trim();
+    if (trimmed) texts.push(trimmed);
+    return;
+  }
+
+  if (record.content !== undefined) {
+    visitContentItem(record.content, diffs, texts);
+  } else if (typeof record.text === "string") {
+    const trimmed = record.text.trim();
+    if (trimmed) texts.push(trimmed);
+  }
+}
+
+/**
+ * Extracts structured diff hunks and text previews from ACP permission `content`
+ * blocks (e.g., `agy 1.5.22` per-hunk `edit_file` diffs) with clean fallbacks
+ * from `parameters`.
+ */
+export function extractPermissionPreviewData(content: unknown, parameters: unknown): PermissionPreviewData {
+  const diffs: PermissionDiffHunk[] = [];
+  const texts: string[] = [];
+
+  if (content !== undefined && content !== null) {
+    visitContentItem(content, diffs, texts);
+  }
+
+  if (diffs.length === 0 && parameters && typeof parameters === "object") {
+    const params = parameters as Record<string, unknown>;
+    const paramPath = pickString(params, [
+      "TargetFile",
+      "path",
+      "file_path",
+      "filePath",
+      "Path",
+      "AbsolutePath",
+      "target_file",
+    ]);
+
+    if (Array.isArray(params.edits)) {
+      for (const edit of params.edits) {
+        if (edit && typeof edit === "object") {
+          const hunk = extractDiffBlock(edit as Record<string, unknown>, paramPath);
+          if (hunk) diffs.push(hunk);
+        }
+      }
+    }
+
+    if (diffs.length === 0) {
+      const directHunk = extractDiffBlock(params, paramPath);
+      if (directHunk) {
+        diffs.push(directHunk);
+      } else {
+        const rawPatch = pickString(params, ["diff", "patch"]);
+        if (rawPatch) {
+          const patchHunk = buildUnifiedDiffHunk(paramPath, rawPatch);
+          if (patchHunk) diffs.push(patchHunk);
+        }
+      }
+    }
+  }
+
+  return { diffs, texts };
+}

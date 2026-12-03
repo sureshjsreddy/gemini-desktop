@@ -3,33 +3,50 @@ import hljs from "highlight.js";
 import DOMPurify from "dompurify";
 import katex from "katex";
 import "katex/dist/katex.min.css";
+import {
+  ALLOWED_MARKDOWN_URI_REGEXP,
+  classifyMarkdownLink,
+  transformMathSegments,
+} from "$lib/utils/markdownMath";
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
 
 // Custom renderer to format code blocks with language pills and copy buttons, plus rich file/web links
 const renderer = new marked.Renderer();
 
-const FILE_EXT_PATTERN = /\.(md|markdown|txt|rs|ts|tsx|js|jsx|svelte|json|yaml|yml|toml|py|go|html|css|scss|less|sh|bat|cmd|log|diff|patch|c|cpp|h|hpp|java|kt|cs|rb|php|sql|vue|xml|env|csv|ini|conf|proto)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/i;
-
 renderer.link = function ({ href, title, text }) {
   const cleanHref = (href || "").trim();
-  const isWeb = cleanHref.startsWith("http://") || cleanHref.startsWith("https://") || cleanHref.startsWith("mailto:");
-  const isFile = !isWeb && (
-    cleanHref.startsWith("file://") ||
-    FILE_EXT_PATTERN.test(cleanHref) ||
-    cleanHref.includes("/brain/") ||
-    cleanHref.includes("\\brain\\")
-  );
+  const safeHref = escapeHtmlAttr(cleanHref);
+  const kind = classifyMarkdownLink(cleanHref);
 
-  const displayTitle = title ? `title="${title}"` : (isFile ? `title="Open ${cleanHref} in default app"` : `title="${cleanHref}"`);
+  const rawTitle = title
+    ? title
+    : kind === "file"
+      ? `Open ${cleanHref} in default app`
+      : kind === "conversation"
+        ? `Conversation reference: ${cleanHref}`
+        : cleanHref;
+  const displayTitle = `title="${escapeHtmlAttr(rawTitle)}"`;
 
-  if (isWeb) {
-    return `<a href="${cleanHref}" data-path="${cleanHref}" target="_blank" rel="noopener noreferrer" class="chat-external-link inline-flex items-center gap-1 text-accent-theme hover:underline font-medium cursor-pointer" ${displayTitle}>${text}<svg class="inline-block w-3 h-3 ml-0.5 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14L21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></a>`;
+  if (kind === "web") {
+    return `<a href="${safeHref}" data-path="${safeHref}" target="_blank" rel="noopener noreferrer" class="chat-external-link inline-flex items-center gap-1 text-accent-theme hover:underline font-medium cursor-pointer" ${displayTitle}>${text}<svg class="inline-block w-3 h-3 ml-0.5 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14L21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></a>`;
   }
 
-  if (isFile) {
-    return `<a href="${cleanHref}" data-path="${cleanHref}" class="chat-file-link inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-surface-elevated/80 hover:bg-surface-hover border border-subtle hover:border-accent-theme/40 text-primary-theme font-mono text-[11px] transition-all cursor-pointer shadow-2xs group my-0.5" ${displayTitle}><span class="text-accent-theme text-xs">📄</span><span class="underline decoration-subtle group-hover:decoration-accent-theme">${text}</span><span class="text-[10px] text-muted-theme group-hover:text-accent-theme font-sans">↗</span></a>`;
+  if (kind === "conversation") {
+    return `<a href="${safeHref}" data-path="${safeHref}" class="chat-conversation-link inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-accent-subtle/60 hover:bg-accent-subtle border border-accent-theme/30 text-accent-theme font-mono text-[11px] transition-all cursor-pointer my-0.5" ${displayTitle}><span>💬</span><span class="underline">${text}</span></a>`;
   }
 
-  return `<a href="${cleanHref}" data-path="${cleanHref}" class="text-accent-theme hover:underline cursor-pointer" ${displayTitle}>${text}</a>`;
+  if (kind === "file") {
+    return `<a href="${safeHref}" data-path="${safeHref}" class="chat-file-link inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-surface-elevated/80 hover:bg-surface-hover border border-subtle hover:border-accent-theme/40 text-primary-theme font-mono text-[11px] transition-all cursor-pointer shadow-2xs group my-0.5" ${displayTitle}><span class="text-accent-theme text-xs">📄</span><span class="underline decoration-subtle group-hover:decoration-accent-theme">${text}</span><span class="text-[10px] text-muted-theme group-hover:text-accent-theme font-sans">↗</span></a>`;
+  }
+
+  return `<a href="${safeHref}" data-path="${safeHref}" class="text-accent-theme hover:underline cursor-pointer" ${displayTitle}>${text}</a>`;
 };
 
 renderer.code = function ({ text, lang }) {
@@ -68,19 +85,11 @@ marked.setOptions({
 });
 
 function renderKatexSegments(input: string): { processed: string; mathMap: Map<string, string> } {
-  const codeSegments: string[] = [];
-  let text = input.replace(/(```[\s\S]*?```|`[^`\n]+`)/g, (match) => {
-    const token = `@@GD_CODE_${codeSegments.length}@@`;
-    codeSegments.push(match);
-    return token;
-  });
-
   const mathMap = new Map<string, string>();
   let mathIdx = 0;
 
-  const storeMath = (expr: string, displayMode: boolean): string => {
-    const cleanExpr = expr.trim();
-    if (!cleanExpr) return expr;
+  const storeMath = (cleanExpr: string, displayMode: boolean): string | null => {
+    if (!cleanExpr) return null;
     try {
       const rendered = katex.renderToString(cleanExpr, {
         displayMode,
@@ -95,30 +104,12 @@ function renderKatexSegments(input: string): { processed: string; mathMap: Map<s
       );
       return token;
     } catch {
-      return expr;
+      return null;
     }
   };
 
-  // Display math: $$...$$ and \[...\]
-  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => `\n${storeMath(expr, true)}\n`);
-  text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => `\n${storeMath(expr, true)}\n`);
-
-  // Inline math: \(...\) and valid non-currency $...$
-  text = text.replace(/\\\(([^\n]+?)\\\)/g, (_, expr) => storeMath(expr, false));
-  text = text.replace(
-    /(^|[^\\$\w])\$(?!\s)([^\n$]+?)(?<!\s)\$(?![\w\d])/g,
-    (full, prefix: string, expr: string) => {
-      const trimmed = expr.trim();
-      if (!trimmed || /^\d+(?:[.,]\d+)?$/.test(trimmed)) {
-        return full;
-      }
-      return `${prefix}${storeMath(trimmed, false)}`;
-    }
-  );
-
-  // Restore code blocks/spans before marked runs syntax highlighting
-  text = text.replace(/@@GD_CODE_(\d+)@@/g, (_, i) => codeSegments[Number(i)] ?? "");
-  return { processed: text, mathMap };
+  const processed = transformMathSegments(input, storeMath);
+  return { processed, mathMap };
 }
 
 const MAX_MARKDOWN_CACHE = 300;
@@ -157,7 +148,7 @@ export function renderMarkdown(content: string): string {
               "stroke-linecap",
               "stroke-linejoin",
             ],
-            ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|file):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$)|[a-zA-Z0-9_\-\.\/\\:]+)/i,
+            ALLOWED_URI_REGEXP: ALLOWED_MARKDOWN_URI_REGEXP,
           })
         : rawHtml;
 

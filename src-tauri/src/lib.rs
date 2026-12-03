@@ -142,7 +142,12 @@ pub fn run() {
             get_akbo_pool_config,
             save_akbo_pool_config,
             get_akbo_cli_status,
-            install_akbo_cli_local
+            install_akbo_cli_local,
+            get_agy_usage,
+            list_agy_conversations,
+            compact_agy_conversations,
+            clean_agy_conversations,
+            list_agy_agents
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

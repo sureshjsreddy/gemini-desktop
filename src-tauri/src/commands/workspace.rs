@@ -285,7 +285,17 @@ pub struct WorkspaceContextProbe {
     pub has_agents_md: bool,
     pub has_gemini_skills: bool,
     pub has_agents_skills: bool,
+    #[serde(default)]
+    pub has_dot_agent: bool,
     pub detected_stack: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyAgentPersona {
+    pub name: String,
+    pub description: Option<String>,
+    pub source: String,
 }
 
 /// Checks if a local directory path falls inside root drives or EDR-restricted system locations.
@@ -449,15 +459,27 @@ pub fn probe_workspace_context(path: String) -> Result<WorkspaceContextProbe, St
             has_agents_md: false,
             has_gemini_skills: false,
             has_agents_skills: false,
+            has_dot_agent: false,
             detected_stack: Vec::new(),
         });
     }
 
+    Ok(probe_directory_signals(&p, validation, suggested_name))
+}
+
+pub fn probe_directory_signals(
+    p: &Path,
+    validation: WorkspacePathValidation,
+    suggested_name: String,
+) -> WorkspaceContextProbe {
     let has_git = p.join(".git").exists();
     let has_gemini_md = p.join("GEMINI.md").is_file() || p.join(".gemini").join("GEMINI.md").is_file();
-    let has_agents_md = p.join("AGENTS.md").is_file();
+    let has_agents_md = p.join("AGENTS.md").is_file()
+        || p.join(".agent").join("AGENTS.md").is_file()
+        || p.join(".agents").join("AGENTS.md").is_file();
     let has_gemini_skills = p.join(".gemini").join("skills").is_dir();
-    let has_agents_skills = p.join(".agents").join("skills").is_dir();
+    let has_agents_skills = p.join(".agents").join("skills").is_dir() || p.join(".agent").join("skills").is_dir();
+    let has_dot_agent = p.join(".agent").is_dir();
 
     let mut detected_stack = Vec::new();
     if p.join("package.json").is_file() {
@@ -472,7 +494,7 @@ pub fn probe_workspace_context(path: String) -> Result<WorkspaceContextProbe, St
     if p.join("go.mod").is_file() {
         detected_stack.push("Go".to_string());
     }
-    if let Ok(entries) = std::fs::read_dir(&p) {
+    if let Ok(entries) = std::fs::read_dir(p) {
         let has_dotnet = entries
             .flatten()
             .take(60)
@@ -485,7 +507,7 @@ pub fn probe_workspace_context(path: String) -> Result<WorkspaceContextProbe, St
         }
     }
 
-    Ok(WorkspaceContextProbe {
+    WorkspaceContextProbe {
         validation,
         suggested_name,
         has_git,
@@ -493,8 +515,207 @@ pub fn probe_workspace_context(path: String) -> Result<WorkspaceContextProbe, St
         has_agents_md,
         has_gemini_skills,
         has_agents_skills,
+        has_dot_agent,
         detected_stack,
+    }
+}
+
+fn parse_agent_markdown_metadata(path: &Path) -> Option<AgyAgentPersona> {
+    let stem = path.file_stem()?.to_str()?.trim().to_string();
+    if stem.is_empty() {
+        return None;
+    }
+
+    let content = std::fs::read_to_string(path).ok()?;
+    let mut name = stem;
+    let mut description: Option<String> = None;
+
+    let trimmed = content.trim_start();
+    if let Some(after_open) = trimmed.strip_prefix("---") {
+        if let Some(end_idx) = after_open.find("\n---") {
+            let fm = &after_open[..end_idx];
+            for line in fm.lines() {
+                let l = line.trim();
+                if let Some(val) = l.strip_prefix("name:") {
+                    let v = val.trim().trim_matches(|c| c == '"' || c == '\'');
+                    if !v.is_empty() {
+                        name = v.to_string();
+                    }
+                } else if let Some(val) = l.strip_prefix("description:") {
+                    let v = val.trim().trim_matches(|c| c == '"' || c == '\'');
+                    if !v.is_empty() {
+                        description = Some(v.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    Some(AgyAgentPersona {
+        name,
+        description,
+        source: path.to_string_lossy().to_string(),
     })
+}
+
+/// Parses `agy agent` stdout output into structured agent personas.
+pub fn parse_agy_agents_output(stdout: &str) -> Vec<AgyAgentPersona> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for raw_line in stdout.lines() {
+        let mut line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_lowercase();
+        if lower.starts_with("usage:")
+            || lower.starts_with("flags:")
+            || lower.starts_with("available agents")
+            || lower.starts_with("no agents")
+            || (lower.starts_with("name") && lower.contains("description"))
+            || line.starts_with('-') && line.contains("--help")
+        {
+            continue;
+        }
+
+        if let Some(stripped) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            line = stripped.trim();
+        }
+
+        let (raw_name, raw_desc) = if let Some((n, d)) = line.split_once('\t') {
+            (n.trim(), Some(d.trim()))
+        } else if let Some((n, d)) = line.split_once(" - ") {
+            (n.trim(), Some(d.trim()))
+        } else if let Some((n, d)) = line.split_once(':') {
+            (n.trim(), Some(d.trim()))
+        } else {
+            let mut parts = line.splitn(2, char::is_whitespace);
+            let n = parts.next().unwrap_or("").trim();
+            let d = parts.next().map(str::trim).filter(|s| !s.is_empty());
+            (n, d)
+        };
+
+        let clean_name = raw_name.trim_matches(|c| c == '`' || c == '"' || c == '\'').trim();
+        if clean_name.is_empty() || clean_name.starts_with('-') {
+            continue;
+        }
+        let key = clean_name.to_lowercase();
+        if seen.insert(key) {
+            out.push(AgyAgentPersona {
+                name: clean_name.to_string(),
+                description: raw_desc.filter(|s| !s.is_empty()).map(|s| s.to_string()),
+                source: "agy".to_string(),
+            });
+        }
+    }
+
+    out
+}
+
+/// Scans workspace (`.agent/agents`, `.agents/agents`, `.gemini/agents`) and user-level
+/// Antigravity agent directories for markdown persona files.
+pub fn collect_local_agent_personas(
+    workspace_path: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Vec<AgyAgentPersona> {
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(ws) = workspace_path {
+        candidate_dirs.push(ws.join(".agent").join("agents"));
+        candidate_dirs.push(ws.join(".agents").join("agents"));
+        candidate_dirs.push(ws.join(".gemini").join("agents"));
+    }
+    if let Some(home) = home_dir {
+        candidate_dirs.push(home.join(".gemini").join("antigravity-cli").join("agents"));
+        candidate_dirs.push(home.join(".gemini").join("agents"));
+        let plugins_dir = home.join(".gemini").join("config").join("plugins");
+        if let Ok(plugin_entries) = std::fs::read_dir(&plugins_dir) {
+            for p_entry in plugin_entries.flatten() {
+                let p_path = p_entry.path();
+                if p_path.is_dir() {
+                    let agents_sub = p_path.join("agents");
+                    if agents_sub.is_dir() {
+                        candidate_dirs.push(agents_sub);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut personas = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for dir in candidate_dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("md"))
+                        .unwrap_or(false)
+                {
+                    if let Some(persona) = parse_agent_markdown_metadata(&p) {
+                        if seen.insert(persona.name.to_lowercase()) {
+                            personas.push(persona);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    personas
+}
+
+#[tauri::command]
+pub async fn list_agy_agents(workspace_path: Option<String>) -> Result<Vec<AgyAgentPersona>, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut results: Vec<AgyAgentPersona> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        let ws_path_buf = workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir());
+
+        if let Some(bin) = crate::process_manager::find_agy_executable() {
+            let work_dir = ws_path_buf
+                .clone()
+                .unwrap_or_else(crate::process_manager::ProcessSupervisor::fallback_safe_dir);
+            if let Ok(out) = crate::process_manager::ProcessSupervisor::build_cli_command(&bin, &["agent"])
+                .current_dir(&work_dir)
+                .output()
+            {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    for p in parse_agy_agents_output(&stdout) {
+                        if seen.insert(p.name.to_lowercase()) {
+                            results.push(p);
+                        }
+                    }
+                }
+            }
+        }
+
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .ok()
+            .map(PathBuf::from);
+        for local in collect_local_agent_personas(ws_path_buf.as_deref(), home.as_deref()) {
+            if seen.insert(local.name.to_lowercase()) {
+                results.push(local);
+            }
+        }
+
+        results.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        Ok(results)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1625,5 +1846,53 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&probe_dir);
+    }
+
+    #[test]
+    fn test_dot_agent_probing_and_persona_parsing() {
+        let temp_ws = std::env::temp_dir().join(format!("gemini_agent_probe_{}", uuid::Uuid::new_v4()));
+        let dot_agent_agents = temp_ws.join(".agent").join("agents");
+        let dot_agent_skills = temp_ws.join(".agent").join("skills").join("my-skill");
+        std::fs::create_dir_all(&dot_agent_agents).unwrap();
+        std::fs::create_dir_all(&dot_agent_skills).unwrap();
+        std::fs::write(temp_ws.join(".agent").join("AGENTS.md"), "# Agent rules").unwrap();
+        std::fs::write(
+            dot_agent_agents.join("architect.md"),
+            "---\nname: architect\ndescription: System architect persona\n---\nInstructions",
+        )
+        .unwrap();
+
+        let guarded = probe_workspace_context(temp_ws.to_string_lossy().to_string()).unwrap();
+        assert!(!guarded.validation.is_valid);
+
+        let probe = probe_directory_signals(
+            &temp_ws,
+            WorkspacePathValidation {
+                is_valid: true,
+                exists: true,
+                error_message: None,
+            },
+            "agent-probe".to_string(),
+        );
+        assert!(probe.has_dot_agent);
+        assert!(probe.has_agents_md);
+        assert!(probe.has_agents_skills);
+
+        let local_personas = collect_local_agent_personas(Some(&temp_ws), None);
+        assert_eq!(local_personas.len(), 1);
+        assert_eq!(local_personas[0].name, "architect");
+        assert_eq!(
+            local_personas[0].description.as_deref(),
+            Some("System architect persona")
+        );
+
+        let cli_personas = parse_agy_agents_output(
+            "Available agents:\n  security-reviewer\tAudits code for vulnerabilities\n- researcher: Explores docs\nUsage: agy.exe agent [flags]",
+        );
+        assert_eq!(cli_personas.len(), 2);
+        assert_eq!(cli_personas[0].name, "security-reviewer");
+        assert_eq!(cli_personas[1].name, "researcher");
+
+        let _ = std::fs::remove_dir_all(&temp_ws);
     }
 }

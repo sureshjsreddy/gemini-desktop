@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.15.0] - 2026-12-03
+
+### Added
+- **Antigravity CLI v1.5.18–v1.5.22 Protocol & Feature Alignment**:
+  - **Account Quota & Rate Windows (`setup.rs`, `CliSetupModal.svelte`, `agy.rs`, `ChatPromptComposer.svelte`, `ChatSlashPopover.svelte`, `modal.svelte.ts`)**: Added `get_agy_usage` / `parse_agy_usage_json` querying `agy usage --json`, displaying 5-hour and weekly quota progress bars, reset timestamps, manual refresh, empty-state handling, and last-known snapshot fallback when refreshes fail, plus the `/usage` slash command (`openWithTab`) for instant quota inspection.
+  - **CLI Trajectory Storage Manager (`settings.rs`, `CliSettingsModal.svelte`, `lib.rs`, `types.ts`)**: Added `list_agy_conversations`, `compact_agy_conversations`, and `clean_agy_conversations` (`--yes` / `--dry-run` safety, multi-space table parsing), surfaced in a **CLI Trajectories** tab in `CliSettingsModal.svelte` with `size`/`age` sorting, per-row compact/delete controls, and confirmed bulk pruning (`Clean > 30d`, `Keep 20 Recent`).
+  - **Per-Hunk `edit_file` Diff Previews & Location Normalization (`permissionDiffs.ts`, `ToolPermissionCard.svelte`)**: Render structured per-hunk `oldText`/`newText` diffs (`Hunk X of Y` badges, `+`/`-` counters, truncation cap), unified patch/`edits` fallbacks, `CommandLine` support, and decoded `file:///` URI locations in interactive permission cards.
+  - **Workspace `.agent/` Parity & Agent Persona Autocomplete (`workspace.rs`, `WorkspaceModal.svelte`)**: Extended `probe_workspace_context` (`probe_directory_signals`) to detect `.agent/`, `.agent/AGENTS.md`, and `.agent/skills/`, and added `list_agy_agents` (`agy agent` + `.agent/agents/*.md` / `.agents/agents/*.md` / plugin agents) powering `<datalist>` autocomplete and quick-pick persona pills for `--agent`.
+  - **ACP `session/resume` `-32002` Trajectory Recovery (`session.rs`, `+page.svelte`, `ChatView.svelte`)**: When `session/resume` rejects with `-32002` or an error, cleanly fall back to `session/new`, seed bounded prior SQLite conversation context into the new trajectory (`build_resume_fallback_context_prefix`), and emit `acp-session-reset` with a dismissible recovery banner.
+  - **`conversation://` Link & KaTeX Safety (`markdownMath.ts`, `markdown.ts`, `ChatView.svelte`)**: Allowed `conversation://` links in `DOMPurify`, rendered dedicated conversation reference badges that switch to matching local sessions or copy the trajectory ID with `agy --conversation` instructions (never invoking `open_workspace_file`), stripped `\label{...}` before KaTeX rendering, and tightened inline `$...$` delimiters against shell variables, URLs, and currency ranges (`$src_dir/${name}`, `http://$host:${port}/api`, `$50-$100`).
+
+### Fixed & Hardened
+- **ACP Tool Output vs. Error Separation (`acp_client.rs`, `ToolCallNode.svelte`, `ToolCallGroup.svelte`)**: Guarded `extract_tool_call_error` strictly on `status == "failed"` while routing successful MCP/`read_file` text and `diff` blocks via `extract_tool_call_output_text` to `raw_output`, and gated UI Error Details on `step.error && step.status === "failed"`.
+- **Snapshot URI Decoding & ACP Terminal Quoting (`session_diff.rs`, `acp_client.rs`)**: Added `normalize_file_uri_or_path` (`file:///` and `file://localhost/` UTF-8 percent-decoding with remote UNC `file://server/...` rejection) across snapshot path normalization, ACP `content` `diff` blocks, and PascalCase `Path` keys, and quoted structured PowerShell `terminal/create` arguments via `build_acp_terminal_command_line`.
+- **Headless Print-Mode Safety & HTTP `403`/`407` Classification (`git.rs`, `setup.rs`, `acp_client.rs`)**: Added `--disable-slash-commands` and `--print-timeout` (`build_agy_commit_print_args`, `build_agy_live_probe_args`), parsed JSON `status`/`error`/`result.error` envelopes in `parse_agy_probe_json_result`, and classified HTTP `403` (forbidden/suspended), `407` (proxy auth), and timeout errors across setup verification and ACP error formatting.
+- **Terminal & Shortcut Fixes (`TerminalDrawer.svelte`, `ChatView.svelte`, `markdownMath.ts`)**: Changed broken `agy agent list` quick-action button to `agy agent`, added `agy usage`, and guarded `Esc Esc` rewind hotkey (`evaluateEscEscRewind`) against active modals, dialogs, streaming cancellation, `defaultPrevented`, and popovers.
+
+### Verification & Knowledge Base
+- Added pure TypeScript tests (`permissionDiffs`, `markdownMath`) in `tests/pure-utils.test.mjs` (**13/13** passing), `svelte-check` (`0` errors, `0` warnings), Rust unit tests across `acp_client.rs`, `session_diff.rs`, `git.rs`, `setup.rs`, `settings.rs`, `session.rs`, `workspace.rs`, and `engines/agy.rs` (**169/169** passing), `npx -y akbo-cli@3.5.0 validate .`, and native Windows `npm run tauri build`.
+- Updated Knowledge Units [`ARCH-ACP-001.yaml`](knowledge/architecture/ARCH-ACP-001.yaml) (v1.17.0), [`ARCH-ENGINE-001.yaml`](knowledge/architecture/ARCH-ENGINE-001.yaml) (v2.1.0), [`PROD-TOOL-001.yaml`](knowledge/product/PROD-TOOL-001.yaml) (v1.9.0), [`PROD-DIFF-001.yaml`](knowledge/product/PROD-DIFF-001.yaml) (v1.6.0), [`PROD-SETUP-001.yaml`](knowledge/product/PROD-SETUP-001.yaml) (v1.5.0), [`PROD-SETTINGS-001.yaml`](knowledge/product/PROD-SETTINGS-001.yaml) (v1.3.0), [`PROD-WS-001.yaml`](knowledge/product/PROD-WS-001.yaml) (v1.8.0), [`PROD-TERM-001.yaml`](knowledge/product/PROD-TERM-001.yaml) (v1.3.0), [`DEV-SVELTE-001.yaml`](knowledge/development/DEV-SVELTE-001.yaml) (v1.14.0), [`DEV-TEST-001.yaml`](knowledge/development/DEV-TEST-001.yaml) (v1.15.0), [`knowledge/index.yaml`](knowledge/index.yaml), and `README.md`.
+
+---
+
 ## [0.14.0] - 2026-12-01
 
 ### Added & Changed

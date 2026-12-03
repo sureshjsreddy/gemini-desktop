@@ -203,6 +203,18 @@
       });
     }
 
+    if (isAgy) {
+      commands.push({
+        id: "usage",
+        label: "/usage",
+        insertText: "/usage",
+        title: "Account Quota & Limits",
+        description: "Inspect Antigravity 5-hour and weekly account quota usage",
+        category: "tool",
+        engine: activeEngine,
+      });
+    }
+
     commands.push({
       id: "tools",
       label: "/tools",
@@ -571,6 +583,9 @@
       case "setup":
         modalManager.open("cli-setup");
         return true;
+      case "usage":
+        modalManager.openWithTab("cli-setup", "diagnostics");
+        return true;
       case "doctor":
         if (onTriggerDebugDoctor) {
           onTriggerDebugDoctor();
@@ -596,7 +611,7 @@
     showSlashPopover = false;
     dismissedSlashMatchStart = null;
 
-    const directActionIds = ["settings", "setup", "mcp", "rewind", "diff", "terminal", "doctor", "clear", "compact", "compress"];
+    const directActionIds = ["settings", "setup", "usage", "mcp", "rewind", "diff", "terminal", "doctor", "clear", "compact", "compress"];
     if (isEnter && directActionIds.includes(option.id)) {
       if (executeSlashAction(option.id)) {
         inputPrompt = (textBefore + textAfter).trim();
@@ -812,7 +827,7 @@
     if (trimmed.startsWith("/")) {
       const parts = trimmed.split(/\s+/);
       const commandId = parts[0].replace(/^\//, "").toLowerCase();
-      const directActions = ["settings", "setup", "mcp", "rewind", "diff", "terminal", "doctor", "clear"];
+      const directActions = ["settings", "setup", "usage", "mcp", "rewind", "diff", "terminal", "doctor", "clear"];
       if (directActions.includes(commandId) && trimmed === parts[0]) {
         inputPrompt = "";
         executeSlashAction(commandId);

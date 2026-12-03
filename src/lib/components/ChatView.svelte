@@ -40,6 +40,10 @@
   import { dialogManager } from "$lib/dialog.svelte";
   import { getModeConfig } from "$lib/utils/approvalModes";
   import {
+    evaluateEscEscRewind,
+    extractConversationId,
+  } from "$lib/utils/markdownMath";
+  import {
     Download,
     Sparkles,
     User,
@@ -62,6 +66,7 @@
     Brain,
     ChevronRight,
     Quote,
+    X,
   } from "lucide-svelte";
   import { tick, onMount, onDestroy } from "svelte";
 
@@ -103,6 +108,9 @@
     onSwitchEngine,
     onOpenRewindModal,
     onForkSession,
+    onOpenConversationRef,
+    sessionResetNotice = null,
+    onDismissSessionResetNotice,
     activeDebugError = null,
     activeFileSnippet = null,
     onDiagnoseDebugError,
@@ -148,6 +156,9 @@
     onSwitchEngine?: (engine: CliEngine) => void | Promise<void>;
     onOpenRewindModal?: (targetId?: string) => void;
     onForkSession?: (messageId: string) => void;
+    onOpenConversationRef?: (conversationId: string) => boolean | void | Promise<boolean | void>;
+    sessionResetNotice?: string | null;
+    onDismissSessionResetNotice?: () => void;
     activeDebugError?: ParsedDebugError | null;
     activeFileSnippet?: FileSnippetResult | null;
     onDiagnoseDebugError?: (prompt: string) => void;
@@ -456,16 +467,44 @@
 
   let lastEscTime = 0;
   function handleEscEsc(e: KeyboardEvent) {
-    if (e.key === "Escape" && !isStreaming) {
-      const now = Date.now();
-      if (now - lastEscTime < 450) {
-        modalManager.open("rewind");
-        lastEscTime = 0;
-      } else {
-        lastEscTime = now;
-      }
+    const targetEl = e.target as HTMLElement | null;
+    const hasBlockingOverlay =
+      isChangesModalOpen ||
+      isPlanWorkbenchOpen ||
+      showExportMenu ||
+      showTerminalDrawer ||
+      Boolean(targetEl?.closest?.('[role="dialog"], [role="menu"]')) ||
+      (typeof document !== "undefined" && Boolean(document.querySelector('[role="dialog"], [role="menu"]')));
+
+    const check = evaluateEscEscRewind({
+      key: e.key,
+      isStreaming,
+      defaultPrevented: e.defaultPrevented,
+      repeat: e.repeat,
+      activeModal: modalManager.active,
+      dialogOpen: dialogManager.isOpen,
+      hasBlockingOverlay,
+      nowMs: Date.now(),
+      lastEscTimeMs: lastEscTime,
+    });
+    lastEscTime = check.nextLastEscTimeMs;
+    if (check.shouldOpenRewind) {
+      modalManager.open("rewind");
     }
   }
+
+  $effect(() => {
+    if (
+      modalManager.active !== null ||
+      dialogManager.isOpen ||
+      isChangesModalOpen ||
+      isPlanWorkbenchOpen ||
+      showExportMenu ||
+      showTerminalDrawer
+    ) {
+      lastEscTime = 0;
+    }
+  });
 
   $effect(() => {
     window.addEventListener("keydown", handleEscEsc);
@@ -580,7 +619,8 @@
     if (!target) return;
 
     // 1. Web links: http://, https://, mailto:
-    if (target.startsWith("http://") || target.startsWith("https://") || target.startsWith("mailto:")) {
+    const targetLower = target.toLowerCase();
+    if (targetLower.startsWith("http://") || targetLower.startsWith("https://") || targetLower.startsWith("mailto:")) {
       try {
         await openUrl(target);
       } catch {
@@ -591,6 +631,31 @@
           console.error("Failed to open URL:", err);
         }
       }
+      return;
+    }
+
+    // 1b. Antigravity conversation links: conversation://<id>
+    if (targetLower.startsWith("conversation://") || targetLower.startsWith("conversation:")) {
+      const convId = extractConversationId(target);
+      try {
+        const handled = await onOpenConversationRef?.(convId);
+        if (handled === true) return;
+      } catch (err) {
+        console.warn("Failed to navigate to referenced conversation:", err);
+      }
+
+      if (convId) {
+        try {
+          await navigator.clipboard.writeText(convId);
+        } catch {}
+      }
+
+      await dialogManager.alert(
+        convId
+          ? `Antigravity conversation ID: ${convId}\n(Copied to clipboard)\n\nTo resume this trajectory in CLI:\nagy --conversation ${convId}`
+          : `Conversation reference: ${target}`,
+        "Conversation Reference"
+      );
       return;
     }
 
@@ -1339,6 +1404,26 @@
       </div>
     {/if}
   </div>
+
+  <!-- ACP Session Reset / Recovery Banner -->
+  {#if sessionResetNotice}
+    <div class="px-4 sm:px-6 pt-2">
+      <div class="max-w-4xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-between gap-3 text-xs text-amber-700 dark:text-amber-300 shadow-2xs">
+        <div class="flex items-center gap-2 min-w-0">
+          <RotateCcw size={13} class="shrink-0 text-amber-500" />
+          <span class="leading-snug">{sessionResetNotice}</span>
+        </div>
+        <button
+          type="button"
+          onclick={() => onDismissSessionResetNotice?.()}
+          class="p-1 rounded-md hover:bg-amber-500/20 text-amber-600 dark:text-amber-300 transition-colors cursor-pointer shrink-0"
+          aria-label="Dismiss session recovery notice"
+        >
+          <X size={13} />
+        </button>
+      </div>
+    </div>
+  {/if}
 
   <!-- Tool Permission Confirmation Banner (ACP) -->
   {#if toolPermission}

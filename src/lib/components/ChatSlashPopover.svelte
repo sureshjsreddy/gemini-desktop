@@ -123,6 +123,8 @@
               <Sliders size={14} class="text-slate-400" />
             {:else if opt.id === "setup"}
               <Key size={14} class="text-yellow-400" />
+            {:else if opt.id === "usage"}
+              <Cpu size={14} class="text-purple-400" />
             {:else if opt.id === "clear"}
               <Trash2 size={14} class="text-red-400" />
             {:else}

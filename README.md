@@ -13,13 +13,15 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
 
 ## ✨ Features
 
-- **🔌 Pluggable Multi-CLI Engine & Live Model Discovery**
+- **🔌 Pluggable Multi-CLI Engine, Quota & Trajectory Maintenance**
   - **1-Click Engine Switching**: Switch seamlessly between **Gemini CLI (`gemini`)** and **Antigravity CLI (`agy`)** directly from the chat header pill (`<EngineSwitcher />`), sidebar footer badge, or setup/settings modals, backed by the extensible Rust `CliEngineAdapter` registry (`src-tauri/src/engines/`) and `TransportProtocol` seam (`src-tauri/src/transports/`).
   - **Live CLI Model Catalogs & Fallback Safety**: Queries live model catalogs (`agy models` / Gemini CLI v0.67+ & v0.71+ nested context metadata), supports Antigravity `orchestrator` + thinking/effort presets + `gemini-4-*` frontier tiers, remembers workspace models per engine, and displays safe `auto (fallback)` labels consistently across header, sidebar footer, and modals when switching engines.
-  - **Instant PATH Health Banner & Windows User Env Sync**: Scopes binary status and `PATH` checks strictly to the selected engine with 1-click user `PATH` repair (`<CliPathStatusBanner />`), plus non-secret Google Cloud User Environment sync (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_USE_VERTEXAI`, `AGY_ADC_AUTH`), 1-click CLI login launchers (`gemini` / `agy`), and native Service Account JSON picking directly in `CliSetupModal.svelte`.
+  - **Account Quota Viewer (`agy usage`) & CLI Trajectory Storage (`agy conversations`)**: Monitor Antigravity 5-hour and weekly quota windows with reset times and `/usage` quick jump in `CliSetupModal.svelte`, and inspect, compact (`--yes`), or clean aged/oversized saved CLI trajectories directly from the **CLI Trajectories** tab in `CliSettingsModal.svelte`.
+  - **Instant PATH Health Banner & Windows User Env Sync**: Scopes binary status and `PATH` checks strictly to the selected engine with 1-click user `PATH` repair (`<CliPathStatusBanner />`), non-secret Google Cloud User Environment sync (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_USE_VERTEXAI`, `AGY_ADC_AUTH`), 1-click CLI login launchers (`gemini` / `agy`), native Service Account JSON picking, hardened `--disable-slash-commands` / `--print-timeout` live checks, and HTTP `403`/`407` diagnostics in `CliSetupModal.svelte`.
 
-- **🔗 Universal Code Location, Line Goto & Resource Link Navigation**
+- **🔗 Universal Code Location, `conversation://` & Resource Link Navigation**
   - **Interactive File Link Pills**: Click any code reference (e.g. `api/main.py:179`, `file.ts:42`, `PROJECT_ANALYSIS.md`) directly within the chat to immediately open it in your preferred editor.
+  - **`conversation://` Trajectory References**: Recognizes `conversation://` links natively, switching to matching local sessions or copying the conversation ID with `agy --conversation` CLI guidance without triggering missing-file dialogs.
   - **Line & Column Goto**: Seamlessly parses `:line`, `:line:col`, `:line-line2`, and `#Lline`, launching VS Code (`code`), Cursor (`cursor`), or Windsurf (`windsurf`) via `-r -g` jumping directly to the targeted line without console flashing.
   - **Fuzzy Workspace Search**: Automatically locates referenced files across subdirectories (e.g. `backend/api/main.py`) when relative paths omit parent folders.
   - **Antigravity Brain Artifact Resolution**: Opens internal session reports and deliverables stored in `.gemini/antigravity/brain/...` without repository pollution.
@@ -27,14 +29,14 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
   - **Interactive "Create & Open"**: Automatically offers to scaffold missing directories and files on demand when clicking references to uncreated files.
 
 - **⚡ Native Agent Client Protocol (ACP) & Resilient Engine Runtime**
-  - Full bidirectional JSON-RPC streaming directly over the child CLI process `stdin`/`stdout`.
-  - Resilient JSON-RPC ID parsing and `stopReason: "end_turn"` completion handling across Gemini CLI and Antigravity CLI (`agy`), eliminating hanging "working" states.
+  - Full bidirectional JSON-RPC streaming directly over the child CLI process `stdin`/`stdout`, with `session/resume` `-32002` trajectory recovery that automatically seeds recent prior SQLite turns into a fresh session and surfaces a dismissible recovery banner.
+  - Resilient JSON-RPC ID parsing and `stopReason: "end_turn"` completion handling across Gemini CLI and Antigravity CLI (`agy`), cleanly separating successful tool outputs from `status === "failed"` errors, normalizing `file:///` URIs safely, and quoting PowerShell ACP `terminal/create` arguments.
   - Non-blocking real-time model steering mid-flight with mode-aware steering prompts.
-  - Interactive **Tool Execution Permission Intercepts** — review and approve tool/command execution before changes occur on your machine.
+  - Interactive **Tool Execution Permission Intercepts** — review per-hunk `edit_file` diffs, decoded `file:///` target paths, and shell commands (`CommandLine`/`command`/`cmd`) before changes occur on your machine.
 
 - **🎛️ Unified Command Palette (`Ctrl+P` / `Ctrl+Shift+P`)**
   - Instant fuzzy discovery and execution of navigation targets, tools, and actions across the workspace.
-  - Quick-switch between active conversations, trigger slash actions (`/plan`, `/diff`, `/terminal`, `/mcp`, `/compact`, `/setup`, `/settings`, `/doctor`), and toggle color themes (`Dark`, `Light`, `System`).
+  - Quick-switch between active conversations, trigger slash actions (`/plan`, `/diff`, `/terminal`, `/mcp`, `/usage`, `/plugins`, `/compact`, `/setup`, `/settings`, `/doctor`), and toggle color themes (`Dark`, `Light`, `System`).
   - Accessible via global hotkeys `Ctrl+P` / `Ctrl+Shift+P` and sidebar search button with full keyboard arrow navigation.
 
 - **🌿 Conversation Forking & Branching from Any Turn**
@@ -59,9 +61,9 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
   - Live session context occupancy meter in the chat header separating true context window occupancy (`usage_update`) from cumulative multi-step billing metrics against the 1M ceiling.
   - Visual color indicator and warning notification when approaching 750,000+ tokens with one-click recommendation to compact context.
 
-- **💬 Empty-Only Prompt History Recall & Sanitized Markdown**
+- **💬 Empty-Only Prompt History Recall, Shell-Safe Math & Sanitized Markdown**
   - `↑` and `↓` arrow navigation (`promptHistory.ts` + `ChatPromptComposer.svelte`) cycles through past sent prompts when starting from an empty composer without clobbering active drafts.
-  - XSS-safe markdown rendering powered by `DOMPurify` with event-delegated code block copy buttons.
+  - XSS-safe markdown and `KaTeX` math rendering (`markdownMath.ts` + `DOMPurify`) with shell-variable safety (`$PATH`, `${VAR}` are never mistaken for inline math), safe `\label{}` macro support, and event-delegated code block copy buttons.
 
 - **🎨 Multi-Theme System & Syntax Highlighting**
   - 6 tailored themes: **Soft Dark (Eye Comfort, default)**, **Warm Dusk (Sepia Dark)**, **Platinum Dark**, **Gemini Aurora**, **Cyber Emerald**, and **Platinum Light** (`platinum-white`), with optional comfortable text scaling.
@@ -72,8 +74,8 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
   - **Streamlined Right Dock Explorer**: Single-chrome tabbed right dock (`Explorer` / `Git`) with persisted panel width and active tab, live Git status badges (`M`, `A`, `U`, `D`, `R`, `!`) & folder activity dots directly in the tree, keyboard arrow navigation, preserved expanded directories across live refreshes, path-qualified file search (`Ctrl+;`), and 1-click attach / `@mention` / diff inspection.
   - **Cross-Version Git Changes Tool Window**: Compatible across Git `1.8` – `2.54+` (including unborn repositories and monorepo subdirectories), with theme-adaptive UI, Staged/Unstaged diffing, 1-click Pull/Push/Commit & Push, AI Conventional Commit generation, file filtering, `Working tree clean` summary, and actionable recovery for `safe.directory` (`Trust Repository`) and non-Git folders (`Initialize Git Repository`).
 
-- **📁 Split-Pane Workspace Workbench & Directory Profiles**
-  - Searchable split-pane Workspace Management modal (`WorkspaceModal.svelte`) with native folder picking, 1-click EDR-safe folder creation (`create_workspace_directory`), live stack/Git/`GEMINI.md`/`AGENTS.md` probing (`probe_workspace_context`), single-row Execution Approval Policy selector, and unsaved-change misclick guards.
+- **📁 Split-Pane Workspace Workbench, `.agent/` Detection & Directory Profiles**
+  - Searchable split-pane Workspace Management modal (`WorkspaceModal.svelte`) with native folder picking, 1-click EDR-safe folder creation (`create_workspace_directory`), live stack/Git/`GEMINI.md`/`AGENTS.md`/`.agent/` directory probing (`probe_workspace_context`), `@` / `/` persona & workflow discovery (`list_agy_agents`), single-row Execution Approval Policy selector, and unsaved-change misclick guards.
   - Customize preferred models and custom system instructions per workspace profile.
 
 - **💬 Multi-Session Chat & History**
@@ -91,7 +93,7 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
 - **🖥️ Integrated Workspace Terminal Drawer (`Ctrl+` `)**
   - Toggleable PowerShell terminal drawer docked directly inside the desktop window (`Ctrl+` ` or status toggle).
   - Automatically executes commands inside the active workspace root with exit codes, execution duration, and full stdout/stderr capture.
-  - Interactive history recall (`↑`/`↓`), clear commands (`clear`/`cls`), and quick-action shortcuts (`git status`, `git diff --stat`, `dir`).
+  - Interactive history recall (`↑`/`↓`), clear commands (`clear`/`cls`), and engine-aware quick-action shortcuts (`git status`, `git diff --stat`, `dir`, plus `agy usage`, `agy agent`, `agy models`, `agy mcp`, `agy plugins` when running Antigravity CLI).
   - Height adjustment controls (standard drawer vs. expanded 65vh view).
   - 1-click **"Reload Gemini"** environment sync action (`restart_gemini_session`) to reload modified `.env` values into the AI session immediately.
 
@@ -144,6 +146,7 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
 | **`@`** | Trigger Context Mention Autocomplete (Files, Dirs, Git) | Prompt Textarea |
 | **`Enter`** | Send Prompt / Execute Terminal Command | Prompt / Terminal |
 | **`Shift + Enter`** | Insert Newline in Prompt | Prompt Textarea |
+| **`Esc` (×2 within 650ms)** | Guarded Prompt/Checkpoint Rewind (Prefills Empty Draft; Blocked While Streaming or Modal Open) | Chat Workspace |
 | **`Esc`** | Close Open Modals / Autocomplete Popover | Global |
 
 ## 📥 Installation & Downloads
@@ -173,7 +176,7 @@ Pre-built Windows binaries are automatically generated on every release:
 
 ### Prerequisites
 - **Operating System**: Windows 10/11 (64-bit).
-- **Gemini CLI**: Ensure `gemini` is installed and accessible in your system `PATH`.
+- **Supported CLI Runtime(s)**: Ensure Google Gemini CLI (`gemini`) and/or Antigravity CLI (`agy`) are installed and accessible in your system `PATH` (or install/configure them from Setup Wizard / Settings).
 
 ---
 
@@ -186,7 +189,7 @@ Pre-built Windows binaries are automatically generated on every release:
 | **Frontend Framework** | [SvelteKit 2](https://kit.svelte.dev) + [Svelte 5](https://svelte.dev) (Runes) |
 | **Language** | [TypeScript](https://www.typescriptlang.org) |
 | **Styling** | [Tailwind CSS v4](https://tailwindcss.com) + [Lucide Icons](https://lucide.dev) |
-| **Markdown & Syntax** | `marked`, `highlight.js` |
+| **Markdown, Math & Syntax** | `marked`, `highlight.js`, `katex`, `DOMPurify` |
 | **Database** | Embedded SQLite with FTS5 via `rusqlite` |
 
 ---

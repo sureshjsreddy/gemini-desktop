@@ -36,6 +36,35 @@ pub struct CliTestResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyUsageBucket {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub window: String,
+    pub remaining_fraction: f64,
+    pub reset_time: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyUsageGroup {
+    pub name: String,
+    pub description: String,
+    pub buckets: Vec<AgyUsageBucket>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyUsageReport {
+    pub success: bool,
+    pub description: Option<String>,
+    pub groups: Vec<AgyUsageGroup>,
+    pub error: Option<String>,
+    pub fetched_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GCloudStatus {
     pub installed: bool,
     pub active_project: Option<String>,
@@ -1486,15 +1515,115 @@ pub async fn update_or_install_agy_cli() -> Result<CliInstallResult, String> {
 
 pub fn classify_agy_test_error(raw: &str) -> String {
     let lower = raw.to_lowercase();
-    if lower.contains("unauthenticated") || lower.contains("401") || lower.contains("not logged in") || lower.contains("oauth") {
+    if lower.contains("407") || lower.contains("proxy authentication") || lower.contains("proxy_auth") {
+        format!(
+            "Corporate proxy authentication required (HTTP 407): {}. Configure HTTPS_PROXY credentials or corporate proxy trust.",
+            raw.trim()
+        )
+    } else if lower.contains("unauthenticated") || lower.contains("401") || lower.contains("not logged in") || lower.contains("oauth") {
         format!("Antigravity CLI authentication required: {}. Click 'Sign In via agy' or configure a Gemini API key.", raw.trim())
     } else if lower.contains("prepaid") || lower.contains("402") || lower.contains("quota") || lower.contains("billing") {
         format!("Antigravity quota or prepaid wallet error: {}. Check your license or billing status.", raw.trim())
-    } else if lower.contains("not_found") || lower.contains("model") && lower.contains("not found") {
+    } else if lower.contains("403")
+        || lower.contains("forbidden")
+        || lower.contains("suspended")
+        || lower.contains("terms of service")
+        || lower.contains("permission_denied")
+    {
+        format!(
+            "Antigravity access forbidden or account suspended (HTTP 403): {}. Verify your account standing, license, or IAM permissions.",
+            raw.trim()
+        )
+    } else if lower.contains("print-timeout") || lower.contains("timed out") || lower.contains("deadline exceeded") {
+        format!(
+            "Antigravity CLI verification timed out: {}. Check network/proxy connectivity or try again.",
+            raw.trim()
+        )
+    } else if lower.contains("not_found") || (lower.contains("model") && lower.contains("not found")) {
         format!("Model unavailable or deprecated: {}. Refresh discovered models in Workspace settings.", raw.trim())
     } else {
         raw.trim().to_string()
     }
+}
+
+pub fn build_agy_live_probe_args() -> Vec<String> {
+    vec![
+        "-p".to_string(),
+        "Respond with 'OK' and nothing else.".to_string(),
+        "--disable-slash-commands".to_string(),
+        "--print-timeout".to_string(),
+        "15s".to_string(),
+        "--output-format".to_string(),
+        "json".to_string(),
+    ]
+}
+
+fn extract_json_error_string(val: &serde_json::Value) -> Option<String> {
+    val.as_str()
+        .map(|s| s.trim().to_string())
+        .or_else(|| val.get("message").and_then(|m| m.as_str()).map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+}
+
+/// Evaluates `agy -p ... --output-format json` stdout/stderr payloads (including `agy 1.5.22`
+/// `result.error` and `status: "ERROR"` envelopes) alongside process exit status.
+pub fn parse_agy_probe_json_result(stdout: &str, stderr: &str, exit_success: bool) -> (bool, Option<String>) {
+    let trimmed_out = stdout.trim();
+    let parsed_json = if !trimmed_out.is_empty() {
+        serde_json::from_str::<serde_json::Value>(trimmed_out).ok().or_else(|| {
+            trimmed_out
+                .lines()
+                .rev()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        })
+    } else {
+        None
+    };
+
+    if let Some(ref val) = parsed_json {
+        let json_err = val
+            .get("error")
+            .and_then(extract_json_error_string)
+            .or_else(|| val.pointer("/result/error").and_then(extract_json_error_string));
+
+        let status_failed = val
+            .get("status")
+            .and_then(|s| s.as_str())
+            .map(|s| {
+                let upper = s.trim().to_uppercase();
+                upper == "ERROR" || upper == "FAILED" || upper == "TIMEOUT"
+            })
+            .unwrap_or(false);
+
+        if status_failed || json_err.is_some() {
+            let err_msg = json_err
+                .or_else(|| {
+                    val.get("response")
+                        .and_then(|r| r.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    let s = stderr.trim();
+                    if s.is_empty() { None } else { Some(s.to_string()) }
+                })
+                .unwrap_or_else(|| "Antigravity CLI returned an error status".to_string());
+            return (false, Some(err_msg));
+        }
+    }
+
+    if exit_success {
+        return (true, None);
+    }
+
+    let fallback = if !stderr.trim().is_empty() {
+        stderr.trim().to_string()
+    } else {
+        trimmed_out.to_string()
+    };
+    (false, Some(fallback))
 }
 
 #[tauri::command]
@@ -1590,12 +1719,19 @@ pub async fn test_agy_cli(
                 // Optionally perform a live prompt probe when explicitly requested
                 if verify_auth.unwrap_or(false) {
                     let live_start = Instant::now();
-                    match run_agy(&["-p", "Respond with 'OK' and nothing else.", "--output-format", "json"], true) {
+                    let probe_args = build_agy_live_probe_args();
+                    let probe_refs: Vec<&str> = probe_args.iter().map(String::as_str).collect();
+                    match run_agy(&probe_refs, true) {
                         Ok(live_out) => {
                             let live_ms = live_start.elapsed().as_millis() as u64;
                             let live_stdout = String::from_utf8_lossy(&live_out.stdout).trim().to_string();
                             let live_stderr = String::from_utf8_lossy(&live_out.stderr).trim().to_string();
-                            if live_out.status.success() {
+                            let (probe_ok, probe_err) = parse_agy_probe_json_result(
+                                &live_stdout,
+                                &live_stderr,
+                                live_out.status.success(),
+                            );
+                            if probe_ok {
                                 return Ok(CliTestResult {
                                     success: true,
                                     latency_ms: live_ms,
@@ -1607,12 +1743,21 @@ pub async fn test_agy_cli(
                                     details: Some(format!("Binary: {}\nLive JSON probe succeeded.", path_str)),
                                 });
                             } else {
-                                let err_text = if !live_stderr.is_empty() { &live_stderr } else { &live_stdout };
+                                let err_text = probe_err.unwrap_or_else(|| "Unknown Antigravity CLI probe error".to_string());
                                 return Ok(CliTestResult {
                                     success: false,
                                     latency_ms: live_ms,
-                                    message: classify_agy_test_error(err_text),
-                                    details: Some(format!("Version: {}\nStderr: {}", stdout, err_text)),
+                                    message: classify_agy_test_error(&err_text),
+                                    details: Some(format!(
+                                        "Version: {}\nStderr: {}{}",
+                                        stdout,
+                                        live_stderr,
+                                        if live_stdout.is_empty() {
+                                            String::new()
+                                        } else {
+                                            format!("\nStdout: {}", live_stdout)
+                                        }
+                                    )),
                                 });
                             }
                         }
@@ -1644,6 +1789,219 @@ pub async fn test_agy_cli(
             }
         }
     }).await.map_err(|e| e.to_string())?
+}
+
+/// Parses `agy usage --json` output into structured 5-hour and weekly quota groups,
+/// handling empty quota groups cleanly and classifying HTTP/auth/proxy errors.
+pub fn parse_agy_usage_json(stdout: &str, stderr: &str, exit_success: bool) -> AgyUsageReport {
+    let fetched_at = chrono::Utc::now().to_rfc3339();
+    let trimmed_out = crate::commands::strip_utf8_bom(stdout).trim();
+
+    let parsed_json = if !trimmed_out.is_empty() {
+        serde_json::from_str::<Value>(trimmed_out).ok().or_else(|| {
+            trimmed_out
+                .lines()
+                .rev()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .find_map(|line| serde_json::from_str::<Value>(line).ok())
+        })
+    } else {
+        None
+    };
+
+    if let Some(ref val) = parsed_json {
+        let json_err = val
+            .get("error")
+            .and_then(extract_json_error_string)
+            .or_else(|| val.pointer("/result/error").and_then(extract_json_error_string));
+
+        let status_failed = val
+            .get("status")
+            .and_then(|s| s.as_str())
+            .map(|s| {
+                let upper = s.trim().to_uppercase();
+                upper == "ERROR" || upper == "FAILED" || upper == "TIMEOUT"
+            })
+            .unwrap_or(false);
+
+        if status_failed || json_err.is_some() {
+            let err_raw = json_err
+                .or_else(|| {
+                    val.get("response")
+                        .and_then(|r| r.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_else(|| {
+                    if stderr.trim().is_empty() {
+                        "Antigravity CLI usage request failed.".to_string()
+                    } else {
+                        stderr.trim().to_string()
+                    }
+                });
+            return AgyUsageReport {
+                success: false,
+                description: None,
+                groups: Vec::new(),
+                error: Some(classify_agy_test_error(&err_raw)),
+                fetched_at,
+            };
+        }
+
+        let data_node = val.pointer("/command/data").unwrap_or(val);
+        let description = data_node
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let mut groups = Vec::new();
+        if let Some(raw_groups) = data_node.get("groups").and_then(|g| g.as_array()) {
+            for grp in raw_groups {
+                let grp_name = grp
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Quota Group")
+                    .to_string();
+                let grp_desc = grp
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let mut buckets = Vec::new();
+                if let Some(raw_buckets) = grp.get("buckets").and_then(|b| b.as_array()) {
+                    for b in raw_buckets {
+                        let id = b.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let name = b.get("name").and_then(|v| v.as_str()).unwrap_or(&id).to_string();
+                        let desc = b.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let window = b.get("window").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let remaining_fraction = b
+                            .get("remaining_fraction")
+                            .or_else(|| b.get("remainingFraction"))
+                            .and_then(|v| v.as_f64())
+                            .map(|f| f.clamp(0.0, 1.0))
+                            .unwrap_or(0.0);
+                        let reset_time = b
+                            .get("reset_time")
+                            .or_else(|| b.get("resetTime"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+
+                        buckets.push(AgyUsageBucket {
+                            id,
+                            name,
+                            description: desc,
+                            window,
+                            remaining_fraction,
+                            reset_time,
+                        });
+                    }
+                }
+                groups.push(AgyUsageGroup {
+                    name: grp_name,
+                    description: grp_desc,
+                    buckets,
+                });
+            }
+        }
+
+        if exit_success {
+            return AgyUsageReport {
+                success: true,
+                description,
+                groups,
+                error: None,
+                fetched_at,
+            };
+        }
+    }
+
+    let raw_err = if !stderr.trim().is_empty() {
+        stderr.trim()
+    } else if !trimmed_out.is_empty() {
+        trimmed_out
+    } else if exit_success {
+        "Unable to parse Antigravity quota output."
+    } else {
+        "agy usage command failed."
+    };
+
+    AgyUsageReport {
+        success: false,
+        description: None,
+        groups: Vec::new(),
+        error: Some(classify_agy_test_error(raw_err)),
+        fetched_at,
+    }
+}
+
+#[tauri::command]
+pub async fn get_agy_usage(state: State<'_, AppState>) -> Result<AgyUsageReport, String> {
+    let effective_config = get_gemini_auth_config(state.clone()).await.ok();
+
+    tokio::task::spawn_blocking(move || {
+        let bin = match crate::process_manager::find_agy_executable() {
+            Some(p) => p,
+            None => {
+                return Ok(AgyUsageReport {
+                    success: false,
+                    description: None,
+                    groups: Vec::new(),
+                    error: Some("Antigravity CLI (agy) executable not found on PATH.".to_string()),
+                    fetched_at: chrono::Utc::now().to_rfc3339(),
+                });
+            }
+        };
+
+        let mut cmd = crate::process_manager::ProcessSupervisor::build_cli_command(&bin, &["usage", "--json"]);
+        cmd.current_dir(crate::process_manager::ProcessSupervisor::fallback_safe_dir());
+        cmd.env("CI", "true");
+        if let Some(ref cfg) = effective_config {
+            if cfg.agy_adc_auth == Some(true) {
+                cmd.env("AGY_ADC_AUTH", "true");
+            }
+            if cfg.auth_mode == "vertex_ai" {
+                if let Some(ref proj) = cfg.google_cloud_project {
+                    if !proj.trim().is_empty() {
+                        cmd.env("GOOGLE_CLOUD_PROJECT", proj.trim());
+                    }
+                }
+                if let Some(ref loc) = cfg.google_cloud_location {
+                    if !loc.trim().is_empty() {
+                        cmd.env("GOOGLE_CLOUD_LOCATION", loc.trim());
+                    }
+                }
+                if let Some(ref creds) = cfg.google_app_credentials {
+                    if !creds.trim().is_empty() {
+                        cmd.env("GOOGLE_APPLICATION_CREDENTIALS", creds.trim());
+                    }
+                }
+            } else if let Some(ref key) = cfg.api_key {
+                if !key.trim().is_empty() {
+                    cmd.env("GEMINI_API_KEY", key.trim());
+                }
+            }
+        }
+
+        match cmd.output() {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                Ok(parse_agy_usage_json(&stdout, &stderr, out.status.success()))
+            }
+            Err(e) => Ok(AgyUsageReport {
+                success: false,
+                description: None,
+                groups: Vec::new(),
+                error: Some(format!("Failed to execute agy usage: {}", e)),
+                fetched_at: chrono::Utc::now().to_rfc3339(),
+            }),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Launches Antigravity CLI's interactive authentication flow (`agy acp --login`).
@@ -2276,5 +2634,80 @@ mod tests {
         assert!(merged.contains("GOOGLE_CLOUD_PROJECT=corp-proj-1"));
         assert!(merged.contains("GOOGLE_CLOUD_LOCATION=europe-west1"));
         assert!(merged.contains("AGY_ADC_AUTH=true"));
+    }
+
+    #[test]
+    fn test_agy_live_probe_args_json_and_403_407_classification() {
+        let probe_args = build_agy_live_probe_args();
+        assert!(probe_args.contains(&"--disable-slash-commands".to_string()));
+        assert!(probe_args.windows(2).any(|w| w == ["--print-timeout", "15s"]));
+        assert!(probe_args.windows(2).any(|w| w == ["--output-format", "json"]));
+
+        // Parse agy 1.5.22 JSON error envelope even if process exits 0
+        let err_envelope = r#"{"status":"ERROR","result":{"error":"HTTP 407 Proxy Authentication Required"}}"#;
+        let (ok_err, msg_err) = parse_agy_probe_json_result(err_envelope, "", true);
+        assert!(!ok_err);
+        assert_eq!(msg_err.as_deref(), Some("HTTP 407 Proxy Authentication Required"));
+
+        let ok_envelope = r#"{"status":"SUCCESS","response":"OK"}"#;
+        let (ok_res, msg_ok) = parse_agy_probe_json_result(ok_envelope, "", true);
+        assert!(ok_res);
+        assert!(msg_ok.is_none());
+
+        assert!(classify_agy_test_error("HTTP 403 account suspended").contains("HTTP 403"));
+        assert!(classify_agy_test_error("HTTP 407 proxy authentication required").contains("HTTP 407"));
+        assert!(classify_agy_test_error("--print-timeout exceeded").contains("timed out"));
+    }
+
+    #[test]
+    fn test_parse_agy_usage_json_buckets_empty_and_errors() {
+        let valid_json = r#"{
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "description": "Quota limits",
+                    "groups": [{
+                        "name": "Gemini Models",
+                        "description": "Gemini 4 Hydrogen",
+                        "buckets": [
+                            {
+                                "id": "gemini-weekly",
+                                "name": "Weekly Limit Remaining",
+                                "description": "Resets in 6d",
+                                "window": "weekly",
+                                "remaining_fraction": 0.99,
+                                "reset_time": "2026-12-10T04:05:30Z"
+                            },
+                            {
+                                "id": "gemini-5h",
+                                "name": "Five Hour Limit Remaining",
+                                "description": "Resets in 4h",
+                                "window": "5h",
+                                "remaining_fraction": 0.85,
+                                "reset_time": "2026-12-03T09:05:30Z"
+                            }
+                        ]
+                    }]
+                }
+            }
+        }"#;
+        let report = parse_agy_usage_json(valid_json, "", true);
+        assert!(report.success);
+        assert_eq!(report.groups.len(), 1);
+        assert_eq!(report.groups[0].buckets.len(), 2);
+        assert_eq!(report.groups[0].buckets[0].window, "weekly");
+        assert!((report.groups[0].buckets[1].remaining_fraction - 0.85).abs() < 1e-6);
+
+        let empty_json = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}"#;
+        let empty_report = parse_agy_usage_json(empty_json, "", true);
+        assert!(empty_report.success);
+        assert!(empty_report.groups.is_empty());
+        assert!(empty_report.error.is_none());
+
+        let err_json = r#"{"status":"ERROR","result":{"error":"HTTP 401 UNAUTHENTICATED"}}"#;
+        let err_report = parse_agy_usage_json(err_json, "", false);
+        assert!(!err_report.success);
+        assert!(err_report.error.unwrap().contains("authentication required"));
     }
 }

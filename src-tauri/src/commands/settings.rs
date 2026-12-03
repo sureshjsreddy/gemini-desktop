@@ -421,6 +421,354 @@ fn ensure_object(root: &mut serde_json::Value, key: &str) {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyConversationItem {
+    pub id: String,
+    pub size: String,
+    pub modified: String,
+    pub status: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyConversationsListResult {
+    pub total_count: usize,
+    pub total_size: String,
+    pub items: Vec<AgyConversationItem>,
+    pub raw_output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyConversationOpResult {
+    pub success: bool,
+    pub message: String,
+    pub output: String,
+}
+
+fn split_multi_space_columns(line: &str, max_cols: usize) -> Vec<String> {
+    let mut cols = Vec::new();
+    let mut current = String::new();
+    let mut space_run = 0usize;
+
+    for ch in line.chars() {
+        if cols.len() + 1 < max_cols {
+            if ch == ' ' || ch == '\t' {
+                space_run += 1;
+            } else {
+                if space_run >= 2 && !current.is_empty() {
+                    cols.push(current.trim().to_string());
+                    current.clear();
+                } else if space_run == 1 && !current.is_empty() {
+                    current.push(' ');
+                }
+                space_run = 0;
+                current.push(ch);
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+
+    let tail = current.trim().to_string();
+    if !tail.is_empty() {
+        cols.push(tail);
+    }
+    cols
+}
+
+pub fn parse_agy_conversations_list_output(output: &str) -> AgyConversationsListResult {
+    let mut total_count = 0usize;
+    let mut total_size = "0 B".to_string();
+    let mut items = Vec::new();
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        let lower = line.to_lowercase();
+        if lower.starts_with("saved conversations:") {
+            let after_colon = line["saved conversations:".len()..].trim();
+            if let Some(count_str) = after_colon.split_whitespace().next() {
+                if let Ok(n) = count_str.parse::<usize>() {
+                    total_count = n;
+                }
+            }
+            if let (Some(open), Some(close)) = (line.find("(total "), line.rfind(')')) {
+                if close > open + 7 {
+                    total_size = line[open + 7..close].trim().to_string();
+                }
+            }
+            continue;
+        }
+
+        if (lower.starts_with("id ") && lower.contains("modified"))
+            || lower.starts_with("showing ")
+            || lower.starts_with("no saved conversations")
+        {
+            continue;
+        }
+
+        let cols = split_multi_space_columns(line, 5);
+        if cols.len() >= 4 {
+            items.push(AgyConversationItem {
+                id: cols[0].clone(),
+                size: cols[1].clone(),
+                modified: cols[2].clone(),
+                status: cols[3].clone(),
+                title: cols.get(4).cloned().unwrap_or_else(|| "Untitled".to_string()),
+            });
+        } else {
+            // Fallback token parser when column padding collapses to single spaces
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            if tokens.len() >= 6 {
+                let id = tokens[0].to_string();
+                if let Some(date_idx) = tokens.iter().position(|t| {
+                    t.len() == 10
+                        && t.as_bytes().get(4) == Some(&b'-')
+                        && t.as_bytes().get(7) == Some(&b'-')
+                }) {
+                    if date_idx >= 2 && date_idx + 2 < tokens.len() {
+                        let size = tokens[1..date_idx].join(" ");
+                        let modified = format!("{} {}", tokens[date_idx], tokens[date_idx + 1]);
+                        let status = tokens[date_idx + 2].to_string();
+                        let title = if date_idx + 3 < tokens.len() {
+                            tokens[date_idx + 3..].join(" ")
+                        } else {
+                            "Untitled".to_string()
+                        };
+                        items.push(AgyConversationItem {
+                            id,
+                            size,
+                            modified,
+                            status,
+                            title,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if total_count == 0 && !items.is_empty() {
+        total_count = items.len();
+    }
+
+    AgyConversationsListResult {
+        total_count,
+        total_size,
+        items,
+        raw_output: output.trim().to_string(),
+    }
+}
+
+pub fn build_agy_conversations_list_args(limit: Option<usize>, sort: Option<&str>) -> Vec<String> {
+    let mut args = vec!["conversations".to_string(), "list".to_string()];
+    args.push("--limit".to_string());
+    args.push(limit.unwrap_or(50).to_string());
+    if let Some(s) = sort.map(str::trim).filter(|s| *s == "size" || *s == "age") {
+        args.push("--sort".to_string());
+        args.push(s.to_string());
+    }
+    args
+}
+
+pub fn build_agy_conversations_compact_args(
+    ids: &[String],
+    dry_run: bool,
+    undo: bool,
+    delete_backups: bool,
+) -> Vec<String> {
+    let mut args = vec!["conversations".to_string(), "compact".to_string()];
+    if dry_run {
+        args.push("--dry-run".to_string());
+    } else {
+        args.push("--yes".to_string());
+    }
+    if undo {
+        args.push("--undo".to_string());
+    }
+    if delete_backups {
+        args.push("--delete-backups".to_string());
+    }
+    for id in ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() {
+            args.push(trimmed.to_string());
+        }
+    }
+    args
+}
+
+pub fn build_agy_conversations_clean_args(
+    ids: &[String],
+    dry_run: bool,
+    keep_recent: Option<usize>,
+    min_size: Option<&str>,
+    older_than: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec!["conversations".to_string(), "clean".to_string()];
+    if dry_run {
+        args.push("--dry-run".to_string());
+    } else {
+        args.push("--yes".to_string());
+    }
+    if let Some(keep) = keep_recent {
+        args.push("--keep-recent".to_string());
+        args.push(keep.to_string());
+    }
+    if let Some(sz) = min_size.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--min-size".to_string());
+        args.push(sz.to_string());
+    }
+    if let Some(age) = older_than.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--older-than".to_string());
+        args.push(age.to_string());
+    }
+    for id in ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() {
+            args.push(trimmed.to_string());
+        }
+    }
+    args
+}
+
+#[tauri::command]
+pub async fn list_agy_conversations(
+    limit: Option<usize>,
+    sort: Option<String>,
+) -> Result<AgyConversationsListResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let bin = crate::process_manager::find_agy_executable()
+            .ok_or_else(|| "Antigravity CLI (agy) executable not found on PATH.".to_string())?;
+        let args = build_agy_conversations_list_args(limit, sort.as_deref());
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+
+        let out = crate::process_manager::ProcessSupervisor::build_cli_command(&bin, &arg_refs)
+            .current_dir(crate::process_manager::ProcessSupervisor::fallback_safe_dir())
+            .output()
+            .map_err(|e| format!("Failed to run agy conversations list: {}", e))?;
+
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        if !out.status.success() {
+            let err_msg = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+            return Err(format!("agy conversations list failed: {}", err_msg));
+        }
+
+        Ok(parse_agy_conversations_list_output(&stdout))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn compact_agy_conversations(
+    ids: Option<Vec<String>>,
+    dry_run: Option<bool>,
+    undo: Option<bool>,
+    delete_backups: Option<bool>,
+) -> Result<AgyConversationOpResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let bin = crate::process_manager::find_agy_executable()
+            .ok_or_else(|| "Antigravity CLI (agy) executable not found on PATH.".to_string())?;
+        let id_list = ids.unwrap_or_default();
+        let args = build_agy_conversations_compact_args(
+            &id_list,
+            dry_run.unwrap_or(false),
+            undo.unwrap_or(false),
+            delete_backups.unwrap_or(false),
+        );
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+
+        let out = crate::process_manager::ProcessSupervisor::build_cli_command(&bin, &arg_refs)
+            .current_dir(crate::process_manager::ProcessSupervisor::fallback_safe_dir())
+            .output()
+            .map_err(|e| format!("Failed to run agy conversations compact: {}", e))?;
+
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let combined = [stdout.as_str(), stderr.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        Ok(AgyConversationOpResult {
+            success: out.status.success(),
+            message: if out.status.success() {
+                if combined.is_empty() {
+                    "Completed agy conversations compact.".to_string()
+                } else {
+                    combined.lines().next().unwrap_or("Completed compact.").to_string()
+                }
+            } else {
+                format!("agy conversations compact failed: {}", combined)
+            },
+            output: combined,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn clean_agy_conversations(
+    ids: Option<Vec<String>>,
+    dry_run: Option<bool>,
+    keep_recent: Option<usize>,
+    min_size: Option<String>,
+    older_than: Option<String>,
+) -> Result<AgyConversationOpResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let bin = crate::process_manager::find_agy_executable()
+            .ok_or_else(|| "Antigravity CLI (agy) executable not found on PATH.".to_string())?;
+        let id_list = ids.unwrap_or_default();
+        let args = build_agy_conversations_clean_args(
+            &id_list,
+            dry_run.unwrap_or(false),
+            keep_recent,
+            min_size.as_deref(),
+            older_than.as_deref(),
+        );
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+
+        let out = crate::process_manager::ProcessSupervisor::build_cli_command(&bin, &arg_refs)
+            .current_dir(crate::process_manager::ProcessSupervisor::fallback_safe_dir())
+            .output()
+            .map_err(|e| format!("Failed to run agy conversations clean: {}", e))?;
+
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let combined = [stdout.as_str(), stderr.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        Ok(AgyConversationOpResult {
+            success: out.status.success(),
+            message: if out.status.success() {
+                if combined.is_empty() {
+                    "Completed agy conversations clean.".to_string()
+                } else {
+                    combined.lines().next().unwrap_or("Completed cleanup.").to_string()
+                }
+            } else {
+                format!("agy conversations clean failed: {}", combined)
+            },
+            output: combined,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,5 +839,60 @@ mod tests {
         assert_eq!(parsed["agentMode"], "auto");
         assert_eq!(parsed["showThinking"], true);
         assert_eq!(parsed["orchestrator"]["effort"], "high");
+    }
+
+    #[test]
+    fn test_parse_agy_conversations_list_and_arg_builders() {
+        let sample = "\
+Saved conversations: 82 (total 73.5 MB)
+
+ID                                    SIZE    MODIFIED          STATUS  TITLE
+46d47dff-afd5-4fd4-901a-28721a9ecd0b  2.4 MB  2026-11-24 19:05  idle    Current Project Analysis
+337ca527-721b-4f68-9849-6c1b52f32cb4  512 KB  2026-11-29 22:27  idle    Create New File  Test
+
+Showing 2 of 82 conversations (use --limit 0 to show all).";
+
+        let parsed = parse_agy_conversations_list_output(sample);
+        assert_eq!(parsed.total_count, 82);
+        assert_eq!(parsed.total_size, "73.5 MB");
+        assert_eq!(parsed.items.len(), 2);
+        assert_eq!(parsed.items[0].id, "46d47dff-afd5-4fd4-901a-28721a9ecd0b");
+        assert_eq!(parsed.items[0].size, "2.4 MB");
+        assert_eq!(parsed.items[0].modified, "2026-11-24 19:05");
+        assert_eq!(parsed.items[0].status, "idle");
+        assert_eq!(parsed.items[0].title, "Current Project Analysis");
+        assert_eq!(parsed.items[1].title, "Create New File  Test");
+
+        let list_args = build_agy_conversations_list_args(Some(50), Some("size"));
+        assert_eq!(
+            list_args,
+            vec!["conversations", "list", "--limit", "50", "--sort", "size"]
+        );
+
+        let compact_args = build_agy_conversations_compact_args(&["id-1".to_string()], false, false, false);
+        assert_eq!(compact_args, vec!["conversations", "compact", "--yes", "id-1"]);
+
+        let clean_args = build_agy_conversations_clean_args(
+            &[],
+            true,
+            Some(20),
+            None,
+            Some("30d"),
+        );
+        assert_eq!(
+            clean_args,
+            vec!["conversations", "clean", "--dry-run", "--keep-recent", "20", "--older-than", "30d"]
+        );
+
+        let empty_parsed = parse_agy_conversations_list_output("No saved conversations found.\n");
+        assert_eq!(empty_parsed.total_count, 0);
+        assert!(empty_parsed.items.is_empty());
+
+        // Single-space column fallback parser check
+        let compact_spaces = "46d47dff-afd5-4fd4 2.4 MB 2026-11-24 19:05 idle Single Space Row\n";
+        let compact_parsed = parse_agy_conversations_list_output(compact_spaces);
+        assert_eq!(compact_parsed.items.len(), 1);
+        assert_eq!(compact_parsed.items[0].modified, "2026-11-24 19:05");
+        assert_eq!(compact_parsed.items[0].title, "Single Space Row");
     }
 }

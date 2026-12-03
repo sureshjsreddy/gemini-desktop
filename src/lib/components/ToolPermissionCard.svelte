@@ -1,6 +1,10 @@
 <script lang="ts">
   import type { ToolPermissionPayload } from "$lib/types";
   import {
+    extractPermissionPreviewData,
+    formatPermissionLocation,
+  } from "$lib/utils/permissionDiffs";
+  import {
     CheckCircle,
     XCircle,
     FileText,
@@ -22,6 +26,7 @@
   } = $props();
 
   let customAnswer = $state("");
+  let preview = $derived(extractPermissionPreviewData(toolPermission.content, toolPermission.parameters));
 
   $effect(() => {
     // Reset free-form input when advancing to a different permission prompt
@@ -115,27 +120,83 @@
       {#if Array.isArray(toolPermission.locations)}
         {#each toolPermission.locations as loc}
           <div class="truncate select-all text-accent-theme font-medium">
-            {typeof loc === "string" ? loc : loc?.path || JSON.stringify(loc)}
+            {formatPermissionLocation(loc)}
           </div>
         {/each}
       {:else}
         <div class="truncate select-all text-accent-theme font-medium">
-          {typeof toolPermission.locations === "string"
-            ? toolPermission.locations
-            : toolPermission.locations?.path || JSON.stringify(toolPermission.locations)}
+          {formatPermissionLocation(toolPermission.locations)}
         </div>
       {/if}
     </div>
   {/if}
 
+  <!-- Structured Diff Previews (e.g. agy 1.5.22 per-hunk edit_file diffs) -->
+  {#if preview.diffs.length > 0}
+    <div class="mt-2.5 space-y-2">
+      {#each preview.diffs as hunk, idx}
+        <div class="bg-app rounded-lg border border-subtle overflow-hidden text-xs font-mono">
+          <div class="px-2.5 py-1.5 bg-surface-elevated border-b border-subtle flex items-center justify-between gap-2 text-[10px] font-sans">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="uppercase font-semibold text-muted-theme shrink-0">Diff Preview</span>
+              {#if preview.diffs.length > 1}
+                <span class="px-1.5 py-0.5 rounded bg-accent-theme/10 text-accent-theme font-semibold shrink-0">
+                  Hunk {idx + 1} of {preview.diffs.length}
+                </span>
+              {/if}
+              {#if hunk.path}
+                <span class="font-mono text-primary-theme truncate select-all" title={hunk.path}>
+                  {hunk.path}
+                </span>
+              {/if}
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+              {#if hunk.addedCount > 0}
+                <span class="text-emerald-600 dark:text-emerald-400">+{hunk.addedCount}</span>
+              {/if}
+              {#if hunk.removedCount > 0}
+                <span class="text-rose-600 dark:text-rose-400">-{hunk.removedCount}</span>
+              {/if}
+            </div>
+          </div>
+          <div class="max-h-52 overflow-auto py-1 text-[11px] leading-relaxed">
+            {#each hunk.lines as line}
+              <div
+                class="px-2.5 whitespace-pre-wrap break-all {line.kind === 'added'
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : line.kind === 'removed'
+                    ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                    : line.kind === 'truncated'
+                      ? 'text-muted-theme italic py-0.5'
+                      : 'text-secondary-theme'}"
+              >
+                <span class="inline-block w-3.5 select-none opacity-65">{line.kind === "added" ? "+" : line.kind === "removed" ? "-" : line.kind === "truncated" ? "" : " "}</span>{line.text}
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  <!-- Structured Preview Text (when provided without diffs) -->
+  {#if preview.texts.length > 0}
+    <div class="mt-2.5 p-2.5 bg-app rounded-lg border border-subtle text-xs font-mono text-primary-theme max-h-40 overflow-y-auto space-y-1.5">
+      <div class="text-[10px] uppercase font-sans font-semibold text-muted-theme">Preview:</div>
+      {#each preview.texts as text}
+        <pre class="text-[11px] whitespace-pre-wrap text-secondary-theme">{text}</pre>
+      {/each}
+    </div>
+  {/if}
+
   <!-- Command or Parameters Detail -->
   {#if toolPermission.parameters}
-    {#if toolPermission.parameters.command || toolPermission.parameters.cmd}
+    {#if toolPermission.parameters.CommandLine || toolPermission.parameters.command || toolPermission.parameters.cmd}
       <div class="mt-2.5 p-2.5 bg-app rounded-lg border border-subtle text-xs font-mono overflow-x-auto text-primary-theme">
         <div class="text-[10px] uppercase font-sans font-semibold text-muted-theme mb-1">Command:</div>
-        <code class="text-emerald-600 dark:text-emerald-400 font-semibold">{toolPermission.parameters.command || toolPermission.parameters.cmd}</code>
+        <code class="text-emerald-600 dark:text-emerald-400 font-semibold">{toolPermission.parameters.CommandLine || toolPermission.parameters.command || toolPermission.parameters.cmd}</code>
       </div>
-    {:else if typeof toolPermission.parameters === "object" && Object.keys(toolPermission.parameters).length > 0 && !toolPermission.locations && !isAskQuestion}
+    {:else if typeof toolPermission.parameters === "object" && Object.keys(toolPermission.parameters).length > 0 && preview.diffs.length === 0 && preview.texts.length === 0 && !toolPermission.locations && !isAskQuestion}
       <div class="mt-2.5 p-2.5 bg-app rounded-lg border border-subtle text-xs font-mono text-primary-theme max-h-32 overflow-y-auto">
         <div class="text-[10px] uppercase font-sans font-semibold text-muted-theme mb-1">Parameters:</div>
         <pre class="text-[11px] whitespace-pre-wrap text-secondary-theme">{JSON.stringify(toolPermission.parameters, null, 2)}</pre>

@@ -187,6 +187,8 @@
   let unlistenTurnUsage: UnlistenFn | null = null;
   let unlistenSessionInfo: UnlistenFn | null = null;
   let unlistenPlanUpdate: UnlistenFn | null = null;
+  let unlistenSessionReset: UnlistenFn | null = null;
+  let sessionResetNotices = $state<Record<string, string>>({});
 
   // Instant Debug Doctor State
   let activeDebugError = $state<ParsedDebugError | null>(null);
@@ -679,6 +681,16 @@
       }
     );
 
+    unlistenSessionReset = await listen<{ sessionId: string; reason?: string; seededHistory?: boolean; message?: string }>(
+      "acp-session-reset",
+      (event) => {
+        const sid = event.payload?.sessionId;
+        const msg = event.payload?.message?.trim();
+        if (!sid || !msg) return;
+        sessionResetNotices = { ...sessionResetNotices, [sid]: msg };
+      }
+    );
+
     // 4.4. ACP Session Limit Reached (1M Token Context Ceiling)
     try {
       unlistenLimitReached = await listen<{ sessionId: string; stopReason: string }>(
@@ -876,6 +888,7 @@
     if (unlistenTurnUsage) unlistenTurnUsage();
     if (unlistenSessionInfo) unlistenSessionInfo();
     if (unlistenPlanUpdate) unlistenPlanUpdate();
+    if (unlistenSessionReset) unlistenSessionReset();
     window.removeEventListener("focus", handleWindowFocus);
     window.removeEventListener("keydown", handleGlobalShortcuts);
     window.removeEventListener("message", handleVsMessage);
@@ -1616,6 +1629,22 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
         modalManager.open("rewind");
       }}
       onForkSession={handleForkSession}
+      sessionResetNotice={activeSessionId ? (sessionResetNotices[activeSessionId] ?? null) : null}
+      onDismissSessionResetNotice={() => {
+        if (!activeSessionId) return;
+        const next = { ...sessionResetNotices };
+        delete next[activeSessionId];
+        sessionResetNotices = next;
+      }}
+      onOpenConversationRef={async (convId: string) => {
+        if (!convId) return false;
+        const matched = sessions.find((s) => s.id === convId || s.acp_session_id === convId);
+        if (matched) {
+          await selectSession(matched);
+          return true;
+        }
+        return false;
+      }}
     />
     <RewindModal
     workspace={activeWorkspace}

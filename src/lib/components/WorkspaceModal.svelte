@@ -4,6 +4,7 @@
     CliModelInfo,
     CliModelDiscoveryResult,
     WorkspaceContextProbe,
+    AgyAgentPersona,
   } from "$lib/types";
   import {
     X,
@@ -235,6 +236,25 @@
 
   let isSyncingSkills = $state(false);
   let skillsSyncResult = $state<{ success: boolean; message: string; synced_count: number } | null>(null);
+  let agentPersonas = $state<AgyAgentPersona[]>([]);
+  let isLoadingPersonas = $state(false);
+
+  async function loadAgentPersonas(wsPath?: string) {
+    if (activeEngine !== "agy") {
+      agentPersonas = [];
+      return;
+    }
+    isLoadingPersonas = true;
+    try {
+      agentPersonas = await invoke<AgyAgentPersona[]>("list_agy_agents", {
+        workspacePath: wsPath?.trim() || null,
+      });
+    } catch {
+      agentPersonas = [];
+    } finally {
+      isLoadingPersonas = false;
+    }
+  }
 
   let isDirty = $derived(isWorkspaceDraftDirty(editingWorkspace, baselineWorkspace, isNewDraft));
 
@@ -364,6 +384,12 @@
         selectedDropdownValue = "manual_custom";
         customModelInput = editingWorkspace.model || "";
       }
+    }
+  });
+
+  $effect(() => {
+    if (isOpen && activeEngine === "agy") {
+      loadAgentPersonas(editingWorkspace.path);
     }
   });
 
@@ -1035,6 +1061,12 @@
                           <span>{pathProbe.has_agents_md && pathProbe.has_gemini_md ? "AGENTS.md & GEMINI.md" : pathProbe.has_agents_md ? "AGENTS.md" : "GEMINI.md"}</span>
                         </span>
                       {/if}
+                      {#if pathProbe.has_dot_agent}
+                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-purple-500/10 text-purple-300 border border-purple-500/30">
+                          <Sparkles size={10} />
+                          <span>.agent/</span>
+                        </span>
+                      {/if}
                       {#each pathProbe.detected_stack as stack}
                         <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-surface-elevated text-secondary-theme border border-subtle">
                           {stack}
@@ -1262,16 +1294,45 @@
                     </select>
                   </div>
                   <div>
-                    <label for="ws-agent-persona" class="block text-primary-theme font-medium mb-1">
-                      Agent Persona (<code class="font-mono text-[10px] text-purple-400">--agent</code>)
-                    </label>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                      <label for="ws-agent-persona" class="block text-primary-theme font-medium">
+                        Agent Persona (<code class="font-mono text-[10px] text-purple-400">--agent</code>)
+                      </label>
+                      {#if isLoadingPersonas}
+                        <span class="text-[10px] text-muted-theme">Scanning…</span>
+                      {/if}
+                    </div>
                     <input
                       id="ws-agent-persona"
                       type="text"
+                      list="ws-agent-personas-list"
                       bind:value={editingWorkspace.agent_name}
                       placeholder="Optional (e.g. architect, reviewer)"
                       class="w-full px-2.5 py-1.5 bg-surface border border-theme-default rounded-lg text-primary-theme font-mono text-xs focus:outline-none focus:border-accent-theme"
                     />
+                    {#if agentPersonas.length > 0}
+                      <datalist id="ws-agent-personas-list">
+                        {#each agentPersonas as persona}
+                          <option value={persona.name}>
+                            {persona.description ? `${persona.name} — ${persona.description}` : persona.name}
+                          </option>
+                        {/each}
+                      </datalist>
+                      <div class="mt-1.5 flex flex-wrap gap-1">
+                        {#each agentPersonas.slice(0, 6) as persona}
+                          <button
+                            type="button"
+                            onclick={() => {
+                              editingWorkspace.agent_name = persona.name;
+                            }}
+                            title={persona.description || persona.source}
+                            class="px-2 py-0.5 rounded-full text-[10px] font-mono border transition-colors cursor-pointer {editingWorkspace.agent_name === persona.name ? 'bg-purple-500/20 text-purple-300 border-purple-500/40 font-semibold' : 'bg-surface hover:bg-surface-hover text-secondary-theme border-subtle'}"
+                          >
+                            {persona.name}
+                          </button>
+                        {/each}
+                      </div>
+                    {/if}
                   </div>
                 </div>
               {/if}

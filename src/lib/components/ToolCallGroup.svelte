@@ -121,7 +121,7 @@
       return actionableSteps.filter((s) => classifyToolStep(s) === "command");
     }
     if (filterMode === "errors") {
-      return actionableSteps.filter((s) => s.status === "failed" || !!s.error);
+      return actionableSteps.filter((s) => s.status === "failed" || (!!s.error && s.status !== "completed"));
     }
     return actionableSteps;
   });

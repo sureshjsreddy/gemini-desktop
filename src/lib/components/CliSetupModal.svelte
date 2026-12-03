@@ -11,7 +11,9 @@
     CliEnginesStatus,
     UserEnvVarStatus,
     UserEnvSyncResult,
+    AgyUsageReport,
   } from "$lib/types";
+  import { modalManager } from "$lib/modal.svelte";
   import EngineSwitcher from "$lib/components/EngineSwitcher.svelte";
   import CliPathStatusBanner from "$lib/components/CliPathStatusBanner.svelte";
   import { engineStore } from "$lib/stores/engineStore.svelte";
@@ -128,6 +130,9 @@
   let isLaunchingLogin = $state(false);
   let loginResult = $state<CliInstallResult | null>(null);
   let verifyAgyLiveAuth = $state(true);
+  let usageReport = $state<AgyUsageReport | null>(null);
+  let lastKnownUsageReport = $state<AgyUsageReport | null>(null);
+  let isLoadingUsage = $state(false);
 
   let effectiveEnvStatus = $derived(engineStore.envStatus ?? envStatus);
   let isActiveInstalled = $derived(
@@ -200,12 +205,41 @@
     saveMessage = null;
     userEnvFeedback = null;
     loginResult = null;
+    const reqTab = modalManager.consumeRequestedTab();
+    if (reqTab === "cli" || reqTab === "auth" || reqTab === "diagnostics") {
+      activeTab = reqTab;
+    }
     await loadSavedConfig();
     await Promise.all([
       loadEngineStatus(),
       loadUserEnvVarsStatus(),
       loadGCloudStatus(),
     ]);
+    if (activeEngine === "agy" && (enginesStatus?.agyInstalled || effectiveEnvStatus?.installed)) {
+      loadAgyUsage();
+    }
+  }
+
+  async function loadAgyUsage() {
+    if (activeEngine !== "agy" || isLoadingUsage) return;
+    isLoadingUsage = true;
+    try {
+      const res = await invoke<AgyUsageReport>("get_agy_usage");
+      usageReport = res;
+      if (res.success && res.groups.length > 0) {
+        lastKnownUsageReport = res;
+      }
+    } catch (e: any) {
+      usageReport = {
+        success: false,
+        description: null,
+        groups: [],
+        error: e?.toString() || "Failed to fetch Antigravity quota.",
+        fetchedAt: new Date().toISOString(),
+      };
+    } finally {
+      isLoadingUsage = false;
+    }
   }
 
   async function loadEngineStatus() {
@@ -1523,6 +1557,104 @@
                     {/if}
                   </div>
                 </div>
+              </div>
+            {/if}
+
+            {#if activeEngine === "agy"}
+              {@const displayedUsage = usageReport?.success ? usageReport : lastKnownUsageReport}
+              <div class="p-4 rounded-lg bg-surface border border-purple-500/25 space-y-3">
+                <div class="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 class="text-xs font-semibold text-primary-theme flex items-center gap-1.5">
+                      <Sparkles size={15} class="text-purple-400" />
+                      <span>Account Quota &amp; Rate Windows (<code class="font-mono text-[11px]">agy usage</code>)</span>
+                    </h3>
+                    <p class="text-[11px] text-muted-theme mt-0.5">
+                      5-hour burst capacity and weekly tier quota remaining across Antigravity model groups.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onclick={loadAgyUsage}
+                    disabled={isLoadingUsage || !isActiveInstalled}
+                    class="px-3 py-1.5 rounded-lg text-xs font-medium bg-surface-elevated hover:bg-surface-hover border border-theme-default text-primary-theme disabled:opacity-50 transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw size={12} class={isLoadingUsage ? "animate-spin" : ""} />
+                    <span>{isLoadingUsage ? "Refreshing..." : "Refresh Quota"}</span>
+                  </button>
+                </div>
+
+                {#if usageReport && !usageReport.success && usageReport.error}
+                  <div class="p-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-300 text-xs flex items-start gap-2">
+                    <AlertCircle size={14} class="text-rose-400 shrink-0 mt-0.5" />
+                    <div class="min-w-0">
+                      <div class="font-medium">Quota refresh failed</div>
+                      <div class="text-[11px] opacity-90 mt-0.5">{usageReport.error}</div>
+                    </div>
+                  </div>
+                {/if}
+
+                {#if displayedUsage}
+                  {#if !usageReport?.success && lastKnownUsageReport}
+                    <div class="text-[10px] font-mono text-amber-400 uppercase tracking-wider">
+                      Showing last known quota snapshot
+                    </div>
+                  {/if}
+                  {#if displayedUsage.groups.length === 0}
+                    <div class="p-3 rounded-lg bg-surface-elevated border border-subtle text-xs text-muted-theme italic">
+                      No quota groups reported for the current Antigravity account.
+                    </div>
+                  {:else}
+                    <div class="space-y-3">
+                      {#each displayedUsage.groups as grp}
+                        <div class="p-3 rounded-lg bg-surface-elevated border border-subtle space-y-2.5">
+                          <div>
+                            <div class="text-xs font-semibold text-primary-theme">{grp.name}</div>
+                            {#if grp.description}
+                              <div class="text-[11px] text-muted-theme">{grp.description}</div>
+                            {/if}
+                          </div>
+                          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            {#each grp.buckets as bucket}
+                              {@const pct = Math.max(0, Math.min(100, Math.round(bucket.remainingFraction * 100)))}
+                              <div class="p-2.5 rounded-lg bg-app border border-subtle space-y-1.5">
+                                <div class="flex items-center justify-between gap-2 text-xs">
+                                  <span class="font-medium text-primary-theme truncate">{bucket.name}</span>
+                                  <span class="font-mono font-semibold shrink-0 {pct > 50 ? 'text-emerald-400' : pct > 20 ? 'text-amber-400' : 'text-rose-400'}">
+                                    {pct}%
+                                  </span>
+                                </div>
+                                <div class="w-full h-1.5 rounded-full bg-surface-elevated overflow-hidden">
+                                  <div
+                                    class="h-full rounded-full transition-all duration-300 {pct > 50 ? 'bg-emerald-500' : pct > 20 ? 'bg-amber-500' : 'bg-rose-500'}"
+                                    style="width: {pct}%"
+                                  ></div>
+                                </div>
+                                {#if bucket.description}
+                                  <div class="text-[10px] text-muted-theme leading-snug">{bucket.description}</div>
+                                {/if}
+                                {#if bucket.resetTime}
+                                  <div class="text-[10px] font-mono text-secondary-theme opacity-80">
+                                    Resets: {new Date(bucket.resetTime).toLocaleString()}
+                                  </div>
+                                {/if}
+                              </div>
+                            {/each}
+                          </div>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+                {:else if isLoadingUsage}
+                  <div class="text-xs text-muted-theme flex items-center gap-2 py-2">
+                    <RefreshCw size={13} class="animate-spin text-purple-400" />
+                    <span>Querying Antigravity quota usage...</span>
+                  </div>
+                {:else}
+                  <div class="text-xs text-muted-theme italic py-1">
+                    Click <strong>Refresh Quota</strong> to check 5-hour and weekly remaining capacity.
+                  </div>
+                {/if}
               </div>
             {/if}
           </div>
