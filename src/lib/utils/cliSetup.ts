@@ -148,7 +148,7 @@ export function buildUserEnvComparison(
     rows,
     hasPendingSync: projectOrLocPending && Boolean(cleanProj),
     hasAnyWindowsVarSet: winMap.size > 0,
-    detectedUserProject: winMap.get("GOOGLE_CLOUD_PROJECT") ?? null,
+    detectedUserProject: winMap.get("GOOGLE_CLOUD_PROJECT") ?? winMap.get("GOOGLE_CLOUD_PROJECT_ID") ?? null,
     syncRequest,
   };
 }
@@ -289,7 +289,7 @@ export function evaluateConnectionDiagnostics(input: {
         detail: "Not tested yet",
       };
 
-  const testedModelLabel = isAgy ? "auto (agy)" : input.testModel || "gemini-3.8-flash";
+  const testedModelLabel = isAgy ? "auto (agy)" : input.testModel || "auto";
   const model: DiagnosticCheckItem = input.testResult
     ? {
         status: input.testResult.success ? "ok" : "error",

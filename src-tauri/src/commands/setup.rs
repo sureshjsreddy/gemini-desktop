@@ -122,6 +122,37 @@ pub fn write_auth_config_to_db(db: &crate::database::DbManager, config: &GeminiA
     Ok(())
 }
 
+pub fn resolve_google_cloud_project_from(
+    configured: Option<&str>,
+    env_primary: Option<&str>,
+    env_fallback: Option<&str>,
+    user_primary: Option<&str>,
+    user_fallback: Option<&str>,
+) -> Option<String> {
+    [configured, env_primary, env_fallback, user_primary, user_fallback]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+/// Resolves the effective Google Cloud project ID using the configured value first,
+/// then `GOOGLE_CLOUD_PROJECT`, then `GOOGLE_CLOUD_PROJECT_ID` (process env then user env).
+pub fn resolve_effective_google_cloud_project(configured: Option<&str>) -> Option<String> {
+    let env_primary = std::env::var("GOOGLE_CLOUD_PROJECT").ok();
+    let env_fallback = std::env::var("GOOGLE_CLOUD_PROJECT_ID").ok();
+    let user_primary = read_windows_user_env_var("GOOGLE_CLOUD_PROJECT");
+    let user_fallback = read_windows_user_env_var("GOOGLE_CLOUD_PROJECT_ID");
+    resolve_google_cloud_project_from(
+        configured,
+        env_primary.as_deref(),
+        env_fallback.as_deref(),
+        user_primary.as_deref(),
+        user_fallback.as_deref(),
+    )
+}
+
 pub fn build_env_local_content(existing_content: Option<&str>, config: &GeminiAuthConfig) -> String {
     let mut env_lines = Vec::new();
     if let Some(existing) = existing_content {
@@ -130,6 +161,7 @@ pub fn build_env_local_content(existing_content: Option<&str>, config: &GeminiAu
             if trimmed.starts_with("GEMINI_API_KEY=")
                 || trimmed.starts_with("GOOGLE_GENAI_USE_VERTEXAI=")
                 || trimmed.starts_with("GOOGLE_CLOUD_PROJECT=")
+                || trimmed.starts_with("GOOGLE_CLOUD_PROJECT_ID=")
                 || trimmed.starts_with("GOOGLE_CLOUD_LOCATION=")
                 || trimmed.starts_with("GOOGLE_APPLICATION_CREDENTIALS=")
                 || trimmed.starts_with("AGY_ADC_AUTH=")
@@ -449,12 +481,13 @@ pub async fn test_gemini_cli(
         None => get_gemini_auth_config(state.clone()).await?,
     };
 
-    let test_model = model.unwrap_or_else(|| "gemini-3.8-flash".to_string());
-    let test_model = if test_model.trim().is_empty() {
-        "gemini-3.8-flash".to_string()
-    } else {
-        test_model.trim().to_string()
-    };
+    let default_test_model = crate::engines::get_adapter("gemini")
+        .static_descriptor()
+        .fallback_test_model;
+    let test_model = model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or(default_test_model);
 
     tokio::task::spawn_blocking(move || {
         let start = Instant::now();
@@ -497,7 +530,9 @@ pub async fn test_gemini_cli(
         // Inject tested credentials
         if effective_config.auth_mode == "vertex_ai" {
             cmd.env("GOOGLE_GENAI_USE_VERTEXAI", "true");
-            if let Some(ref proj) = effective_config.google_cloud_project {
+            if let Some(proj) = resolve_effective_google_cloud_project(
+                effective_config.google_cloud_project.as_deref(),
+            ) {
                 cmd.env("GOOGLE_CLOUD_PROJECT", proj);
             }
             if let Some(ref loc) = effective_config.google_cloud_location {
@@ -598,15 +633,15 @@ pub async fn test_gemini_cli(
                 || combined_err.contains("models/gemini-1.5")
                 || combined_err.contains("models/gemini-2.5-flash-lite-preview")
             {
-                "The requested model is deprecated or retired by Google. Please switch to gemini-3.8-flash or gemini-3.5-flash-lite."
+                "The requested model is deprecated or retired by Google. Please switch to auto, gemini-3.8-flash, or gemini-3.5-flash-lite."
             } else if combined_err.contains("503") || combined_err.contains("high demand") {
-                "Model is currently experiencing high demand. Please retry or test with gemini-3.8-flash."
+                "Model is currently experiencing high demand. Please retry or test with auto."
             } else if combined_err.contains("GEMINI_API_KEY") {
                 "GEMINI_API_KEY is not set or empty. Please enter your API key."
             } else if combined_err.contains("API_KEY_INVALID") || combined_err.contains("401") || combined_err.contains("403") {
                 "Invalid API Key. Please verify your API key in Google AI Studio."
             } else if combined_err.contains("GOOGLE_CLOUD_PROJECT") || combined_err.contains("GOOGLE_CLOUD_LOCATION") {
-                "Missing GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_LOCATION for Vertex AI mode."
+                "Missing GOOGLE_CLOUD_PROJECT (or GOOGLE_CLOUD_PROJECT_ID) / GOOGLE_CLOUD_LOCATION for Vertex AI mode."
             } else if combined_err.contains("application-default") || combined_err.contains("Could not automatically determine credentials") {
                 "Google Cloud credentials not found. Run 'gcloud auth application-default login' or provide a Service Account key."
             } else if combined_err.contains("aiplatform.googleapis.com") {
@@ -744,6 +779,7 @@ pub fn parse_cli_models_json(stdout: &str) -> Vec<CliModelInfo> {
         }
 
         if clean.starts_with("gemini-")
+            || clean.starts_with("gemma-")
             || clean.starts_with("auto")
             || clean.starts_with("claude-")
             || clean.starts_with("gpt-")
@@ -884,7 +920,9 @@ pub async fn discover_gemini_models(
 
         if effective_config.auth_mode == "vertex_ai" {
             cmd.env("GOOGLE_GENAI_USE_VERTEXAI", "true");
-            if let Some(ref proj) = effective_config.google_cloud_project {
+            if let Some(proj) = resolve_effective_google_cloud_project(
+                effective_config.google_cloud_project.as_deref(),
+            ) {
                 cmd.env("GOOGLE_CLOUD_PROJECT", proj);
             }
             if let Some(ref loc) = effective_config.google_cloud_location {
@@ -2709,5 +2747,71 @@ mod tests {
         let err_report = parse_agy_usage_json(err_json, "", false);
         assert!(!err_report.success);
         assert!(err_report.error.unwrap().contains("authentication required"));
+    }
+
+    #[test]
+    fn test_google_cloud_project_id_fallback_and_gemma_model_parsing() {
+        assert_eq!(
+            resolve_google_cloud_project_from(
+                Some("  explicit-proj  "),
+                Some("env-primary"),
+                Some("env-fallback"),
+                None,
+                None,
+            ).as_deref(),
+            Some("explicit-proj")
+        );
+        assert_eq!(
+            resolve_google_cloud_project_from(
+                Some("   "),
+                None,
+                Some("env-fallback-id"),
+                Some("user-primary"),
+                Some("user-fallback"),
+            ).as_deref(),
+            Some("env-fallback-id")
+        );
+        assert_eq!(
+            resolve_google_cloud_project_from(None, None, None, None, Some("user-fallback-id")).as_deref(),
+            Some("user-fallback-id")
+        );
+        assert_eq!(
+            resolve_google_cloud_project_from(None, Some("   "), None, Some(""), None),
+            None
+        );
+
+        let cfg = GeminiAuthConfig {
+            auth_mode: "vertex_ai".to_string(),
+            api_key: None,
+            google_cloud_project: Some("primary-proj".to_string()),
+            google_cloud_location: Some("us-central1".to_string()),
+            google_app_credentials: None,
+            agy_adc_auth: None,
+        };
+        let merged = build_env_local_content(
+            Some("GOOGLE_CLOUD_PROJECT_ID=stale-id\nKEEP_VAR=1\n"),
+            &cfg,
+        );
+        assert!(!merged.contains("GOOGLE_CLOUD_PROJECT_ID=stale-id"));
+        assert!(merged.contains("GOOGLE_CLOUD_PROJECT=primary-proj"));
+        assert!(merged.contains("KEEP_VAR=1"));
+
+        let text_models = parse_cli_models_json(
+            "- gemma-4-31b-it (Gemma 4)\n- gemini-3.5-flash (Default)\n",
+        );
+        assert_eq!(text_models.len(), 2);
+        assert_eq!(text_models[0].id, "gemma-4-31b-it");
+
+        let json_omitted_output = r#"[
+            {
+                "id": "gemma-4-26b-a4b-it",
+                "displayName": "Gemma 4 26B",
+                "contextLimits": { "inputTokens": 131072 }
+            }
+        ]"#;
+        let parsed_json = parse_cli_models_json(json_omitted_output);
+        assert_eq!(parsed_json.len(), 1);
+        assert_eq!(parsed_json[0].input_token_limit, Some(131072));
+        assert_eq!(parsed_json[0].output_token_limit, None);
     }
 }

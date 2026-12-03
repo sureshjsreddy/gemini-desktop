@@ -164,6 +164,7 @@ export interface SessionStreamState {
   thoughtText?: string;
   thinkingStartedAt?: number;
   thinkingDurationMs?: number;
+  retryNotice?: string;
   isStreaming: boolean;
   toolPermission: ToolPermissionPayload | null;
   toolPermissionQueue?: ToolPermissionPayload[];
@@ -364,13 +365,6 @@ export interface RewindResult {
   previous_prompt?: string | null;
 }
 
-export interface PlanTaskItem {
-  id: string;
-  text: string;
-  completed: boolean;
-  category?: string;
-}
-
 export interface SessionFileChange {
   file_path: string;
   status: "created" | "modified" | "deleted";
@@ -420,6 +414,7 @@ export interface GlobalCliSettings {
   filePath: string;
   chatCompression: ChatCompressionConfig;
   maxSessionTurns: number;
+  requestTimeoutMs?: number;
   fileFiltering: FileFilteringConfig;
   sessionRetention: SessionRetentionConfig;
   rawJson: string;
@@ -433,6 +428,7 @@ export interface GlobalCliSettings {
 export interface SaveGlobalCliSettingsPayload {
   chatCompression?: ChatCompressionConfig;
   maxSessionTurns?: number;
+  requestTimeoutMs?: number;
   fileFiltering?: FileFilteringConfig;
   sessionRetention?: SessionRetentionConfig;
   rawJson?: string;

@@ -3,7 +3,7 @@ type: architecture_standard
 title: Agent Client Protocol (ACP) JSON-RPC Streaming & Tool Intercepts
 domain: architecture
 status: approved
-version: 1.17.0
+version: 1.19.0
 authority:
   level: official
   confidence: high
@@ -11,72 +11,38 @@ owner:
   team: core_architecture
 
 applies_to:
-  - backend
   - acp_client
-  - session_diff
+  - src-tauri/src/acp_client.rs
+  - src-tauri/src/commands/db.rs
+  - src-tauri/src/commands/session.rs
+  - src-tauri/src/transports/**
+  - src/lib/utils/contextUsage.ts
+  - src/routes/+page.svelte
 
 rule:
-  "Communication with the underlying Gemini CLI process must adhere to the Agent Client Protocol (ACP) over standard I/O using JSON-RPC 2.0. Incoming stream deltas and tool execution requests must be parsed line-by-line and routed via Tauri events. All ACP client tool methods and handlers that intercept, modify, or snapshot workspace files MUST strictly check and respect the workspace's `track_file_changes` setting (`acp_session.is_track_file_changes_enabled()`), completely skipping baseline snapshotting, disk I/O, and change-event broadcasts when disabled to ensure zero performance overhead for Git-managed repositories."
+  "CLI agent I/O uses ACP JSON-RPC 2.0 over piped stdin/stdout (`Stdio::piped()`). All file-tracking/snapshot logic inside ACP handlers MUST guard on `acp_session.is_track_file_changes_enabled()` for zero overhead when disabled."
 
 do:
-  - "Spawn the Gemini CLI with piped stdin, stdout, and stderr (`Stdio::piped()`)."
-  - "Run dedicated background reader threads for stdout and stderr to handle streaming tokens and telemetry asynchronously."
-  - "Emit `acp-chunk` events for delta content updates and final completion (`is_done: true`)."
-  - "Execute asynchronous response tasks from reader threads using `tauri::async_runtime::spawn` instead of `tokio::spawn` to prevent 'no reactor running' panics on threads outside the Tokio runtime."
-  - "Handle Agent-to-Client ACP JSON-RPC requests (`fs/read_text_file`, `fs/write_text_file`, `terminal/*`) and acknowledge any request with an `id` to prevent Gemini CLI async execution loop deadlocks or `-32601` failures."
-  - "Enforce strict zero-overhead guards across all ACP tool handlers: whenever intercepting file paths in `tool_call`, `tool_call_update`, `request_permission`, or agent-to-client `fs/write_text_file`, ALWAYS guard snapshot calls with `if acp_session.is_track_file_changes_enabled()` before performing any file discovery, manifest loading, or disk copying."
-  - "Guard IPC diff broadcast emissions: only emit `session-files-updated` upon tool completion or turn termination if `acp_session.is_track_file_changes_enabled()` is true."
-  - "Format `fs/read_text_file` responses strictly: on success or non-existent file checks (NotFound), return `{ content: string }` with an empty string for missing files so Gemini CLI and SDK callers never throw 'content must be a string' or fail `write_file`."
-  - "Resolve relative file paths in `fs/read_text_file` and `fs/write_text_file` against the active workspace directory via `acp_session.get_workspace_dir()`."
-  - "Implement ACP terminal capabilities (`terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/release`, `terminal/kill`) and advertise `terminal: true` in `clientCapabilities` during the ACP `initialize` handshake, while omitting client-side `fs` capabilities to let Gemini CLI leverage its native Node.js filesystem service directly without protocol impedance."
-  - "Monitor stdout reader thread EOF on process termination: guard state cleanup and `is_done: true` emission with active child PID matching to prevent dying process threads from terminating newer sessions during workspace switches."
-  - "Extract text robustly via `extract_acp_text` across strings, single content blocks, and arrays of ContentBlocks (`[{\"type\": \"text\", \"text\": \"...\"}]`) in both `session/update` notifications and `session/prompt` completion results, preventing dropped assistant summaries following tool execution."
-  - "Ensure `tool_call` and `tool_call_update` session updates NEVER mark `is_done: true`, preserving active stream state so subsequent model synthesis and summaries are rendered to the UI without premature turn termination."
-  - "Parse `sessionUpdate: \"tool_call\"` and `\"tool_call_update\"` in `session/update` notifications and emit structured `acp-tool-call` events with metadata (`session_id`, `tool_call_id`, `title`, `tool_name`, `status`, `error`, `parameters`, `summary`, `raw_output`) instead of polluting streaming text delta with raw markdown blockquotes, reserving delta exclusively for conversational response tokens."
-  - "Prune terminal output deterministically via `prune_terminal_output` (preserving head and tail with ACP `\"truncated\": true` annotation) and prune stored telemetry output to 4KB with clean single-line summaries via `generate_concise_tool_summary` to prevent context window bloat and eliminate prompt drift."
-  - "Inspect `stopReason` (`max_turn_requests`, `max_tokens`, `cancelled`) on prompt completion responses and synthesize fallback notices when the model returns without text deltas, preventing dropped assistant responses."
-  - "Listen to `acp-stderr` in the frontend to surface live diagnostics when the underlying model experiences API demand spikes (503/429) and exponential backoff retries."
-  - "Intercept tool permission requests: in YOLO mode and Auto-Edit mode (for safe inspection and edits), auto-approve immediately in the Rust backend over stdin (0ms latency, immune to Windows WebView2 background throttling); in Ask mode or for unsafe commands, emit `acp-tool-permission` to the frontend for interactive user confirmation."
-  - "Support both numeric and string JSON-RPC IDs (`serde_json::Value`) for tool permissions and agent requests: Antigravity CLI uses string IDs (e.g. `\"1\"`) whereas Gemini CLI uses numeric IDs; preserve and match request IDs dynamically so approval responses are acknowledged."
-  - "Filter session update notifications in `acp_client.rs`: strictly ignore telemetry updates (`user_message_chunk`, `user_message`, `available_commands_update`, `session_info_update`, `agent_thought_chunk`) from being emitted as assistant streaming delta tokens, preventing prompt echoing and thought contamination."
-  - "Format ACP permission responses strictly: when allowed, return `{ outcome: { outcome: 'selected', optionId } }` preserving agent-provided option IDs matching `allow`/`proceed`; when rejected, return `{ outcome: { outcome: 'cancelled' } }` without `optionId` to comply with Gemini CLI Zod schema validation."
-  - "Track process lifecycle via a composite key (`format!(\"{}::{}\", workspace_id, effective_mode)`) so switching policy approval modes (`default`, `auto_edit`, `yolo`, `plan`) cleanly re-spawns the supervised CLI process."
-  - "Pass `--approval-mode <mode>` and `--skip-trust` CLI flags upon spawning to govern tool policy execution."
-  - "Explicitly synchronize per-session policy approval mode via `session/set_mode` JSON-RPC requests (`modeId: \"default\" | \"autoEdit\" | \"yolo\" | \"plan\"`) to ensure ACP runtime matches workspace settings."
-  - "Sanitize ACP agent chunks via `sanitize_acp_delta` to strip internal `[MODE_UPDATE] <mode>` control tags and emit `acp-mode-update` events, preventing runtime mode telemetry from polluting chat text."
-  - "Explicitly configure active session models via `session/set_model` JSON-RPC requests prior to prompt dispatch."
-  - "Ensure intermediate tool execution results (`result.output`, `result.content`) in fallback JSON-RPC responses never terminate streaming (`is_done: false`); only terminate stream on prompt RPC response or explicit non-null `stopReason`."
-  - "Remove exhausted ACP session mappings on `max_turn_requests` or `max_tokens` via `acp_session.remove_session(&session_id)`, enabling prompt retries or 'continue' messages to seamlessly initialize a fresh ACP session context."
-  - "Validate `stopReason` as a non-null, non-empty string before setting `is_done: true`, preventing spurious turn terminations caused by null JSON pointers."
-  - "Isolate background streams per session ID (`streamStates[session_id]`) in the frontend and resolve ACP session mappings in the backend so users can switch between chats while the CLI is processing in the background without cross-talk or UI blocking."
-  - "Support real-time Model Steering mid-flight via `send_steering` and `steer_prompt`, transmitting JSON-RPC `session/steer` notifications and emitting `acp-steer` events so users can course-correct autonomous runs without terminating turns."
-  - "Provide stateful conversation and file rewind via `rewind_turn` and `delete_messages_from`, pruning rolled-back turns from SQLite FTS5 index and optionally restoring working tree files via Git checkout/restore."
-  - "Provide a fallback mock/offline mode if the Gemini CLI executable is absent on PATH."
-  - "Parse JSON-RPC response IDs flexibly across both numeric integers (`as_u64()`) and string integers (`as_str()`), ensuring Antigravity CLI (`agy`) prompt turn completions are accurately recognized and matched with their originating session."
-  - "Inspect `val.pointer(\"/result/stopReason\")` in the ACP fallback result detector and fall back to `get_active_local_session()` if `take_prompt_session(id)` misses, guaranteeing that `agy` turn completions (which return only `stopReason: \"end_turn\"` and usage without redundant content fields) always emit `is_done: true` and never leave the frontend hanging in 'working' status."
-  - "Supervise ACP turn completion deterministically: whenever a prompt response returns, `stopReason: 'end_turn'` arrives, or child process reaches EOF, proactively emit completion signals (`is_done: true`) and sweep dangling tool call statuses, transitioning any remaining in-progress steps to completed and guaranteeing the UI never hangs in an infinite spinning state."
-  - "Condition ACP steering cancellation on `has_pending_prompt_for_session`, preventing spurious cancellations of idle CLI engines, and differentiate conversational steering prompts from Plan Mode task classifications to prevent steering prompt poisoning."
-  - "Extract semantic, human-friendly titles in `resolve_human_friendly_tool_title` by inspecting `parameters` (`toolSummary`, `CommandLine`, `Path`, `query`) instead of falling back to raw machine identifiers (`call_0`, `tool`), ensuring task summaries in the UI are human-readable."
-  - "Separate active context window occupancy (`usage_update` `used`/`size`) from cumulative multi-step turn billing totals (`session/prompt` `result.usage` stored as `lastTurnUsage`) via `extract_context_usage_from_update` and `mergeContextUsage` (`contextUsage.ts`), preventing context gauge inflation beyond the 1M window."
-  - "Forward ACP `sessionUpdate: \"plan\"` notifications via `acp-plan-update` with full 4-state status fidelity (`pending` | `in_progress` | `completed` | `failed`) normalized by `normalizeAcpPlanEntries` and persisted per message turn."
-  - "Gate tool call error extraction strictly via `extract_tool_call_error(&val, status)` (`status == \"failed\"`) while routing successful `content` text and `diff` blocks to `raw_output` via `extract_tool_call_output_text` so MCP tool calls and file reads never render inside red Error Details boxes."
-  - "Format PowerShell `-Command` strings safely in ACP `terminal/create` via `build_acp_terminal_command_line` (`& '...'` single-quote escaping when structured `args` arrays are provided)."
-  - "Classify HTTP `403` (forbidden/suspended), HTTP `407` (corporate proxy auth required), and `--print-timeout` errors consistently in `format_acp_error_message` and `classify_agy_test_error`."
-  - "Recover cleanly when `session/resume` rejects with JSON-RPC `-32002` (missing or foreign trajectory): fall back to `session/new`, seed bounded prior SQLite conversation context via `build_resume_fallback_context_prefix`, and emit `acp-session-reset` to display a dismissible banner."
+  - "Dispatch async work from stdout/stderr reader threads with `tauri::async_runtime::spawn` (never `tokio::spawn`)."
+  - "Match child PID on stdout EOF before clearing active state or emitting `acp-chunk` `is_done: true`, and sweep dangling in-progress tool steps on turn end."
+  - "Accept both numeric (`u64`) and string (`&str`) JSON-RPC `id` values (`serde_json::Value`) in responses and `request_permission` payloads (`agy` uses strings, `gemini` uses numbers)."
+  - "Extract text across strings, single blocks, and ContentBlock arrays (`extract_acp_text`); filter telemetry (`user_message_chunk`, `user_message`, `available_commands_update`, `session_info_update`) and `[MODE_UPDATE]` tags via `sanitize_acp_delta`; split `[Retry ...]` notices from `agent_thought_chunk` (`split_acp_retry_from_thought`) into `NormalizedAgentEvent::RetryNotice` (`acp-retry-notice`) without polluting reasoning history."
+  - "Route `tool_call` / `tool_call_update` as `acp-tool-call` events (never set `is_done: true` on tool events); gate error extraction on `status == \"failed\"` (`extract_tool_call_error`) and prune stored output via `prune_terminal_output` / `generate_concise_tool_summary`."
+  - "Approve `yolo` and safe `auto_edit` permissions immediately in Rust stdin; emit `acp-tool-permission` (extracting MCP metadata via `extract_permission_tool_name` / `_meta.gemini-cli.mcp`) for `default` mode or unsafe commands. Format allow as `{ outcome: { outcome: 'selected', optionId } }` and reject as `{ outcome: { outcome: 'cancelled' } }` (no `optionId`)."
+  - "Separate context window occupancy (`usage_update` `used`/`size` -> `extract_context_usage_from_update`) from cumulative turn totals (`result.usage` -> `lastTurnUsage`) via `mergeContextUsage`."
+  - "Acknowledge every agent-to-client request (`fs/read_text_file`, `terminal/*`); advertise `terminal: true` in `initialize` without `fs` capabilities; quote PowerShell commands via `build_acp_terminal_command_line`."
+  - "Parse `sessionCapabilities.close` (`supports_close`) and invoke best-effort `session/close` (`close_session_if_supported`) on `delete_session`, `rewind_turn`, and `create_continuation_session`. On `session/resume` `-32002` failure, fall back to `session/new`, seed history via `build_resume_fallback_context_prefix`, and emit `acp-session-reset`."
+  - "Keep composite process key (`workspace_id::engine::mode::effort::sandbox::agent::dirs`) and isolate frontend `streamStates[session_id]`; guard steering cancellation on `has_pending_prompt_for_session`."
 
 dont:
-  - "Do not execute file snapshots, disk copying, manifest updates, or emit `session-files-updated` events in any ACP handler when `track_file_changes` is disabled for the workspace profile."
-  - "Do not block the Tauri main thread or Tokio runtime waiting for ACP line responses."
-  - "Do not auto-approve dangerous system tool calls without user permission when running in Ask (`default`) mode."
-  - "Do not send invalid model parameters in ACP `session/new` or `session/prompt` payloads."
-  - "Do not send `session/set_model` with `modelId: \"auto\"`."
-  - "Do not return an error object inside JSON-RPC `result` for `fs/read_text_file`; always return a standard JSON-RPC `error` response with `(ENOENT)` so the CLI detects file absence cleanly."
-  - "Do not assume `result.content` or `update.content` is a single string or flat object; always traverse arrays of ContentBlocks."
-  - "Do not terminate turn streaming upon tool completion (`tool_call_update`) or intermediate tool output results; wait for prompt RPC response completion."
-  - "Do not treat null `stopReason` pointers as valid turn completion indicators."
+  - "Do not snapshot files, copy manifests, or emit `session-files-updated` when `track_file_changes` is false."
+  - "Do not block the Tauri main thread or Tokio runtime waiting for ACP line I/O."
+  - "Do not send `session/set_model` with `modelId: \"auto\"` or treat null `stopReason` pointers as valid turn completion."
+  - "Do not return an error object inside JSON-RPC `result` for `fs/read_text_file`; return a standard JSON-RPC `error` (`ENOENT`) or empty `content` string per caller contract."
+  - "Do not terminate streaming on `tool_call_update` or intermediate tool output results."
 
 reason:
-  "ACP allows full streaming, interactive agent pairing, cancelation, and safety guards over standard process streams without requiring network socket listeners. Zero-overhead file tracking guards ensure Git repositories run at full native speed without unwanted disk copying."
+  "Stdio JSON-RPC ACP streaming supports interactive tool approvals, mid-flight steering, and clean recovery across both `gemini` and `agy` without local socket listeners."
 
 related_items:
   - ARCH-SYS-001

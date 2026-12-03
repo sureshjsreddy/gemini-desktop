@@ -3,7 +3,7 @@ type: product_standard
 title: Context & File Attachments with Inline Mention Autocomplete
 domain: product
 status: approved
-version: 1.0.0
+version: 1.1.0
 authority:
   level: official
   confidence: high
@@ -11,36 +11,27 @@ owner:
   team: frontend_and_product
 
 applies_to:
-  - frontend
-  - backend
-  - commands
+  - attachments
+  - src/lib/components/ChatPromptComposer.svelte
+  - src/lib/components/ChatMentionPopover.svelte
+  - src/lib/components/FilePickerModal.svelte
+  - src/lib/components/ChatView.svelte
+  - src-tauri/src/commands/workspace.rs
+  - src-tauri/src/commands/session.rs
 
 rule:
-  "Users must be able to attach workspace files, folders, Git state, and custom references using inline `@` mentions, the Workspace Explorer, or an interactive hierarchical attachment picker. Attached items must be converted to standard `@path` references for ACP prompt execution."
+  "Attached workspace files, folders, `@git:*` tokens, images, and drag-and-drop items resolve into `@path` references or ACP image blocks without blocking UI threads."
 
 do:
-  - "Provide a non-blocking directory walker (`list_workspace_files`) in the backend that crawls workspace folders up to depth 7 while ignoring build directories (`.git`, `node_modules`, `target`, `dist`, etc.)."
-  - "Provide interactive hierarchical subfolder navigation in `FilePickerModal` with clickable breadcrumbs (`Workspace Root > dir > subdir`), parent directory navigation (`..` and `Backspace`), and direct subfolder browsing."
-  - "In Directory Mode, enable both drilling deeper into subfolders and attaching any folder directly with a dedicated inline button, or attaching the active directory with an 'Attach This Folder' action."
-  - "Strictly filter out hidden files and folders (`.*`) and build/cache folders (`node_modules`, `target`, `dist`, `build`, `.svelte-kit`, etc.) by default in the attachment picker, providing an `Eye`/`EyeOff` toggle for power users."
-  - "Switch to instant workspace-wide search across all non-hidden files whenever text is typed in the search bar, with instant restoration of folder browsing when cleared."
-  - "Render an inline `@` mention autocomplete popover in the prompt input with keyboard navigation (`↑`/`↓`/`Enter`/`Tab`/`Esc`)."
-  - "Support pre-defined Git context tokens: `@git:diff`, `@git:staged`, and `@git:status`."
-  - "Resolve Git context tokens in the Rust backend (`resolve_git_context`) into real markdown code blocks with repository diff/status before sending prompts across ACP."
-  - "Run background Git subprocesses with `CREATE_NO_WINDOW` (0x08000000) inside the active workspace directory to avoid visible console window flashes on Windows."
-  - "Render attached items as removable badge chips above the prompt textarea with individual and clear-all dismiss controls."
-  - "Support clipboard image pasting (`Win + Shift + S` or image copy via `Ctrl + V`): decode and write image payloads to `.gemini/attachments/screenshot_<timestamp>.png` (or AppData fallback) via backend command `save_clipboard_image`, rendering an attachment badge chip with thumbnail preview."
-  - "Support direct drag-and-drop of files, documents, and screenshots onto the chat view (`ChatView.svelte`): display an interactive dashed drop zone overlay during drag gestures, save dropped images via `save_clipboard_image`, and automatically resolve dropped workspace files into relative `@path` references in `ChatPromptComposer`."
-  - "Provide prompt history navigation in `ChatPromptComposer` using `ArrowUp` and `ArrowDown` when on the first line or empty input, preserving in-progress drafts and persisting history across sessions in local storage."
-  - "Append unmentioned badge chips automatically to the outgoing prompt as `@path` references so Gemini CLI resolves them natively over ACP."
+  - "Crawl directories off-thread (`list_workspace_files`, depth 7), filtering dotfiles and build/cache dirs (`node_modules`, `target`, `dist`, `build`, `.svelte-kit`) by default."
+  - "Resolve `@git:diff`, `@git:staged`, and `@git:status` in `resolve_git_context` using `CREATE_NO_WINDOW` (0x08000000) in the active workspace."
+  - "Save pasted/dropped images via `save_clipboard_image` (`.gemini/attachments/screenshot_<ts>.png` or AppData fallback) and append unmentioned chips as `@path` refs before dispatch."
 
 dont:
-  - "Do not block the UI thread when crawling large directory structures."
-  - "Do not display hidden configuration (`.*`) or build directories (`node_modules`, `target`, `dist`) by default in the file/folder attachment picker."
-  - "Do not present a flat unnavigable list of files without folder hierarchy context."
+  - "Do not block the UI thread during directory crawling or display hidden/build directories by default."
 
 reason:
-  "Direct context attachment matches Gemini CLI's official file management workflow, enabling developers to feed relevant code and diffs effortlessly."
+  "Non-blocking `@path` attachments and Git token resolution align directly with CLI/ACP context ingestion."
 
 related_items:
   - PROD-WS-001

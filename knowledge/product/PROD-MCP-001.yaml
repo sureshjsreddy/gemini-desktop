@@ -3,7 +3,7 @@ type: product_standard
 title: Dual-Engine Model Context Protocol (MCP) Server Configuration & Tool Ingestion
 domain: product
 status: approved
-version: 1.6.0
+version: 1.7.0
 authority:
   level: official
   confidence: high
@@ -11,45 +11,30 @@ owner:
   team: integration_and_product
 
 applies_to:
-  - frontend
-  - backend
-  - acp_client
-  - configuration
+  - mcp
+  - src/lib/components/McpModal.svelte
+  - src/lib/utils/mcpPresets.ts
+  - src-tauri/src/commands/mcp.rs
+  - src-tauri/src/commands/session.rs
 
 rule:
-  "Model Context Protocol (MCP) servers are routed dynamically based on the active CLI engine (`gemini` vs `agy`). Gemini CLI embeds MCP servers inline inside `settings.json`, whereas Antigravity CLI separates them into dedicated standalone `mcp_config.json` profiles at both Workspace and Global scopes. Modifying MCP configurations must preserve all existing non-MCP configuration keys."
+  "MCP configs route by engine (`gemini` embeds `mcpServers` in `settings.json`; `agy` uses standalone `mcp_config.json`), preserve non-MCP keys, and normalize servers for ACP `session/new`."
 
 do:
-  - "Route MCP configuration files dynamically based on active engine and scope via `resolve_mcp_config_file`:"
-  - "  - Gemini CLI Global: `%USERPROFILE%/.gemini/settings.json` (`mcpServers` object key)"
-  - "  - Gemini CLI Workspace: `<workspace>/.gemini/settings.json` (`mcpServers` object key)"
-  - "  - Antigravity CLI Global: `%USERPROFILE%/.gemini/config/mcp_config.json` (`mcpServers` object key)"
-  - "  - Antigravity CLI Workspace: `<workspace>/.agents/mcp_config.json` (`mcpServers` object key)"
-  - "Provide 1-click presets for popular MCP servers (GitHub Docker, Local Filesystem, PostgreSQL, Brave Search, Knowledge Graph Memory, Custom)."
-  - "Offer dual editing modes: an accessible Guided Form and a Monospaced Raw JSON editor."
-  - "Support enabling and disabling individual MCP servers via `disabled: true` in server config objects, allowing temporary suspension without losing configuration or credentials."
-  - "Provide 1-click status toggle pills in the server list and accessible switch controls in the server details form."
-  - "Safely read and write configuration files using atomic file operations, preserving pre-existing keys (such as `theme`, `telemetry`, etc. in `settings.json`)."
-  - "Surface the active engine name badge (`Antigravity (agy)` vs `Gemini CLI`) and the exact configuration file path in the modal header."
-  - "Provide 1-click MCP migration from Gemini CLI to Antigravity CLI via `import_mcp_from_gemini` and `detect_importable_gemini_mcp`: auto-detects MCP servers in `settings.json` and copies them into Antigravity's `mcp_config.json` at either Global or Workspace scope, with option to preserve or overwrite existing servers."
-  - "Intercept any MCP tool executions (`mcp_*`) with the interactive Tool Permission Approval banner."
-  - "Surface source MCP server metadata (e.g. `mcp_server` field) in interactive Tool Permission Cards so users can distinguish external MCP actions from local tools."
-  - "In ACP mode (`session/new`), dynamically aggregate active MCP servers across enabled Antigravity plugins, global configuration, and workspace configuration via `get_active_mcp_servers_for_session`, never sending a hardcoded empty list (`[]`)."
-  - "Normalize ACP `mcpServers` entries strictly to the ACP schema: convert `env` and `headers` maps (`{K: V}`) to `Array<{name, value}>`, always emit `args` and `env` arrays on stdio servers (required by Gemini CLI Zod validation), emit `type: \"http\"` with `headers` array for HTTP servers, and resolve `agy-node` to `node` when `agy-node` is absent from PATH."
-  - "Emit only the single namespaced identifier (`<plugin>_<server>`) for plugin MCP servers without duplicating un-namespaced aliases so `agy` does not spawn duplicate processes inside its 5-second `Preloading` deadline."
-  - "Automatically reset the active ACP session (`restart_gemini_session`) whenever MCP server configs or plugins are saved, toggled, installed, or uninstalled so the next prompt starts a fresh `session/new` with updated tools."
-  - "Provide `diagnose_mcp_runtime` to inspect active session servers and scan the latest `agy` `acp-server-*.log` for BAIC admin control blocks (`mcp disabled by BAIC admin controls`), 5-second preload timeouts (`context deadline exceeded`), and server spawn errors."
+  - "Resolve paths via `resolve_mcp_config_file`: Gemini (`~/.gemini/settings.json`, `<ws>/.gemini/settings.json`); `agy` (`~/.gemini/config/mcp_config.json`, `<ws>/.agents/mcp_config.json`)."
+  - "Preserve unrelated JSON keys on save, support `disabled: true` toggling, and offer Gemini->`agy` import (`import_mcp_from_gemini`, `detect_importable_gemini_mcp`)."
+  - "Aggregate enabled plugin, global, and workspace servers in `get_active_mcp_servers_for_session`; convert `env`/`headers` maps to `[{name, value}]` arrays, always emit `args` + `env` on stdio servers, resolve missing `agy-node` -> `node`, and emit only namespaced `<plugin>_<server>` IDs (avoiding `agy` 5s preload timeouts)."
+  - "Reset ACP session (`restart_gemini_session`) whenever MCP/plugin configs change, and expose `diagnose_mcp_runtime` for BAIC/preload log diagnostics."
 
 dont:
-  - "Do not share or cross-contaminate MCP server files between Gemini CLI (`settings.json`) and Antigravity CLI (`mcp_config.json`)."
-  - "Do not overwrite or delete unrelated configuration keys in `settings.json` or `mcp_config.json`."
-  - "Do not execute unverified MCP server processes outside the supervisor or without user consent."
+  - "Do not cross-contaminate `settings.json` and `mcp_config.json` or strip unrelated keys."
+  - "Do not send hardcoded `[]` `mcpServers` in `session/new` or emit duplicate un-namespaced aliases for plugin MCPs."
 
 reason:
-  "MCP integration extends agent capabilities with external databases, repositories, and APIs. Gemini CLI standardizes on embedding within `settings.json`, while Antigravity CLI standardizes on dedicated standalone `mcp_config.json` profiles."
+  "Strict ACP schema normalization and per-engine file isolation avoid Zod failures, duplicate spawns, and config loss."
 
 related_items:
   - ARCH-ENGINE-001
   - PROD-TOOL-001
-  - PROD-WS-001
+  - PROD-PLUGIN-001
   - ARCH-ACP-001

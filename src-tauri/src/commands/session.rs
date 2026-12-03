@@ -353,10 +353,9 @@ pub async fn send_prompt(
         let mut global_envs = Vec::new();
         if auth_mode == "vertex_ai" {
             global_envs.push(("GOOGLE_GENAI_USE_VERTEXAI".to_string(), "true".to_string()));
-            if let Ok(Some(proj)) = state.db.get_setting("google_cloud_project") {
-                if !proj.trim().is_empty() {
-                    global_envs.push(("GOOGLE_CLOUD_PROJECT".to_string(), proj.trim().to_string()));
-                }
+            let db_proj = state.db.get_setting("google_cloud_project").ok().flatten();
+            if let Some(proj) = crate::commands::setup::resolve_effective_google_cloud_project(db_proj.as_deref()) {
+                global_envs.push(("GOOGLE_CLOUD_PROJECT".to_string(), proj));
             }
             if let Ok(Some(loc)) = state.db.get_setting("google_cloud_location") {
                 if !loc.trim().is_empty() {
@@ -897,8 +896,8 @@ pub async fn rewind_turn(
     // 1. Cancel active turn for this session if running
     let _ = state.acp_session.send_cancel(Some(&session_id), None).await;
 
-    // 2. Clear ACP session mapping (memory + DB binding)
-    state.acp_session.remove_session(&session_id);
+    // 2. Clear ACP session mapping (close upstream session if supported + memory + DB binding)
+    state.acp_session.close_session_if_supported(&session_id).await;
     let _ = state.db.update_session_acp_binding(&session_id, None, None);
 
     // 3. Delete or inspect messages from database
@@ -1157,8 +1156,8 @@ pub async fn create_continuation_session(
     };
     state.db.save_message(continuation_message.clone())?;
 
-    // Clean up old ACP session mapping (memory + DB binding) so new session creates fresh context
-    state.acp_session.remove_session(&exhausted_session_id);
+    // Clean up old ACP session mapping (close upstream session if supported + memory + DB binding) so new session creates fresh context
+    state.acp_session.close_session_if_supported(&exhausted_session_id).await;
     let _ = state.db.update_session_acp_binding(&exhausted_session_id, None, None);
 
     Ok(ContinuationResult {

@@ -59,6 +59,8 @@ pub struct GlobalCliSettings {
     pub file_path: String,
     pub chat_compression: ChatCompressionConfig,
     pub max_session_turns: i64,
+    #[serde(default)]
+    pub request_timeout_ms: Option<u64>,
     pub file_filtering: FileFilteringConfig,
     pub session_retention: SessionRetentionConfig,
     pub raw_json: String,
@@ -79,6 +81,8 @@ pub struct GlobalCliSettings {
 pub struct SaveGlobalCliSettingsPayload {
     pub chat_compression: Option<ChatCompressionConfig>,
     pub max_session_turns: Option<i64>,
+    #[serde(default)]
+    pub request_timeout_ms: Option<i64>,
     pub file_filtering: Option<FileFilteringConfig>,
     pub session_retention: Option<SessionRetentionConfig>,
     pub raw_json: Option<String>,
@@ -127,6 +131,7 @@ pub async fn get_global_cli_settings(
             file_path: path_str,
             chat_compression: ChatCompressionConfig::default(),
             max_session_turns: -1,
+            request_timeout_ms: None,
             file_filtering: FileFilteringConfig::default(),
             session_retention: SessionRetentionConfig::default(),
             raw_json: default_raw,
@@ -161,6 +166,9 @@ pub async fn get_global_cli_settings(
     let max_session_turns = parsed.pointer("/model/maxSessionTurns")
         .and_then(|v| v.as_i64())
         .unwrap_or(-1);
+
+    // Extract model.requestTimeoutMs (overrides CLI 60s headers timeout / scales 300s bodyTimeout)
+    let request_timeout_ms = extract_request_timeout_ms(&parsed);
 
     // Extract fileFiltering
     let filtering_val = parsed.pointer("/context/fileFiltering");
@@ -203,6 +211,7 @@ pub async fn get_global_cli_settings(
         file_path: path_str,
         chat_compression,
         max_session_turns,
+        request_timeout_ms,
         file_filtering,
         session_retention,
         raw_json: content,
@@ -212,6 +221,76 @@ pub async fn get_global_cli_settings(
         agy_auto_compact_override,
         agy_disable_embedded_ripgrep,
     })
+}
+
+/// Extracts optional `model.requestTimeoutMs` from parsed CLI settings JSON, ignoring zero/invalid values.
+pub fn extract_request_timeout_ms(parsed: &serde_json::Value) -> Option<u64> {
+    parsed
+        .pointer("/model/requestTimeoutMs")
+        .and_then(|v| v.as_u64())
+        .filter(|&ms| ms > 0)
+}
+
+/// Applies Gemini CLI structured fields (`chatCompression`, `maxSessionTurns`, `requestTimeoutMs`,
+/// `fileFiltering`, `sessionRetention`) onto a parsed `settings.json` object.
+/// Passing `request_timeout_ms: Some(n)` with `n <= 0` clears `model.requestTimeoutMs` back to CLI default.
+pub fn apply_gemini_structured_settings(
+    target_json: &mut serde_json::Value,
+    payload: &SaveGlobalCliSettingsPayload,
+) {
+    if let Some(ref comp) = payload.chat_compression {
+        ensure_object(target_json, "model");
+        if let Some(model_obj) = target_json.get_mut("model").and_then(|v| v.as_object_mut()) {
+            model_obj.insert("chatCompression".to_string(), serde_json::json!({
+                "enabled": comp.enabled,
+                "contextPercentageThreshold": comp.context_percentage_threshold
+            }));
+        }
+    }
+
+    if let Some(turns) = payload.max_session_turns {
+        ensure_object(target_json, "model");
+        if let Some(model_obj) = target_json.get_mut("model").and_then(|v| v.as_object_mut()) {
+            model_obj.insert("maxSessionTurns".to_string(), serde_json::json!(turns));
+        }
+    }
+
+    if let Some(timeout_ms) = payload.request_timeout_ms {
+        if timeout_ms > 0 {
+            ensure_object(target_json, "model");
+            if let Some(model_obj) = target_json.get_mut("model").and_then(|v| v.as_object_mut()) {
+                model_obj.insert("requestTimeoutMs".to_string(), serde_json::json!(timeout_ms as u64));
+            }
+        } else if let Some(model_obj) = target_json.get_mut("model").and_then(|v| v.as_object_mut()) {
+            model_obj.remove("requestTimeoutMs");
+        }
+    }
+
+    if let Some(ref filt) = payload.file_filtering {
+        ensure_object(target_json, "context");
+        if let Some(ctx_obj) = target_json.get_mut("context").and_then(|v| v.as_object_mut()) {
+            ctx_obj.insert("fileFiltering".to_string(), serde_json::json!({
+                "respectGitIgnore": filt.respect_git_ignore,
+                "respectGeminiIgnore": filt.respect_gemini_ignore
+            }));
+        }
+    }
+
+    if let Some(ref ret) = payload.session_retention {
+        ensure_object(target_json, "general");
+        if let Some(gen_obj) = target_json.get_mut("general").and_then(|v| v.as_object_mut()) {
+            let mut ret_val = serde_json::json!({
+                "enabled": ret.enabled,
+                "maxAge": ret.max_age
+            });
+            if let Some(count) = ret.max_count {
+                if let Some(m) = ret_val.as_object_mut() {
+                    m.insert("maxCount".to_string(), serde_json::json!(count));
+                }
+            }
+            gen_obj.insert("sessionRetention".to_string(), ret_val);
+        }
+    }
 }
 
 #[tauri::command]
@@ -230,8 +309,8 @@ pub async fn save_global_cli_settings(
         }
     }
 
-    let mut target_json: serde_json::Value = if let Some(raw) = payload.raw_json {
-        let trimmed = crate::commands::strip_utf8_bom(&raw).trim();
+    let mut target_json: serde_json::Value = if let Some(ref raw) = payload.raw_json {
+        let trimmed = crate::commands::strip_utf8_bom(raw).trim();
         if !trimmed.is_empty() {
             serde_json::from_str(trimmed)
                 .map_err(|e| format!("Invalid JSON syntax in raw settings: {}", e))?
@@ -247,48 +326,7 @@ pub async fn save_global_cli_settings(
     }
 
     // Apply structured updates if raw_json wasn't explicitly overriding
-    if let Some(comp) = payload.chat_compression {
-        ensure_object(&mut target_json, "model");
-        if let Some(model_obj) = target_json.get_mut("model").and_then(|v| v.as_object_mut()) {
-            model_obj.insert("chatCompression".to_string(), serde_json::json!({
-                "enabled": comp.enabled,
-                "contextPercentageThreshold": comp.context_percentage_threshold
-            }));
-        }
-    }
-
-    if let Some(turns) = payload.max_session_turns {
-        ensure_object(&mut target_json, "model");
-        if let Some(model_obj) = target_json.get_mut("model").and_then(|v| v.as_object_mut()) {
-            model_obj.insert("maxSessionTurns".to_string(), serde_json::json!(turns));
-        }
-    }
-
-    if let Some(filt) = payload.file_filtering {
-        ensure_object(&mut target_json, "context");
-        if let Some(ctx_obj) = target_json.get_mut("context").and_then(|v| v.as_object_mut()) {
-            ctx_obj.insert("fileFiltering".to_string(), serde_json::json!({
-                "respectGitIgnore": filt.respect_git_ignore,
-                "respectGeminiIgnore": filt.respect_gemini_ignore
-            }));
-        }
-    }
-
-    if let Some(ret) = payload.session_retention {
-        ensure_object(&mut target_json, "general");
-        if let Some(gen_obj) = target_json.get_mut("general").and_then(|v| v.as_object_mut()) {
-            let mut ret_val = serde_json::json!({
-                "enabled": ret.enabled,
-                "maxAge": ret.max_age
-            });
-            if let Some(count) = ret.max_count {
-                if let Some(m) = ret_val.as_object_mut() {
-                    m.insert("maxCount".to_string(), serde_json::json!(count));
-                }
-            }
-            gen_obj.insert("sessionRetention".to_string(), ret_val);
-        }
-    }
+    apply_gemini_structured_settings(&mut target_json, &payload);
 
     if engine == "agy" {
         if let Some(mode) = payload.agy_agent_mode {
@@ -894,5 +932,67 @@ Showing 2 of 82 conversations (use --limit 0 to show all).";
         assert_eq!(compact_parsed.items.len(), 1);
         assert_eq!(compact_parsed.items[0].modified, "2026-11-24 19:05");
         assert_eq!(compact_parsed.items[0].title, "Single Space Row");
+    }
+
+    #[test]
+    fn test_apply_gemini_structured_settings_request_timeout_ms() {
+        let mut settings = serde_json::json!({
+            "model": {
+                "customKey": "keep-me"
+            }
+        });
+
+        let set_payload = SaveGlobalCliSettingsPayload {
+            chat_compression: None,
+            max_session_turns: Some(50),
+            request_timeout_ms: Some(900_000),
+            file_filtering: None,
+            session_retention: None,
+            raw_json: None,
+            agy_agent_mode: None,
+            show_thinking: None,
+            orchestrator: None,
+            agy_auto_compact_override: None,
+            agy_disable_embedded_ripgrep: None,
+        };
+        apply_gemini_structured_settings(&mut settings, &set_payload);
+        assert_eq!(settings["model"]["customKey"], "keep-me");
+        assert_eq!(settings["model"]["maxSessionTurns"], 50);
+        assert_eq!(settings["model"]["requestTimeoutMs"], 900_000);
+
+        // Omitting request_timeout_ms leaves it intact
+        let untouched_payload = SaveGlobalCliSettingsPayload {
+            chat_compression: None,
+            max_session_turns: None,
+            request_timeout_ms: None,
+            file_filtering: None,
+            session_retention: None,
+            raw_json: None,
+            agy_agent_mode: None,
+            show_thinking: None,
+            orchestrator: None,
+            agy_auto_compact_override: None,
+            agy_disable_embedded_ripgrep: None,
+        };
+        apply_gemini_structured_settings(&mut settings, &untouched_payload);
+        assert_eq!(settings["model"]["requestTimeoutMs"], 900_000);
+
+        // Passing 0 or negative clears model.requestTimeoutMs back to CLI default
+        let clear_payload = SaveGlobalCliSettingsPayload {
+            request_timeout_ms: Some(0),
+            ..untouched_payload
+        };
+        apply_gemini_structured_settings(&mut settings, &clear_payload);
+        assert!(settings["model"].get("requestTimeoutMs").is_none());
+        // Verify extraction helper ignores <=0 / invalid values and extracts positive values
+        assert_eq!(extract_request_timeout_ms(&settings), None);
+        assert_eq!(
+            extract_request_timeout_ms(&serde_json::json!({ "model": { "requestTimeoutMs": 0 } })),
+            None
+        );
+        assert_eq!(
+            extract_request_timeout_ms(&serde_json::json!({ "model": { "requestTimeoutMs": 900_000 } })),
+            Some(900_000)
+        );
     }
 }

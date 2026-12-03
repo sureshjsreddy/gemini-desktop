@@ -24,6 +24,7 @@
     Database,
     Trash2,
     Minimize2,
+    Clock,
   } from "lucide-svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
   import EngineSwitcher from "$lib/components/EngineSwitcher.svelte";
@@ -61,6 +62,7 @@
   let chatCompressionEnabled = $state(false);
   let compressionThresholdPercent = $state(75);
   let maxSessionTurns = $state(-1);
+  let requestTimeoutMs = $state<number | "">("");
   let respectGitIgnore = $state(true);
   let respectGeminiIgnore = $state(true);
   let retentionEnabled = $state(true);
@@ -87,6 +89,7 @@
     chatCompressionEnabled = res.chatCompression.enabled;
     compressionThresholdPercent = Math.round(res.chatCompression.contextPercentageThreshold * 100);
     maxSessionTurns = res.maxSessionTurns;
+    requestTimeoutMs = res.requestTimeoutMs && res.requestTimeoutMs > 0 ? res.requestTimeoutMs : "";
     respectGitIgnore = res.fileFiltering.respectGitIgnore;
     respectGeminiIgnore = res.fileFiltering.respectGeminiIgnore;
     retentionEnabled = res.sessionRetention.enabled;
@@ -229,6 +232,21 @@
         orchestratorPayload = Object.keys(orchObj).length > 0 ? orchObj : null;
       }
 
+      let timeoutPayload: number | undefined = undefined;
+      if (activeEngine !== "agy") {
+        if (requestTimeoutMs !== "" && requestTimeoutMs !== null && requestTimeoutMs !== undefined) {
+          const parsedTimeout = Math.floor(Number(requestTimeoutMs));
+          if (!Number.isFinite(parsedTimeout) || parsedTimeout < 1000) {
+            errorMessage = "API Request Timeout must be blank (CLI default) or at least 1000 ms (1 second).";
+            isSaving = false;
+            return;
+          }
+          timeoutPayload = parsedTimeout;
+        } else {
+          timeoutPayload = 0;
+        }
+      }
+
       const payload: SaveGlobalCliSettingsPayload = activeEngine === "agy"
         ? {
             agyAgentMode: agyAgentMode.trim() || "auto",
@@ -243,6 +261,7 @@
               contextPercentageThreshold: compressionThresholdPercent / 100,
             },
             maxSessionTurns: maxSessionTurns,
+            requestTimeoutMs: timeoutPayload,
             fileFiltering: {
               respectGitIgnore: respectGitIgnore,
               respectGeminiIgnore: respectGeminiIgnore,
@@ -646,6 +665,63 @@
                   class="px-2 py-1 rounded text-[11px] border border-theme-default hover:bg-surface-hover cursor-pointer transition-colors {maxSessionTurns === 100 ? 'bg-accent-theme/20 text-accent-theme border-accent-theme' : 'text-secondary-theme'}"
                 >
                   100 Turns
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 2b: API Request Timeout -->
+          <div class="p-4 rounded-lg border border-subtle bg-surface space-y-3">
+            <div>
+              <span class="text-xs font-semibold text-primary-theme flex items-center gap-2">
+                <Clock size={14} class="text-amber-400" />
+                API Request Timeout (<code class="font-mono text-secondary-theme">model.requestTimeoutMs</code>)
+              </span>
+              <p class="text-[11px] text-muted-theme mt-1 leading-relaxed">
+                Overrides Gemini CLI's 60s headers timeout across all auth modes (API key &amp; Vertex AI) and scales the 300s stream body timeout for slow high-thinking calls. Restart the CLI session after changing.
+              </p>
+            </div>
+
+            <div class="flex items-center flex-wrap gap-2 pt-1">
+              <div class="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min="1000"
+                  step="1000"
+                  placeholder="Default (60000 ms)"
+                  bind:value={requestTimeoutMs}
+                  class="w-40 px-3 py-1.5 rounded-lg border border-theme-default bg-surface-elevated text-primary-theme text-xs font-mono focus:outline-none focus:border-accent-theme"
+                />
+                <span class="text-[11px] text-muted-theme font-mono">ms</span>
+              </div>
+              <div class="flex items-center flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onclick={() => (requestTimeoutMs = "")}
+                  class="px-2 py-1 rounded text-[11px] border border-theme-default hover:bg-surface-hover cursor-pointer transition-colors {requestTimeoutMs === '' ? 'bg-accent-theme/20 text-accent-theme border-accent-theme' : 'text-secondary-theme'}"
+                >
+                  Default (60s)
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (requestTimeoutMs = 180000)}
+                  class="px-2 py-1 rounded text-[11px] border border-theme-default hover:bg-surface-hover cursor-pointer transition-colors {Number(requestTimeoutMs) === 180000 ? 'bg-accent-theme/20 text-accent-theme border-accent-theme' : 'text-secondary-theme'}"
+                >
+                  3 min (180s)
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (requestTimeoutMs = 300000)}
+                  class="px-2 py-1 rounded text-[11px] border border-theme-default hover:bg-surface-hover cursor-pointer transition-colors {Number(requestTimeoutMs) === 300000 ? 'bg-accent-theme/20 text-accent-theme border-accent-theme' : 'text-secondary-theme'}"
+                >
+                  5 min (300s)
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (requestTimeoutMs = 900000)}
+                  class="px-2 py-1 rounded text-[11px] border border-theme-default hover:bg-surface-hover cursor-pointer transition-colors {Number(requestTimeoutMs) === 900000 ? 'bg-accent-theme/20 text-accent-theme border-accent-theme' : 'text-secondary-theme'}"
+                >
+                  15 min (900s)
                 </button>
               </div>
             </div>

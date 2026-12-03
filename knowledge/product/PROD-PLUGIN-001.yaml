@@ -3,7 +3,7 @@ type: product_standard
 title: Antigravity CLI (agy) Plugins & Extensions Management Standard
 domain: product
 status: approved
-version: 1.8.0
+version: 1.9.0
 authority:
   level: official
   confidence: high
@@ -11,37 +11,28 @@ owner:
   team: integration_and_product
 
 applies_to:
-  - frontend
-  - backend
   - plugins
-  - configuration
-  - commands
+  - src/lib/components/PluginsModal.svelte
+  - src/lib/utils/mcpPresets.ts
+  - src-tauri/src/commands/plugins.rs
+  - src-tauri/src/commands/mcp.rs
 
 rule:
-  "Gemini Desktop provides native GUI management for Antigravity CLI (`agy`) plugins and extension bundles. When `agy` is active, users can inspect installed plugins, toggle them on/off live, install curated plugins (including AKBO Knowledge Oracle with staged post-turn dreaming), configure Central Knowledge Pools, install marketplace packages, and scaffold custom plugin bundles. When official Gemini CLI (`gemini`) is active, an informative banner guides users that plugins are an `agy` agentic feature without disruptive conversion prompts."
+  "Antigravity (`agy`) plugins are managed via `agy plugin` commands and local manifest generation under `~/.gemini/config/plugins/`. Curated `akbo` installation pins `akbo-cli@3.6.1`, isolates caches in `~/.akb/central-pool/`, and supports `cliOnlyMode` for BAIC environments."
 
 do:
-  - "Query installed plugins dynamically via `list_agy_plugins` (`agy plugin list --json`), enriching metadata with local `plugin.json` (`displayName`, `description`, `version`, `logo`)."
-  - "Support live 1-click enable/disable toggles via `toggle_agy_plugin` (`agy plugin enable/disable <name>`) without requiring application restart."
-  - "Provide direct folder access via `open_plugin_directory` (`explorer.exe`) to view plugin assets, skills, and configuration."
-  - "Support installing official, partner, or custom plugins via `install_agy_plugin` (`agy plugin install <target>`)."
-  - "Provide 1-click curated installation and in-place `Repair / Update` for `akbo` in `PluginsModal.svelte`, auto-generating a clean metadata-only `plugin.json` (relying on `agy` automatic discovery of `skills/`, `rules/`, `hooks.json`, and `mcp_config.json`), `cli.cjs` (No-MCP CLI fallback wrapper injecting `--central` and `AKBO_DISALLOW_DIRS`), `mcp.cjs` launcher (isolating all caches, sessions, and knowledge units exclusively in the central pool `~/.akb/central-pool/projects/<project>/` with zero workspace pollution, detecting IDE fallback when `WORKSPACE_DIR`/`PROJECT_DIR` are unset and `cwd` equals `__dirname` to route per-call `dir` via `AKBO_CENTRAL_POOL_DIR` and dynamic MCP `tools/call` `pool` injection without pinning `projects/akbo`, non-destructively mirroring repo-local `knowledge/` into the central pool, and preferring workspace, plugin-local `node_modules/akbo-cli`, global binary, or pinned `akbo-cli@3.5.0`), conditional `mcp_config.json` (omitted when `cliOnlyMode: true`), `hooks.json` (`SessionStart` + `Stop` hooks), `hooks/on-session-start.cjs` (syncing repo-local `knowledge/` on turn 1 via `pool-sync` or pure-Node mirror without calling `npx` and emitting protojson `injectSteps`), `hooks/on-stop.cjs` (checking `continuationActive || continuation_active`, ignoring fallback plugin-dir turns, mirroring repo-local `knowledge/`, skipping turns without pending observations, invoking `akbo dream \"${workspacePath}\"`, and emitting `{}` on stdout to satisfy `agy` protojson validation), `rules/AGENTS.md` (with lean Transport Mode fallback rule directing agents to `skills/akbo/SKILL.md` + `cli.cjs` when MCP tools are absent, `akbo_context` warm MCP graph cache / compact file-level grounding, `akbo_upsert_units` onboarding rules, and `topic`/`finding` schema fields for `akbo_record_observation`), and `skills/akbo/SKILL.md` (1:1 MCP-to-CLI fallback table covering `search`, `impact`, `context --raw`, `harvest --summary --no-write-skeleton`, `pool-sync`, PowerShell temp-file `--from-file` upserts, and Windows sandbox guidance)."
-  - "Provide Central Knowledge Pool GUI configuration via `get_akbo_pool_config` and `save_akbo_pool_config` (`~/.gemini/config/akbo_pool.json`) with configurable directory path, `stageOnly` defaulting to `true` so candidate ADRs are staged for user review before catalog updates, and `cliOnlyMode` defaulting to `false` (when `true`, omits `mcp_config.json` to suppress MCP preloading under BAIC blocks)."
-  - "Provide `get_akbo_cli_status` (`get_akbo_cli_status_for_home`) and `install_akbo_cli_local` to inspect and install `akbo-cli@3.5.0` directly into `~/.gemini/config/plugins/akbo/node_modules` for offline/proxy-restricted corporate environments, share `PINNED_AKBO_CLI_VERSION` + `isAkboCliVersionOutdated` from `mcpPresets.ts` to flag outdated local runtimes (`Update to v3.5.0`), and display `diagnose_mcp_runtime` BAIC policy blocks directly on the `akbo` card in `PluginsModal.svelte`."
-  - "Support custom plugin scaffolding via `create_custom_plugin`: generate `plugin.json`, `README.md`, and optional `skills/<skill>/SKILL.md`, `mcp_config.json`, `rules/AGENTS.md`, and `agents/<agent>.md` in `%USERPROFILE%/.gemini/config/plugins/<name>/`."
-  - "Surface capability pills (`Skills count`, `MCP tools`, `Rules`) on installed plugin cards."
-  - "When `activeEngine === 'gemini'`, display an informative educational banner explaining that plugins are an Antigravity (`agy`) feature, guiding users to switch engines if desired."
-  - "Provide a 1-click launcher in the Tools & Settings bottom popover of `Sidebar.svelte`."
+  - "Gate `agy plugin` execution strictly on `activeEngine === 'agy'` with `agy` binary present; show an informational banner when `gemini` is active."
+  - "Share `PINNED_AKBO_CLI_VERSION` (`3.6.1`) + `isAkboCliVersionOutdated` (`mcpPresets.ts`) with `get_akbo_cli_status_for_home` and `install_akbo_cli_local`, and display `diagnose_mcp_runtime` BAIC warnings on the `akbo` card."
+  - "Configure Central Pool via `get_akbo_pool_config`/`save_akbo_pool_config` (`~/.gemini/config/akbo_pool.json`; `stageOnly: true`, `cliOnlyMode: false`; omit `mcp_config.json` when `cliOnlyMode` is `true`)."
+  - "Keep `akbo` `plugin.json` metadata-only (relying on `agy` auto-discovery of `skills/`, `rules/`, `hooks.json`, `mcp_config.json`), emit `{}` on stdout from `hooks/on-stop.cjs` (skipping fallback dir turns and empty observations), and route IDE-fallback `mcp.cjs` calls via `AKBO_CENTRAL_POOL_DIR` without workspace `.akb/` writes."
 
 dont:
-  - "Do not attempt to execute `agy plugin` commands when `activeEngine === 'gemini'` or when `agy` binary is not found on the system."
-  - "Do not hardcode machine-specific local paths in marketplace-facing plugin configurations; prefer portable npm/npx runners (`npx -y <package> mcp`)."
-  - "Do not use floating `@latest` npm specifiers in AKBO launchers or presets; pin the tested `akbo-cli@3.5.0` version as the fallback after workspace, plugin-local `node_modules`, and global binary lookup."
-  - "Do not emit non-protojson fields (such as `{\"status\": ...}`) to `stdout` from Antigravity CLI `Stop` hook scripts, or add non-manifest `skills`/`rules`/`mcpServers` string arrays into `plugin.json`."
-  - "Do not overwrite existing plugin directories during custom plugin scaffolding without user confirmation."
+  - "Do not execute `agy plugin` commands when `gemini` is active or overwrite existing custom plugin directories without confirmation."
+  - "Do not use floating `@latest` npm specifiers in AKBO launchers/presets (pin `akbo-cli@3.6.1`)."
+  - "Do not emit non-protojson fields to `stdout` from `Stop` hooks or add non-manifest `skills`/`rules`/`mcpServers` string arrays into `plugin.json`."
 
 reason:
-  "Antigravity CLI plugins package skills, MCP servers, rules, and subagents into modular bundles. Providing a native desktop GUI allows developers to easily discover, manage, and author extensions."
+  "Strict manifest hygiene, pinned CLI versions, and central pool isolation prevent `agy` protojson/schema crashes and corporate BAIC blocks."
 
 related_items:
   - ARCH-ENGINE-001

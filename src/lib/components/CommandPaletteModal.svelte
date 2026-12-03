@@ -16,7 +16,6 @@
     Sliders,
     Bug,
     FolderGit2,
-    ListTodo,
     Minimize2,
     Plus,
     Check,
@@ -56,7 +55,6 @@
     onOpenCliSetup,
     onOpenTheme,
     onTriggerCompress,
-    onTriggerPlan,
   }: {
     isOpen: boolean;
     workspaces: Workspace[];
@@ -78,7 +76,6 @@
     onOpenCliSetup?: () => void;
     onOpenTheme?: () => void;
     onTriggerCompress?: () => void;
-    onTriggerPlan?: () => void;
   } = $props();
 
   let query = $state("");
@@ -168,21 +165,6 @@
         iconClass: "text-rose-400",
         action: () => {
           onOpenDebugDoctor();
-          onClose();
-        },
-      });
-    }
-
-    if (onTriggerPlan) {
-      items.push({
-        id: "cmd-plan",
-        title: "Interactive Plan Mode Workbench",
-        subtitle: "Open task checklist and structured planning mode",
-        category: "Commands",
-        icon: ListTodo,
-        iconClass: "text-sky-400",
-        action: () => {
-          onTriggerPlan();
           onClose();
         },
       });

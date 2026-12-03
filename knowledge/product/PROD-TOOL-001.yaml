@@ -3,7 +3,7 @@ type: product_standard
 title: Interactive Tool Permission Approval & Safe System Execution
 domain: product
 status: approved
-version: 1.9.0
+version: 2.1.0
 authority:
   level: official
   confidence: high
@@ -11,41 +11,34 @@ owner:
   team: security_and_product
 
 applies_to:
-  - frontend
-  - backend
-  - acp_client
+  - tools
+  - src/lib/components/ChatView.svelte
+  - src/lib/components/ToolCallGroup.svelte
+  - src/lib/components/ToolCallNode.svelte
+  - src/lib/components/ToolPermissionCard.svelte
+  - src/lib/components/ChatSlashPopover.svelte
+  - src/lib/components/RewindModal.svelte
+  - src/lib/utils/approvalModes.ts
+  - src/lib/utils/permissionDiffs.ts
+  - src/lib/utils/toolSteps.ts
+  - src-tauri/src/acp_client.rs
 
 rule:
-  "When the Gemini agent requests tool execution, the system must govern permissions via the official Policy Engine approval modes (default, auto_edit, yolo, plan). Approval modes must be configured strictly within Workspace Settings; all UI mode indicators (header and prompt composer) must be static display badges to prevent accidental mode alterations."
+  "Tool permissions follow Policy Engine approval modes (`default`, `auto_edit`, `yolo`, `plan`) configured exclusively in `WorkspaceModal.svelte`; UI mode badges remain non-interactive display pills."
 
 do:
-  - "Provide a prominent static Mode Badge in the ChatView header and bottom prompt composer displaying the active policy mode (🛡️ Ask Permission, ⚡ Auto-Edit, 🚀 YOLO, 📋 Plan Mode)."
-  - "Enforce that approval modes can only be changed intentionally through the Workspace Settings modal (`WorkspaceModal.svelte`), keeping UI header and prompt composer mode indicators strictly static."
-  - "Render an interactive Plan Mode Workbench (`PlanWorkbench.svelte`) parsing markdown step checklists (`- [ ]`, `- [x]`, `Step N:`), providing live completion percentages, checklist toggling, and 1-click `Approve & Execute (Auto-Edit)` or `Approve & Execute (Ask)` CTAs."
-  - "Provide a dedicated Rewind dialog (`RewindModal.svelte`) accessible via message action buttons or `Esc Esc` double-escape hotkey (guarded by `evaluateEscEscRewind` against streaming states, `defaultPrevented`, open modals, dialogs, and active popovers) to view previous prompt turns, with optional Git working tree file restoration."
-  - "Provide real-time inline tool execution cards in the chat stream during autonomous execution: tool steps are organized into an expandable hierarchical accordion tree (`ToolCallGroup.svelte`) that displays only the single active running step underneath with live elapsed duration while tucking away completed steps, automatically collapsing the entire sequence into a single clean summary header (`[▶] N steps completed • Xm Ys`) with human-friendly action titles (`resolveHumanFriendlyTitle`) upon turn completion, keeping the assistant's final response clean and fully uncollapsed while retaining full 1-click drill-down auditability."
-  - "Provide interactive controls in expanded tool call trees (`ToolCallGroup.svelte`): an 'All' vs 'Errors Only' filter pill toggle to immediately isolate failed tool executions, and an 'Expand All / Collapse All' multi-toggle (propagating `forceExpanded` to `ToolCallNode.svelte`) for instant inspection of tool parameters, raw outputs, and error details across all steps simultaneously."
-  - "Calculate and display true wall-clock turn duration (assistant response timestamp minus preceding user prompt timestamp) formatted human-readably via `formatDuration` (e.g. `0.4s`, `24s`, `2m 15s`, `1h 12m`), avoiding the undercounting caused by merely summing microsecond isolated subprocess execution times."
-  - "Default to Ask (`default`) mode across all newly created workspaces and sessions to guarantee maximum user safety, control, and explicit confirmation before file modifications or terminal command execution."
-  - "Configure approval mode per workspace in Workspace Settings (`ask`, `auto_edit`, `yolo`, `plan`), mapping cleanly to ACP mode IDs (`default`, `autoEdit`, `yolo`, `plan`)."
-  - "Synchronize mode dynamically at runtime via `session/set_mode` on each prompt, and display active mode badge in the bottom chat prompt bar."
-  - "Pass `--approval-mode <mode>` (or `--yolo`) and `--skip-trust` flags when launching the underlying Gemini CLI process."
-  - "Display the tool name, command parameters (`CommandLine` / `command` / `cmd`), decoded `file:///` locations (`formatPermissionLocation`), per-hunk `edit_file` diff previews (`extractPermissionPreviewData` in `ToolPermissionCard.svelte`), and context reason clearly in the approval prompt."
-  - "Gate Error Details in `ToolCallNode.svelte` strictly on `step.error && step.status === \"failed\"` and exclude completed steps from `ToolCallGroup.svelte` error filters so successful MCP/read outputs render cleanly."
-  - "Support both numeric and string JSON-RPC IDs (`serde_json::Value` in backend, `number | string` in frontend) in `ToolPermissionPayload.request_id`: Antigravity CLI uses string IDs (`\"1\"`), whereas Gemini CLI uses numeric IDs (`101`). Preserving ID typing ensures `respond_tool_permission` transmits matching IDs over ACP stdin without hanging or timing out."
-  - "Send the decision back through `respond_tool_permission` command over ACP stdin."
-  - "Provide an interactive Slash Commands and Tools autocomplete popover (`ChatSlashPopover.svelte`) triggered when typing `/` in the prompt composer: dynamically route available tools based on active CLI engine (`active_cli_engine`), presenting Antigravity plugins (`/plugins`) and account quota viewer (`/usage`) exclusively for `agy` and prompt compression (`/compress`) for `gemini`, while sharing core desktop tools (`/plan`, `/diff`, `/terminal`, `/mcp`, `/doctor`, `/compact`, `/tools`, `/model`, `/settings`, `/setup`, `/rewind`, `/clear`) with keyboard navigation (`↑`/`↓`/`Enter`/`Tab`/`Esc`) and instant desktop execution for action commands."
+  - "Default new workspaces/sessions to `default` (Ask Permission), sync runtime mode via `session/set_mode`, and pass engine CLI mode flags + `--skip-trust`."
+  - "Preserve JSON-RPC `request_id` types (`serde_json::Value` / `number | string`) in `ToolPermissionPayload` and `respond_tool_permission` (`agy` sends string IDs; `gemini` sends numbers), extracting MCP `server_name`/`tool_name` metadata via `extract_permission_tool_name`."
+  - "Render diff previews (`extractPermissionPreviewData`), decoded `file:///` locations (`formatPermissionLocation`), live `streamingRetryNotice` banners (`ChatView.svelte`), and wall-clock turn duration (`formatDuration`); gate error panels strictly on `step.error && step.status === \"failed\"`."
+  - "Filter slash commands in `ChatSlashPopover.svelte` by `active_cli_engine` (`/plugins`, `/usage` for `agy`; `/compress` for `gemini`)."
 
 dont:
-  - "Do not allow switching, toggling, or cycling approval modes by clicking UI header pills, prompt bar badges, or permission prompts; all mode changes must occur via Workspace Settings."
-  - "Do not execute unconfirmed destructive system commands silently when in Ask (`default`) mode."
-  - "Do not force users to answer repetitive permission prompts for safe file changes when running in `auto_edit` or `yolo` modes."
-  - "Do not use deprecated `tools.exclude` configuration; use official Policy Engine approval modes and rule evaluations."
+  - "Do not allow clicking header/composer mode pills or permission prompts to switch approval modes; changes belong in `WorkspaceModal.svelte`."
+  - "Do not auto-execute unconfirmed destructive commands in `default` mode or use deprecated `tools.exclude` config."
 
 reason:
-  "Balancing safety with ergonomics requires flexible policy modes: developers doing fast refactoring need auto-approvals for code edits, while security-sensitive operations or unfamiliar repositories benefit from strict interactive prompts."
+  "Strict mode isolation, dual ID preservation, and failed-only error gating prevent accidental privilege escalation and ACP hangs."
 
 related_items:
   - ARCH-ACP-001
   - DEV-SVELTE-001
-  - PROD-UPDATE-001

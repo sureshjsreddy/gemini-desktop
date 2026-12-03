@@ -50,6 +50,10 @@ pub enum NormalizedAgentEvent {
         session_id: String,
         delta: String,
     },
+    RetryNotice {
+        session_id: String,
+        message: String,
+    },
     UsageUpdate {
         session_id: String,
         used_tokens: u64,
@@ -96,6 +100,15 @@ pub fn emit_normalized_event(app_handle: &AppHandle, event: NormalizedAgentEvent
                 serde_json::json!({
                     "sessionId": session_id,
                     "delta": delta,
+                }),
+            );
+        }
+        NormalizedAgentEvent::RetryNotice { session_id, message } => {
+            let _ = app_handle.emit(
+                "acp-retry-notice",
+                serde_json::json!({
+                    "sessionId": session_id,
+                    "message": message,
                 }),
             );
         }

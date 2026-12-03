@@ -56,7 +56,6 @@
     onDebugErrorDetected,
     onOpenDiffModal,
     onToggleTerminal,
-    onTogglePlanWorkbench,
     onOpenMcpModal,
     onOpenRewindModal,
   }: {
@@ -76,7 +75,6 @@
     onDebugErrorDetected?: (error: ParsedDebugError) => void;
     onOpenDiffModal?: () => void;
     onToggleTerminal?: () => void;
-    onTogglePlanWorkbench?: () => void;
     onOpenMcpModal?: () => void;
     onOpenRewindModal?: () => void;
   } = $props();
@@ -115,15 +113,6 @@
     const caps = desc.capabilities;
     const isAgy = desc.id === "agy";
     const commands: SlashCommandOption[] = [
-      {
-        id: "plan",
-        label: "/plan",
-        insertText: "/plan ",
-        title: "Plan Mode Workbench",
-        description: "Enter structured planning mode and task checklist extraction",
-        category: "mode",
-        engine: "all",
-      },
       {
         id: "compact",
         label: "/compact",
@@ -533,20 +522,8 @@
     dismissedSlashMatchStart = slashMatchStart;
   }
 
-  function executeSlashAction(commandId: string, fullPrompt?: string): boolean {
+  function executeSlashAction(commandId: string): boolean {
     switch (commandId) {
-      case "plan":
-        if (fullPrompt && fullPrompt.trim().length > "/plan".length) {
-          const taskDescription = fullPrompt.slice(fullPrompt.indexOf(" ") + 1).trim();
-          if (onTogglePlanWorkbench) onTogglePlanWorkbench();
-          onSendPrompt(`Plan Mode: Please analyze and create a comprehensive step-by-step plan for the following task:\n\n${taskDescription}`);
-          return true;
-        }
-        if (onTogglePlanWorkbench) {
-          onTogglePlanWorkbench();
-          return true;
-        }
-        return false;
       case "compact":
       case "compress":
         onSendPrompt("/compact");
@@ -831,11 +808,6 @@
       if (directActions.includes(commandId) && trimmed === parts[0]) {
         inputPrompt = "";
         executeSlashAction(commandId);
-        return;
-      }
-      if (commandId === "plan") {
-        inputPrompt = "";
-        executeSlashAction("plan", trimmed);
         return;
       }
     }

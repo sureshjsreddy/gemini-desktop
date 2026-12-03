@@ -25,7 +25,7 @@ impl CliEngineAdapter for GeminiEngineAdapter {
             badge_icon: "♊".to_string(),
             description: "Standard Gemini CLI supporting Google AI Studio and Vertex AI dual authentication.".to_string(),
             default_model: "auto".to_string(),
-            fallback_test_model: "gemini-3.8-flash".to_string(),
+            fallback_test_model: "auto".to_string(),
             global_settings_hint: "~/.gemini/settings.json".to_string(),
             workspace_instructions_hint: "Gemini CLI will run inside this directory and auto-read GEMINI.md.".to_string(),
             install_hint: "npm install -g @google/gemini-cli@latest or winget install Google.GeminiCLI".to_string(),
@@ -280,6 +280,7 @@ mod tests {
         let adapter = GeminiEngineAdapter;
         assert_eq!(adapter.id(), "gemini");
         assert_eq!(adapter.transport(), TransportProtocol::Acp);
+        assert_eq!(adapter.static_descriptor().fallback_test_model, "auto");
 
         let args = adapter.build_headless_prompt_args(Some("gemini-3.8-flash"), "hello", "text");
         assert_eq!(

@@ -275,7 +275,7 @@ pub fn save_akbo_pool_config_internal(config: &AkboPoolConfig) -> Result<AgyPlug
     })
 }
 
-const AKBO_CLI_VERSION: &str = "3.5.0";
+const AKBO_CLI_VERSION: &str = "3.6.1";
 
 fn akbo_manifest_json() -> serde_json::Value {
     serde_json::json!({
@@ -513,7 +513,7 @@ function main() {
   // Run dreaming exclusively in targetProjectPool
   try {
     const stageArg = stageOnly ? ' --stage-only' : ' --auto-approve';
-    const PINNED_PKG = 'akbo-cli@3.5.0';
+    const PINNED_PKG = 'akbo-cli@3.6.1';
     let runner = `npx -y ${PINNED_PKG}`;
 
     try {
@@ -767,7 +767,7 @@ function main() {
     ? ` (pool: ${syncSummary.poolDir}, writable: ${syncSummary.writable !== false}${syncSummary.writable === false && syncSummary.writeError ? ` [${syncSummary.writeError}]` : ''})`
     : '';
   const offlineHint = syncSummary && syncSummary.offlineBinaryMissing
-    ? ' Note: install akbo-cli@3.5.0 locally in Plugins -> AKBO for offline speed.'
+    ? ' Note: install akbo-cli@3.6.1 locally in Plugins -> AKBO for offline speed.'
     : '';
 
   const message =
@@ -1064,7 +1064,7 @@ if (isPluginFallback) {
   env.AKBO_POOL_DIR = pinnedProjectPool;
 }
 
-const PINNED_PKG = 'akbo-cli@3.5.0';
+const PINNED_PKG = 'akbo-cli@3.6.1';
 let command = 'npx';
 let args = pinnedProjectPool
   ? ['-y', PINNED_PKG, 'mcp', workspacePath, '--pool', pinnedProjectPool]
@@ -1284,8 +1284,8 @@ if (!existingDisallowed.some(d => samePath(d, resolvedPluginDir))) {
 }
 env.AKBO_DISALLOW_DIRS = existingDisallowed.join(',');
 
-// Resolve akbo-cli runner: workspace repo -> plugin-local node_modules -> global akbo -> npx pinned 3.5.0
-const PINNED_PKG = 'akbo-cli@3.5.0';
+// Resolve akbo-cli runner: workspace repo -> plugin-local node_modules -> global akbo -> npx pinned 3.6.1
+const PINNED_PKG = 'akbo-cli@3.6.1';
 let command = null;
 let args = [];
 let useShell = false;
@@ -1364,7 +1364,7 @@ description: Centralized Codebase Knowledge Graph (CKG), No-MCP CLI fallback (--
 
 # AKBO Knowledge Oracle & Central Memory Pool
 
-Use this skill when inspecting architectural invariants, querying the Codebase Knowledge Graph (CKG), recording observations, running guardrails, or executing **No-MCP CLI Fallback** commands (`akbo-cli@3.5.0`).
+Use this skill when inspecting architectural invariants, querying the Codebase Knowledge Graph (CKG), recording observations, running guardrails, or executing **No-MCP CLI Fallback** commands (`akbo-cli@3.6.1`).
 
 ## Transport Selection (MCP vs. CLI Fallback)
 - **When `akbo_*` MCP tools are present:** Use the MCP tools directly (`akbo_context` uses the warm in-memory MCP graph cache).
@@ -1372,17 +1372,17 @@ Use this skill when inspecting architectural invariants, querying the Codebase K
   ```powershell
   node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" <command> ...
   ```
-  (Or `akbo <command> ... --central` if `akbo-cli@3.5.0` is installed globally on `PATH`.)
+  (Or `akbo <command> ... --central` if `akbo-cli@3.6.1` is installed globally on `PATH`.)
   `cli.cjs` resolves `~/.gemini/config/akbo_pool.json`, mirrors repo-local `knowledge/` into the central pool, rejects scanning the plugin folder itself, and preserves zero `.akb/` workspace pollution.
 
-## 1:1 MCP-to-CLI Command Mapping (`akbo-cli@3.5.0`)
+## 1:1 MCP-to-CLI Command Mapping (`akbo-cli@3.6.1`)
 
 | MCP Tool | CLI Equivalent (`node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" ...`) |
 | :--- | :--- |
-| `akbo_context` | `context <target> <dir> --raw` (add `--scope symbol --depth 1` or `-j`) |
+| `akbo_context` | `context <target> <dir> --brief --raw` (add `--scope symbol --depth 1` or `-j`) |
 | `akbo_search` | `search <query> <dir> [--type all\|project\|endpoint\|handler\|schema\|message\|invariant] [--domain <d>] [--limit 20] -j` |
 | `akbo_impact` | `impact <target> <dir> [--depth 3] [--scope all\|architectural\|symbol] -j` |
-| `akbo_list_invariants` | `invariants <dir> [-f <file>] [-d <domain>] [-q <query>] [-s all\|local\|pool] -j` |
+| `akbo_list_invariants` | `invariants <dir> [-f <file>] [-d <domain>] [-q <query>] [-s all\|local\|pool] --brief --raw` (or `--compact -j`) |
 | `akbo_harvest` | `harvest <dir> --summary --no-write-skeleton -j` |
 | `akbo_guard` | `guard <file> <dir> -c "<code_or_diff>" -j` (or `--file-content <path>`) |
 | `akbo_record_observation` | `observe <dir> -t "<topic>" -f "<finding>" [--fix "<fix>"] [--files "<csv>"] [--agent "<id>"] -j` |
@@ -1403,8 +1403,8 @@ Use this skill when inspecting architectural invariants, querying the Codebase K
 
 ### 1. Pre-Edit Grounding & Blast-Radius
 ```powershell
-node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" context <symbol_or_file> . --raw
-node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" context <symbol_or_file> . --scope symbol --depth 1 --raw
+node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" context <symbol_or_file> . --brief --raw
+node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" context <symbol_or_file> . --scope symbol --depth 1 --brief --raw
 node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" search <query> . -j
 node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" impact <target> . --scope symbol --depth 2 -j
 ```
@@ -1412,7 +1412,7 @@ node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" impact <target> . --
 ### 2. Onboarding Harvest & Convention Guardrails
 ```powershell
 node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" harvest . --summary --no-write-skeleton -j
-node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" invariants . -j
+node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" invariants . --brief --raw
 node "$env:USERPROFILE\.gemini\config\plugins\akbo\cli.cjs" guard <file> . --file-content <proposed_file_or_diff> -j
 ```
 
@@ -2199,7 +2199,9 @@ mod tests {
     #[test]
     fn test_akbo_on_stop_script_syntax() {
         let on_stop = akbo_on_stop_script();
-        assert!(on_stop.contains("akbo-cli@3.5.0"));
+        assert!(on_stop.contains("akbo-cli@3.6.1"));
+        assert!(!on_stop.contains("akbo-cli@3.6.0"));
+        assert!(!on_stop.contains("akbo-cli@3.5.0"));
         assert!(!on_stop.contains("akbo-cli@3.4.0"));
         assert!(!on_stop.contains("akbo-cli@3.3.0"));
         assert!(on_stop.contains("node_modules"));
@@ -2218,7 +2220,7 @@ mod tests {
     fn test_akbo_manifest_and_rules_contracts() {
         let manifest = akbo_manifest_json();
         assert_eq!(manifest.get("name").and_then(|v| v.as_str()), Some("akbo"));
-        assert_eq!(manifest.get("version").and_then(|v| v.as_str()), Some("3.5.0"));
+        assert_eq!(manifest.get("version").and_then(|v| v.as_str()), Some("3.6.1"));
         assert!(manifest.get("skills").is_none(), "skills should be auto-discovered by agy");
         assert!(manifest.get("rules").is_none(), "rules should be auto-discovered by agy");
         assert!(manifest.get("mcpServers").is_none(), "mcpServers should be auto-discovered by agy");
@@ -2236,12 +2238,14 @@ mod tests {
         assert!(!rules.contains("`content`: Concrete technical description"));
 
         let skill = akbo_skill_markdown();
-        assert!(skill.contains("akbo-cli@3.5.0"));
+        assert!(skill.contains("akbo-cli@3.6.1"));
         assert!(skill.contains("cli.cjs"));
         assert!(skill.contains("--central"));
         assert!(skill.contains("pool-sync"));
         assert!(skill.contains("harvest <dir> --summary --no-write-skeleton -j"));
         assert!(skill.contains("--scope symbol --depth 1"));
+        assert!(!skill.contains("akbo-cli@3.6.0"));
+        assert!(!skill.contains("akbo-cli@3.5.0"));
         assert!(!skill.contains("akbo-cli@3.4.0"));
         assert!(!skill.contains("akbo-cli@3.3.0"));
         assert!(!skill.contains("@latest"));
@@ -2250,7 +2254,9 @@ mod tests {
     #[test]
     fn test_akbo_mcp_and_cli_wrapper_syntax() {
         let mcp = akbo_mcp_script();
-        assert!(mcp.contains("akbo-cli@3.5.0"));
+        assert!(mcp.contains("akbo-cli@3.6.1"));
+        assert!(!mcp.contains("akbo-cli@3.6.0"));
+        assert!(!mcp.contains("akbo-cli@3.5.0"));
         assert!(!mcp.contains("akbo-cli@3.4.0"));
         assert!(!mcp.contains("akbo-cli@3.3.0"));
         assert!(!mcp.contains("@latest"));
@@ -2265,7 +2271,9 @@ mod tests {
         assert!(mcp.contains("mcp"));
 
         let cli = akbo_cli_script();
-        assert!(cli.contains("akbo-cli@3.5.0"));
+        assert!(cli.contains("akbo-cli@3.6.1"));
+        assert!(!cli.contains("akbo-cli@3.6.0"));
+        assert!(!cli.contains("akbo-cli@3.5.0"));
         assert!(!cli.contains("akbo-cli@3.4.0"));
         assert!(!cli.contains("@latest"));
         assert!(cli.contains("node_modules"));
@@ -2634,7 +2642,7 @@ process.stdin.on('data', (chunk) => {
     }
 
     #[test]
-    fn test_write_builtin_akbo_plugin_bundle_generates_3_5_0_and_preserves_pool_config() {
+    fn test_write_builtin_akbo_plugin_bundle_generates_3_6_1_and_preserves_pool_config() {
         let fake_home = std::env::temp_dir().join(format!(
             "gemini_desktop_akbo_bundle_test_{}",
             uuid::Uuid::new_v4()
@@ -2650,7 +2658,7 @@ process.stdin.on('data', (chunk) => {
         let manifest_raw = std::fs::read_to_string(plugin_dir.join("plugin.json")).unwrap();
         let manifest: serde_json::Value = serde_json::from_str(&manifest_raw).unwrap();
         assert_eq!(manifest["name"], "akbo");
-        assert_eq!(manifest["version"], "3.5.0");
+        assert_eq!(manifest["version"], "3.6.1");
         assert!(manifest["description"].as_str().unwrap_or("").contains("TypeChecker"));
         assert!(manifest["description"].as_str().unwrap_or("").contains("No-MCP CLI fallback"));
         assert!(manifest.get("skills").is_none());
@@ -2658,12 +2666,16 @@ process.stdin.on('data', (chunk) => {
         assert!(manifest.get("mcpServers").is_none());
 
         let mcp_js = std::fs::read_to_string(plugin_dir.join("mcp.cjs")).unwrap();
-        assert!(mcp_js.contains("akbo-cli@3.5.0"));
+        assert!(mcp_js.contains("akbo-cli@3.6.1"));
+        assert!(!mcp_js.contains("akbo-cli@3.6.0"));
+        assert!(!mcp_js.contains("akbo-cli@3.5.0"));
         assert!(!mcp_js.contains("akbo-cli@3.4.0"));
         assert!(!mcp_js.contains("akbo-cli@3.3.0"));
 
         let cli_js = std::fs::read_to_string(plugin_dir.join("cli.cjs")).unwrap();
-        assert!(cli_js.contains("akbo-cli@3.5.0"));
+        assert!(cli_js.contains("akbo-cli@3.6.1"));
+        assert!(!cli_js.contains("akbo-cli@3.6.0"));
+        assert!(!cli_js.contains("akbo-cli@3.5.0"));
         assert!(!cli_js.contains("akbo-cli@3.4.0"));
         assert!(cli_js.contains("'--central'"));
 
@@ -2689,10 +2701,12 @@ process.stdin.on('data', (chunk) => {
 
         let on_start_js = std::fs::read_to_string(plugin_dir.join("hooks").join("on-session-start.cjs")).unwrap();
         assert!(on_start_js.contains("pool-sync"));
-        assert!(on_start_js.contains("akbo-cli@3.5.0"));
+        assert!(on_start_js.contains("akbo-cli@3.6.1"));
 
         let on_stop_js = std::fs::read_to_string(plugin_dir.join("hooks").join("on-stop.cjs")).unwrap();
-        assert!(on_stop_js.contains("akbo-cli@3.5.0"));
+        assert!(on_stop_js.contains("akbo-cli@3.6.1"));
+        assert!(!on_stop_js.contains("akbo-cli@3.6.0"));
+        assert!(!on_stop_js.contains("akbo-cli@3.5.0"));
         assert!(!on_stop_js.contains("akbo-cli@3.4.0"));
         assert!(!on_stop_js.contains("akbo-cli@3.3.0"));
 
@@ -2703,8 +2717,10 @@ process.stdin.on('data', (chunk) => {
 
         let skill_md =
             std::fs::read_to_string(plugin_dir.join("skills").join("akbo").join("SKILL.md")).unwrap();
-        assert!(skill_md.contains("akbo-cli@3.5.0"));
+        assert!(skill_md.contains("akbo-cli@3.6.1"));
         assert!(skill_md.contains("cli.cjs"));
+        assert!(!skill_md.contains("akbo-cli@3.6.0"));
+        assert!(!skill_md.contains("akbo-cli@3.5.0"));
         assert!(!skill_md.contains("akbo-cli@3.4.0"));
         assert!(!skill_md.contains("akbo-cli@3.3.0"));
 
@@ -2761,23 +2777,23 @@ process.stdin.on('data', (chunk) => {
         std::fs::write(local_pkg_dir.join("dist").join("cli.js"), "console.log('ok');\n").unwrap();
         std::fs::write(
             local_pkg_dir.join("package.json"),
-            r#"{"name":"akbo-cli","version":"3.4.0"}"#,
+            r#"{"name":"akbo-cli","version":"3.6.0"}"#,
         )
         .unwrap();
 
         let outdated_status = get_akbo_cli_status_for_home(&fake_home);
         assert!(outdated_status.local_installed);
-        assert_eq!(outdated_status.local_version.as_deref(), Some("3.4.0"));
+        assert_eq!(outdated_status.local_version.as_deref(), Some("3.6.0"));
 
         std::fs::write(
             local_pkg_dir.join("package.json"),
-            r#"{"name":"akbo-cli","version":"3.5.0"}"#,
+            r#"{"name":"akbo-cli","version":"3.6.1"}"#,
         )
         .unwrap();
 
         let current_status = get_akbo_cli_status_for_home(&fake_home);
         assert!(current_status.local_installed);
-        assert_eq!(current_status.local_version.as_deref(), Some("3.5.0"));
+        assert_eq!(current_status.local_version.as_deref(), Some("3.6.1"));
 
         let _ = std::fs::remove_dir_all(&fake_home);
     }

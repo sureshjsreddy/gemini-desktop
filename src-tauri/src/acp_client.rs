@@ -73,6 +73,7 @@ pub struct ToolPermissionPayload {
 #[serde(rename_all = "camelCase")]
 pub struct AgentCapabilitiesState {
     pub supports_resume: bool,
+    pub supports_close: bool,
     pub supports_image: bool,
     pub supports_embedded_context: bool,
     pub supports_additional_dirs: bool,
@@ -92,6 +93,11 @@ pub fn parse_agent_capabilities(init_result: &Value) -> AgentCapabilitiesState {
 
     let supports_resume = session_caps
         .and_then(|s| s.get("resume"))
+        .map(|v| !v.is_null() && v.as_bool() != Some(false))
+        .unwrap_or(false);
+
+    let supports_close = session_caps
+        .and_then(|s| s.get("close"))
         .map(|v| !v.is_null() && v.as_bool() != Some(false))
         .unwrap_or(false);
 
@@ -121,6 +127,7 @@ pub fn parse_agent_capabilities(init_result: &Value) -> AgentCapabilitiesState {
 
     AgentCapabilitiesState {
         supports_resume,
+        supports_close,
         supports_image,
         supports_embedded_context,
         supports_additional_dirs,
@@ -371,6 +378,10 @@ impl AcpSession {
     }
 
     pub async fn send_request_with_response(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.send_request_with_timeout(method, params, Duration::from_secs(20)).await
+    }
+
+    pub async fn send_request_with_timeout(&self, method: &str, params: Value, wait: Duration) -> Result<Value, String> {
         let id = self.next_id();
         let (tx, rx) = oneshot::channel();
         if let Ok(mut guard) = self.pending_requests.lock() {
@@ -399,7 +410,7 @@ impl AcpSession {
             }
         }
 
-        match timeout(Duration::from_secs(20), rx).await {
+        match timeout(wait, rx).await {
             Ok(Ok(Ok(val))) => Ok(val),
             Ok(Ok(Err(rpc_err))) => Err(format!("RPC error (code {}): {}", rpc_err.code, rpc_err.message)),
             Ok(Err(_)) => Err("Pending request dropped without response".to_string()),
@@ -495,6 +506,30 @@ impl AcpSession {
         }
 
         Ok(())
+    }
+
+    /// Best-effort ACP `session/close` when the connected CLI advertises
+    /// `sessionCapabilities.close`. Always removes the local session mapping first.
+    pub async fn close_session_if_supported(&self, local_session_id: &str) {
+        let acp_sid = self.get_acp_session_id(local_session_id);
+        let supports_close = self.get_agent_capabilities().supports_close;
+        self.remove_session(local_session_id);
+
+        if !supports_close {
+            return;
+        }
+        if let Some(sid) = acp_sid {
+            let trimmed = sid.trim();
+            if !trimmed.is_empty() {
+                let _ = self
+                    .send_request_with_timeout(
+                        "session/close",
+                        serde_json::json!({ "sessionId": trimmed }),
+                        Duration::from_secs(3),
+                    )
+                    .await;
+            }
+        }
     }
 
     #[allow(dead_code)]
@@ -800,6 +835,53 @@ pub fn sanitize_acp_delta(delta: &str) -> (String, Option<String>) {
     }
 
     (clean_str, detected_mode)
+}
+
+/// Splits upstream Gemini CLI retry status notices (`[Retry ...]`) emitted on `agent_thought_chunk`
+/// from real reasoning text so retries can surface prominently outside collapsed thinking.
+pub fn split_acp_retry_from_thought(text: &str) -> (Option<String>, String) {
+    if !text.contains("[Retry") && !text.contains("[retry") {
+        return (None, text.to_string());
+    }
+
+    let mut latest_retry: Option<String> = None;
+    let mut kept_lines: Vec<&str> = Vec::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("[retry ") || lower.starts_with("[retry:") {
+            let clean = trimmed
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(trimmed)
+                .trim();
+            if !clean.is_empty() {
+                latest_retry = Some(clean.to_string());
+            }
+        } else {
+            kept_lines.push(line);
+        }
+    }
+
+    let remaining = kept_lines.join("\n");
+    (latest_retry, remaining)
+}
+
+/// Resolves the canonical tool name from an ACP `permission/request` payload,
+/// falling back to `_meta['gemini-cli'].mcp.tool_name` when `toolCall.name` is omitted.
+pub fn extract_permission_tool_name(val: &Value, title: Option<&str>, kind: Option<&str>) -> String {
+    val.pointer("/params/toolCall/name")
+        .or_else(|| val.pointer("/params/tool"))
+        .or_else(|| val.pointer("/params/name"))
+        .or_else(|| val.pointer("/params/toolCall/_meta/gemini-cli/mcp/tool_name"))
+        .and_then(|t| t.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| title.map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string()))
+        .or_else(|| kind.map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string()))
+        .unwrap_or_else(|| "Tool Execution".to_string())
 }
 
 /// Robustly extracts readable text content from any ACP JSON payload:
@@ -1689,10 +1771,22 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or_default();
                             if !thought_delta.is_empty() {
-                                let _ = app_handle.emit("acp-thought-chunk", serde_json::json!({
-                                    "sessionId": matched_session_id,
-                                    "delta": thought_delta,
-                                }));
+                                let (retry_notice, remaining_thought) = split_acp_retry_from_thought(&thought_delta);
+                                if let Some(msg) = retry_notice {
+                                    crate::transports::emit_normalized_event(
+                                        app_handle,
+                                        crate::transports::NormalizedAgentEvent::RetryNotice {
+                                            session_id: matched_session_id.clone(),
+                                            message: msg,
+                                        },
+                                    );
+                                }
+                                if !remaining_thought.is_empty() {
+                                    let _ = app_handle.emit("acp-thought-chunk", serde_json::json!({
+                                        "sessionId": matched_session_id,
+                                        "delta": remaining_thought,
+                                    }));
+                                }
                             }
                             return;
                         }
@@ -1839,14 +1933,11 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                         .and_then(|id| id.as_str())
                         .map(|s| s.to_string());
 
-                    let tool_name = val.pointer("/params/toolCall/name")
-                        .or_else(|| val.pointer("/params/tool"))
-                        .or_else(|| val.pointer("/params/name"))
-                        .and_then(|t| t.as_str())
-                        .map(|s| s.to_string())
-                        .or_else(|| title.clone())
-                        .or_else(|| kind.clone())
-                        .unwrap_or_else(|| "Tool Execution".to_string());
+                    let tool_name = extract_permission_tool_name(
+                        &val,
+                        title.as_deref(),
+                        kind.as_deref(),
+                    );
 
                     let parameters = val.pointer("/params/toolCall/rawInput")
                         .or_else(|| val.pointer("/params/arguments"))
@@ -3050,6 +3141,96 @@ mod tests {
         });
         let formatted_407 = format_acp_error_message(&err_407);
         assert!(formatted_407.contains("HTTP 407"));
+    }
+
+    #[test]
+    fn test_session_close_capability_retry_split_and_mcp_tool_name() {
+        let init_with_close = serde_json::json!({
+            "agentCapabilities": {
+                "loadSession": true,
+                "sessionCapabilities": { "close": {} }
+            }
+        });
+        assert!(parse_agent_capabilities(&init_with_close).supports_close);
+
+        let init_disabled_close = serde_json::json!({
+            "agentCapabilities": {
+                "sessionCapabilities": { "close": false }
+            }
+        });
+        assert!(!parse_agent_capabilities(&init_disabled_close).supports_close);
+
+        let (notice, rem) = split_acp_retry_from_thought("[Retry 1/3: RESOURCE_EXHAUSTED — retrying in 3s]");
+        assert_eq!(
+            notice.as_deref(),
+            Some("Retry 1/3: RESOURCE_EXHAUSTED — retrying in 3s")
+        );
+        assert!(rem.is_empty());
+
+        let (mixed_notice, mixed_rem) =
+            split_acp_retry_from_thought("[Retry 2/3: waiting 5s]\nInspecting symbols");
+        assert_eq!(mixed_notice.as_deref(), Some("Retry 2/3: waiting 5s"));
+        assert_eq!(mixed_rem, "Inspecting symbols");
+
+        let (plain_notice, plain_rem) = split_acp_retry_from_thought("Let me\nthink ");
+        assert_eq!(plain_notice, None);
+        assert_eq!(plain_rem, "Let me\nthink ");
+
+        let mcp_perm = serde_json::json!({
+            "params": {
+                "toolCall": {
+                    "title": "browser_navigate (playwright MCP Server)",
+                    "kind": "other",
+                    "_meta": {
+                        "gemini-cli": {
+                            "mcp": {
+                                "server_name": "playwright",
+                                "tool_name": "browser_navigate"
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            extract_permission_tool_name(
+                &mcp_perm,
+                mcp_perm.pointer("/params/toolCall/title").and_then(|v| v.as_str()),
+                mcp_perm.pointer("/params/toolCall/kind").and_then(|v| v.as_str()),
+            ),
+            "browser_navigate"
+        );
+
+        let fallback_perm = serde_json::json!({ "params": {} });
+        assert_eq!(
+            extract_permission_tool_name(&fallback_perm, Some("Custom Title"), Some("other")),
+            "Custom Title"
+        );
+        assert_eq!(
+            extract_permission_tool_name(&fallback_perm, None, Some("other")),
+            "other"
+        );
+        assert_eq!(
+            extract_permission_tool_name(&fallback_perm, None, None),
+            "Tool Execution"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_close_session_if_supported_clears_mapping_safely() {
+        let session = AcpSession::new();
+        session.register_session_mapping("local-1", "acp-1");
+        // Without close capability advertised, local mapping is cleared immediately
+        session.close_session_if_supported("local-1").await;
+        assert_eq!(session.get_acp_session_id("local-1"), None);
+
+        // With close capability advertised while disconnected, mapping clears without hanging
+        session.set_agent_capabilities_from_init(&serde_json::json!({
+            "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+        }));
+        session.register_session_mapping("local-2", "acp-2");
+        session.close_session_if_supported("local-2").await;
+        assert_eq!(session.get_acp_session_id("local-2"), None);
     }
 }
 

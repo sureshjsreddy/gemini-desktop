@@ -3,7 +3,7 @@ type: product_standard
 title: WinGet Update Detection & Interactive User Notification
 domain: product
 status: approved
-version: 1.2.0
+version: 1.3.0
 authority:
   level: official
   confidence: high
@@ -11,38 +11,29 @@ owner:
   team: product_team
 
 applies_to:
-  - frontend
-  - backend
   - packaging
+  - src/lib/components/UpdateNotificationBanner.svelte
+  - src/lib/components/Sidebar.svelte
+  - src/lib/version.ts
+  - src-tauri/src/commands/updater.rs
+  - src-tauri/tauri.conf.json
+  - .github/workflows/release.yml
 
 rule:
-  "The desktop client is officially distributed via Windows Package Manager (WinGet) community repository and must automatically check the WinGet catalog for available updates, displaying a non-intrusive interactive notification banner when a newer release is published. When the user chooses to upgrade, the application must confirm, release file locks by exiting gracefully, execute the upgrade in a detached batch console, and automatically relaunch upon success."
+  "WinGet updates (`SureshJanakiReddy.GeminiDesktop`, UpgradeCode `{985AFC27-7B36-5C34-AD21-7F9C5862BA55}`) are checked asynchronously and upgraded via a detached updater script outside `%TEMP%` after graceful app exit."
 
 do:
-  - "Maintain official WinGet community package manifests under PackageIdentifier `SureshJanakiReddy.GeminiDesktop` (PR history: v0.5.1: #469597, v0.7.5: #484710, v0.7.6: #485353, v0.8.0: #486589, v0.10.0: #488202, v0.10.2: #489139, v0.11.0: #489817, v0.11.2: #490747, v0.13.0: #491754, v0.13.1: #492538, v0.14.0: #493405, v0.15.0: #495895) with persistent UpgradeCode `{985AFC27-7B36-5C34-AD21-7F9C5862BA55}`."
-  - "Configure WinGet community package manifests with `InstallerType: wix` (.msi) downloaded from `https://github.com/sureshjsreddy/gemini-desktop/releases/download/v<VERSION>/Gemini.Desktop_<VERSION>_x64_en-US.msi` rather than `portable` to ensure clean enterprise installation into `C:\\Program Files\\Gemini Desktop`, preventing EDR/CrowdStrike Falcon volatile `%TEMP%` execution alerts."
-  - "When submitting WinGet PRs to `microsoft/winget-pkgs`, produce 3 WinGet v1.12.0 schema manifests (version, installer with dynamic ProductCode, and defaultLocale), validate locally via `winget validate --manifest`, commit to fork `sureshjsreddy/winget-pkgs` on branch `SureshJanakiReddy.GeminiDesktop-<VERSION>-<uuid>`, and open PR against `microsoft/winget-pkgs:master`."
-  - "Query the local WinGet catalog asynchronously using `winget show SureshJanakiReddy.GeminiDesktop --accept-source-agreements` via `tokio::task::spawn_blocking` to avoid blocking the UI."
-  - "Trigger automatic background update checks with a 3-second delay on application startup."
-  - "Compare the latest version from WinGet against the current application version using semantic versioning."
-  - "Provide a non-intrusive floating `UpdateNotificationBanner` presenting the new version number and 1-click update action."
-  - "Prompt for user confirmation via `dialogManager.confirm` before closing the application to apply updates."
-  - "Generate an external updater script (`gemini_desktop_updater.bat` staged in `%LOCALAPPDATA%\\GeminiDesktop\\updates\\` rather than volatile `%TEMP%`) that waits for process termination (`timeout /t 2` and `taskkill`), runs `winget upgrade --id SureshJanakiReddy.GeminiDesktop`, and automatically relaunches `gemini-desktop.exe` on exit code 0."
-  - "Exit the Tauri process gracefully (`app.exit(0)`) with a short 600ms delay after spawning the updater to release all Windows file handles and prevent `ERROR_SHARING_VIOLATION` / `Access is denied` errors."
-  - "Provide a 1-click 'Copy Command' button to copy the upgrade command to clipboard."
-  - "Support version-specific dismissal stored in `localStorage` so users are not repeatedly prompted for the same version once dismissed."
-  - "Provide a manual 'Check for Updates' action in the sidebar footer next to the version indicator."
-  - "Dynamically resolve the running application version in the UI via the `get_app_version` Tauri IPC command (sourced from Cargo.toml via `env!(\"CARGO_PKG_VERSION\")`) with a compile-time Vite define fallback (`__APP_VERSION__` from package.json), never hardcoding version strings in UI components."
+  - "Use `InstallerType: wix` (.msi) in WinGet v1.12.0 manifests (`winget validate --manifest`) so installs target `C:\\Program Files\\Gemini Desktop` rather than volatile `%TEMP%`."
+  - "Run `winget show SureshJanakiReddy.GeminiDesktop --accept-source-agreements` off-thread via `spawn_blocking` (3s post-launch delay) and compare versions with semver."
+  - "Require `dialogManager.confirm` before launching `gemini_desktop_updater.bat` staged in `%LOCALAPPDATA%\\GeminiDesktop\\updates\\`, then call `app.exit(0)` (after ~600ms) so Windows releases file locks."
+  - "Resolve app version dynamically via `get_app_version` (`CARGO_PKG_VERSION`) with `__APP_VERSION__` fallback."
 
 dont:
-  - "Do not hardcode version strings in UI templates or components; always bind to dynamic version state."
-  - "Do not block application startup or UI rendering with synchronous network or CLI queries."
-  - "Do not perform silent, forced updates without user knowledge and approval."
-  - "Do not attempt to run in-place binary upgrades while the primary executable is still open and running."
-  - "Do not display aggressive, modal-blocking update dialogs on launch."
+  - "Do not hardcode version strings in UI components or block startup on WinGet queries."
+  - "Do not stage updater scripts in `%TEMP%` or attempt in-place upgrades while `gemini-desktop.exe` is running."
 
 reason:
-  "On Windows, the OS kernel places an exclusive lock on running executables. The updater batch script pattern decouples the installer from the active process, releasing the binary lock while guaranteeing automatic relaunch upon completion."
+  "Windows locks running `.exe` binaries and enterprise EDR flags `%TEMP%` updaters; staging in `%LOCALAPPDATA%` + clean exit prevents `ERROR_SHARING_VIOLATION` and IOAs."
 
 related_items:
   - ARCH-SYS-001

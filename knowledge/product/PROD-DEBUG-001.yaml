@@ -3,7 +3,7 @@ type: product_feature
 title: "Instant Debug Doctor, Smart Clipboard Exception Sniffer & Global Hotkey"
 domain: product
 status: approved
-version: 1.0.0
+version: 1.1.0
 authority:
   level: official
   confidence: high
@@ -11,26 +11,25 @@ owner:
   team: product_team
 
 applies_to:
-  - frontend
-  - backend
   - debug_doctor
-  - clipboard
-  - hotkeys
+  - src/lib/components/DebugDoctorBanner.svelte
+  - src/lib/components/ChatPromptComposer.svelte
+  - src/lib/utils/debugParser.ts
+  - src-tauri/src/commands/debug_doctor.rs
 
-rule: "Gemini Desktop provides an Instant Debug Doctor feature that detects runtime exceptions from Visual Studio and external tools via system clipboard analysis and global hotkey (Ctrl+Alt+D), extracts offending source code context from local disk, and generates high-context diagnostic prompts without requiring IDE plugins."
+rule:
+  "Instant Debug Doctor sniffs Visual Studio JSON and multi-language stack traces via clipboard and global `Ctrl+Alt+D` hotkey (`RegisterHotKey`), pulling surrounding source lines via `read_file_snippet`."
 
 do:
-  - "Support Visual Studio 'Copy details' JSON format (ClassName, Message, StackTraceString) and standard .NET/C++/Node/Python/Rust stack traces."
-  - "Read local source code files surrounding the error line (15 lines above/below) via Tauri IPC read_file_snippet to provide exact code context."
-  - "Listen for global system hotkey (Ctrl+Alt+D) using Windows RegisterHotKey in a background Win32 message loop to bring Gemini Desktop to front and trigger instant diagnosis."
-  - "Provide a dedicated 1-click button in ChatPromptComposer toolbar and auto-sniff clipboard on window focus."
-  - "Format prompts with structured markdown sections: Exception Details, Source Code Context with pointer marker, and expandable Stack Trace."
+  - "Parse Visual Studio 'Copy details' JSON (`ClassName`, `Message`, `StackTraceString`) and .NET/C++/Node/Python/Rust stack traces."
+  - "Fetch +-15 source lines via Tauri `read_file_snippet` and listen for `Ctrl+Alt+D` on a background Win32 `RegisterHotKey` loop."
+  - "Sniff clipboard safely on window focus and gracefully fall back if target source files are absent."
 
 dont:
-  - "Do not require developers to install or maintain complex Visual Studio VSIX plugins for exception debugging."
-  - "Do not block UI rendering or throw unhandled exceptions if target source files cannot be found on disk; provide graceful fallback."
+  - "Do not require IDE/VSIX plugins or throw unhandled errors when referenced source files are missing on disk."
 
-reason: "Delivers an experience matching or exceeding Microsoft Copilot's 'Analyze with Copilot' for developers debugging in Visual Studio and other environments, with zero installation overhead."
+reason:
+  "Zero-plugin exception capture with local source context accelerates debugging without blocking the UI."
 
 related_items:
   - ARCH-SYS-001

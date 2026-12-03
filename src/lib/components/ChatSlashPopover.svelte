@@ -3,7 +3,6 @@
   import { engineStore } from "$lib/stores/engineStore.svelte";
   import {
     X,
-    ListTodo,
     Minimize2,
     FileDiff,
     RotateCcw,
@@ -97,9 +96,7 @@
         >
           <!-- Icon -->
           <div class="p-1.5 rounded-lg bg-surface/80 border border-subtle shrink-0 mt-0.5">
-            {#if opt.id === "plan"}
-              <ListTodo size={14} class="text-emerald-400" />
-            {:else if opt.id === "compact" || opt.id === "compress"}
+            {#if opt.id === "compact" || opt.id === "compress"}
               <Minimize2 size={14} class="text-indigo-400" />
             {:else if opt.id === "diff"}
               <FileDiff size={14} class="text-amber-400" />

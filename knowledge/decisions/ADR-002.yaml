@@ -3,26 +3,30 @@ type: decision_record
 title: Embedded SQLite Database with FTS5 for Local-First Persistence
 domain: decisions
 status: accepted
-version: 1.0.0
+version: 1.1.0
 authority:
   level: official
   confidence: high
 owner:
   team: core_architecture
 
+applies_to:
+  - decisions
+  - src-tauri/src/database.rs
+  - src-tauri/src/commands/db.rs
+  - src-tauri/Cargo.toml
+
 context:
-  "The desktop application required an offline-capable, local storage mechanism for workspaces, sessions, message history, and prompt templates with full-text search capability."
+  "Required offline local storage for workspaces, sessions, messages, and templates with fast full-text search."
 
 decision:
-  "We selected embedded SQLite via `rusqlite` with bundled FTS5 full-text search extension enabled."
+  "Selected embedded SQLite via `rusqlite` with bundled FTS5 enabled."
 
 consequences:
   positive:
-    - "Zero cloud database fees and zero network latency."
-    - "Complete user privacy—no prompt data ever leaves the local machine."
-    - "Sub-millisecond full-text search over millions of tokens with FTS5 virtual tables and automated triggers."
+    - "Zero external server, local privacy, and millisecond FTS5 search."
   negative:
-    - "Cross-device synchronization requires manual export or external file syncing."
+    - "Cross-device sync relies on manual export."
 
 related_items:
   - ARCH-DATA-001

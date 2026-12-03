@@ -3,7 +3,7 @@ type: development_standard
 title: Svelte 5 Runes State Management & Tailwind CSS v4 Component Standard
 domain: development
 status: approved
-version: 1.14.0
+version: 1.15.0
 authority:
   level: official
   confidence: high
@@ -12,47 +12,33 @@ owner:
 
 applies_to:
   - frontend
-  - components
+  - src/**/*.svelte
+  - src/lib/*.ts
+  - src/lib/stores/**
+  - src/lib/utils/markdownMath.ts
+  - src/lib/utils/promptHistory.ts
+  - src/lib/utils/toolSteps.ts
+  - src/app.css
 
 rule:
-  "Frontend development must use Svelte 5 runes (`$state`, `$derived`, `$effect`, `$props`) and Tailwind CSS v4 utility classes. Components must be modular, accessible, and responsive."
+  "Frontend code uses Svelte 5 runes (`$state`, `$derived`, `$effect`, `$props`), Tailwind CSS v4 utilities, accessible modals/dialogs, and pure TypeScript utility modules."
 
 do:
-  - "Use `$props()` for component inputs and `$state()` for local reactive state."
-  - "Provide proper accessible labels (`<label for='...'>` + `<input id='...'>`) for all form controls."
-  - "Use Tailwind CSS v4 theme colors (`slate-*`, `sky-*`, `emerald-*`, `rose-*`) for consistent dark-mode UI design."
-  - "Support eye-comfort themes (`soft-dark` default with low-glare charcoal slate and `warm-dusk` sepia night reading) and modern developer typography (Plus Jakarta Sans, Inter, JetBrains Mono, Cascadia Code) with optional comfortable text scaling (`data-font-size=\"comfortable\"`)."
-  - "Sanitize and render markdown safely with code syntax highlighting using marked, highlight.js, KaTeX, and DOMPurify (`ALLOWED_MARKDOWN_URI_REGEXP`) for strict XSS defense, using delegated event handlers for code block copy buttons instead of inline script strings, handling `conversation://` references cleanly in `ChatView.svelte` without hitting workspace file creation, stripping `\\label{...}` before KaTeX rendering, and tightening inline `$...$` delimiters (`markdownMath.ts`) so shell variables and URL templates remain literal text."
-  - "Guard `Esc Esc` rewind activation via `evaluateEscEscRewind` (`markdownMath.ts`) so open modals, `dialogManager` dialogs, streaming cancellations, `defaultPrevented`, and overlay menus reset the double-escape timer."
-  - "Ensure streaming token updates append smoothly without triggering layout jank or memory leaks."
-  - "Use `dialogManager` (`dialog.alert`, `dialog.confirm`, `dialog.prompt`) with `DialogModal.svelte` for asynchronous, theme-adaptive user confirmations instead of browser dialogs."
-  - "Ensure all dialog modals enforce strict accessibility: backdrop has `role=\"presentation\"` and `onkeydown` Escape handler; inner card has `role=\"dialog\"`, `aria-modal=\"true\"`, `tabindex=\"-1\"`, and `onkeydown={(e) => e.stopPropagation()}`."
-  - "Replace HTML `autofocus` with programmatic focus inside `$effect` with a small `setTimeout` to eliminate `a11y_autofocus` compiler warnings."
-  - "Use `$derived.by` for reactive configuration presets that depend on component props to avoid capturing initial state."
-  - "Use `modalManager` (`src/lib/modal.svelte.ts`) to govern dialog modals (`search`, `workspace`, `templates`, `theme`, `mcp`, `palette`) with `isOpen(type)`, `open(type)`, `close()`, and `toggle(type)`, preventing multiple competing open modals and eliminating scattered boolean flags."
-  - "Provide a global Command Palette (`Ctrl+P` / `Ctrl+Shift+P` via `CommandPaletteModal.svelte`) for instant fuzzy discovery and keyboard navigation of workspace actions, active sessions, and theme modes."
-  - "Enable session forking (`fork_session`) from any conversation turn in `ChatView.svelte` to branch discussions into independent sessions without altering the original history."
-  - "Decompose high-complexity views into focused subcomponents (e.g. `ToolPermissionCard.svelte`, `ToolCallNode.svelte`, `ChatPromptComposer.svelte`, `ChatMentionPopover.svelte`, `ChatSlashPopover.svelte`, `ExplorerContextMenu.svelte`, `ExplorerTreeRow.svelte`, `EngineSwitcher.svelte`, `CliPathStatusBanner.svelte`) and extract reusable domain logic into shared stores and pure utility modules (`engineStore.svelte.ts`, `engineModels.ts`, `approvalModes.ts`, `toolSteps.ts`, `fileIcons.ts`, `fileFilters.ts`, `gitStatus.ts`)."
-  - "Bound markdown rendering cost and chat DOM growth via LRU caching in `markdown.ts` and message windowing ('Show earlier messages') in `ChatView.svelte`."
-  - "Group multi-step agent tool executions and ACP plan milestones via `ToolCallGroup.svelte` and `toolSteps.ts` as a Living Now Capsule while streaming (compact phase/milestone stepper, single-line active focus with burst-grouped reads, live elapsed clock, and changed-file/check impact pills) that collapses automatically into a 1-Line Work Receipt with an expandable `[Inspect]` timeline drawer (`All` / `Files` / `Commands` / `Errors`) once completed."
-  - "Enforce empty-only prompt history recall via `resolvePromptHistoryNavigation` (`src/lib/utils/promptHistory.ts`) in `ChatPromptComposer.svelte`: `ArrowUp` enters past prompt history only when the composer text is completely empty and no modifier keys or text selections are active, preserving unsent drafts and prefilled/rewound prompts."
-  - "Enforce strict CSS stacking context hierarchy: header has `relative z-30`, chat message viewport has `z-0`, bottom prompt bar has `relative z-20`, tooltips elevate dynamically to `z-50` on hover, and dropdown menus (Export, Workspace profile) use `z-40` with outside-click dismissal backdrops so chat messages never occlude menus or tooltips."
-  - "Design collateral navigation panels (Sidebar, SolutionExplorer) with dual-state layouts: full-width drawer when open, and a compact vertical icon strip (`w-12` on left, `w-7` on right) when collapsed to maximize chat and code viewing space while retaining 1-click access to core actions."
-  - "Structure primary navigation with Pinned Chat Hero + Bottom Settings Hub layout (`Sidebar.svelte`): place high-frequency actions (`New Chat`, `Search History`) at the top, assign primary remaining height (`flex-1 min-h-0 overflow-y-auto`) exclusively to `Recent Chats` so conversations are never pushed below the fold, and consolidate developer drawer toggles (`Terminal`, `Workspace Explorer`) and low-frequency configuration tools (`Plugins`, `MCP`, `Settings`, `Setup`, `Theme`) into a compact bottom toolbar with an upward-floating popover menu."
-  - "Maintain a single source of truth for active entities across views: track `activeSessionId = $state<string | null>(null)` and derive `activeSession = $derived(sessions.find((s) => s.id === activeSessionId) ?? null)`, updating `sessions` immutably via `.map()` synchronously before awaiting IPC calls so the left Sidebar and top ChatView header never desynchronize when switching chats during streaming."
-  - "Streamline prompt composer toolbars (`ChatPromptComposer.svelte`) to eliminate visual clutter and toolbar wrapping: maintain only essential context controls (`Attach`, `Working Directory`) on the left and primary submission controls (`Send`/`Steer`/`Stop`) on the right; avoid duplicating status indicators (like Policy Approval Mode) that already exist in the header bar, and integrate specialized actions into the Attach menu and slash commands."
-  - "Provide actionable empty chat states (`ChatView.svelte`) with dynamic engine identification (`activeEngine === 'agy' ? 'Antigravity CLI (agy)' : 'Gemini CLI'`) and interactive one-click starter prompt cards (Architecture, Git Changes, Feature Plan) to guide new conversations without blank-screen friction."
-  - "Consolidate secondary conversation utilities (such as 'Compress Context' via `/compress`) into the Export & Actions dropdown menu, keeping the main chat header focused on session title, model telemetry, and active diff/plan workbench controls."
-  - "Structure conversation viewports (`ChatView.svelte`, `ChatPromptComposer.svelte`, `PlanWorkbench.svelte`, `ToolPermissionCard.svelte`) with a fluid responsive container (`w-full max-w-4xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto`): allow assistant responses (`w-full min-w-0`), code snippets, diffs, and tool trees to seamlessly adapt and fill the available visible area when collateral side menus (Sidebar, SolutionExplorer) collapse or on wide displays, while keeping user message bubbles comfortably sized and right-aligned (`max-w-xl sm:max-w-2xl lg:max-w-3xl`)."
+  - "Derive `activeSession = $derived(sessions.find((s) => s.id === activeSessionId) ?? null)` and update `sessions` immutably before `await` IPC calls so `Sidebar` and `ChatView` never drift."
+  - "Use `modalManager` (`src/lib/modal.svelte.ts`) for top-level modals and `dialogManager` (`DialogModal.svelte`) for confirm/alert/prompt flows."
+  - "Enforce modal a11y (`role=\"presentation\"` + Escape backdrop; `role=\"dialog\"`, `aria-modal=\"true\"`, `tabindex=\"-1\"`, `stopPropagation` card) and programmatic focus inside `$effect` (no HTML `autofocus`, avoiding `a11y_autofocus`)."
+  - "Use `$derived.by` for presets/validation depending on props so initial prop state is not captured once."
+  - "Sanitize markdown with DOMPurify (`ALLOWED_MARKDOWN_URI_REGEXP`), strip `\\label{...}` before KaTeX, keep shell `$VAR` literal (`markdownMath.ts`), handle `conversation://` links without creating files, and bound DOM/parse cost via LRU cache + message windowing."
+  - "Guard `Esc Esc` rewind via `evaluateEscEscRewind`, recall prompt history only on empty composer (`resolvePromptHistoryNavigation`), and keep z-index layering (`z-0` messages, `z-20` composer, `z-30` header, `z-40` menus, `z-50` tooltips)."
 
 dont:
-  - "Do not use legacy Svelte 3/4 `export let` syntax or stores (`writable`) when modern runes are available."
-  - "Do not use inline arbitrary style attributes when Tailwind utility classes suffice."
-  - "Do not use browser-native blocking modals (`window.alert`, `window.confirm`, `window.prompt`) which freeze the webview and disrupt IPC messaging."
-  - "Do not maintain duplicate independent `$state` object references for `activeSession` and `sessions[]` items that can drift out of sync across async `await` boundaries."
+  - "Do not use Svelte 3/4 `export let` props or legacy `writable` stores."
+  - "Do not use blocking `window.alert`, `window.confirm`, or `window.prompt`."
+  - "Do not keep a separate mutable `$state` copy of `activeSession` that can desync from `sessions[]` across `await`."
+  - "Do not inject inline `<script>` handlers in markdown code blocks."
 
 reason:
-  "Svelte 5 runes provide fine-grained reactivity, reduced boilerplate, and optimal bundle size for desktop SPAs."
+  "Svelte 5 runes, single-source derived state, and strict DOMPurify/a11y conventions prevent race conditions, XSS, and compiler warnings."
 
 related_items:
   - ARCH-SYS-001

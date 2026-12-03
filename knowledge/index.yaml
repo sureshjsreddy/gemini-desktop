@@ -1,7 +1,8 @@
 # Gemini Desktop Master Knowledge Graph & Index
 system_name: GeminiDesktop
-repository_root: "c:/AIFiles/gemini-desktop"
-knowledge_units_count: 30
+repository_root: "."
+description: "Tauri v2 + SvelteKit 2 desktop client for Gemini CLI and Antigravity CLI (agy). Use `akbo invariants -f <file>` for scoped rules."
+knowledge_units_count: 29
 last_updated: "2026-12-03"
 
 knowledge_units:
@@ -9,96 +10,122 @@ knowledge_units:
     - id: ARCH-SYS-001
       file: "knowledge/architecture/ARCH-SYS-001.yaml"
       title: "Tauri v2 Native Desktop & SvelteKit Hybrid Architecture"
+      purpose: "Static SvelteKit 2 + Rust IPC boundaries (src-tauri/src/lib.rs, src/routes/)"
     - id: ARCH-ENGINE-001
       file: "knowledge/architecture/ARCH-ENGINE-001.yaml"
       title: "Dual Engine Runtime Architecture: Gemini CLI and Antigravity CLI (agy)"
+      purpose: "Engine adapters, CLI arg order, config isolation (src-tauri/src/engines/, engineStore)"
     - id: ARCH-ACP-001
       file: "knowledge/architecture/ARCH-ACP-001.yaml"
       title: "Agent Client Protocol (ACP) JSON-RPC Streaming & Tool Intercepts"
+      purpose: "ACP stdio streaming, session/close, retry notices, dual ID types, resume recovery (acp_client.rs, session.rs)"
     - id: ARCH-PROC-001
       file: "knowledge/architecture/ARCH-PROC-001.yaml"
       title: "Windows Job Objects Process Supervision & Cleanup Standard"
+      purpose: "Win32 Job Objects, taskkill cleanup, EDR-safe CWD hierarchy (process_manager.rs)"
     - id: ARCH-DATA-001
       file: "knowledge/architecture/ARCH-DATA-001.yaml"
       title: "Local-First SQLite Database, Migrations & FTS5 Search Index"
+      purpose: "SQLite schema, FTS5 triggers, cascades, session auto-title (database.rs)"
 
   development:
     - id: DEV-SVELTE-001
       file: "knowledge/development/DEV-SVELTE-001.yaml"
       title: "Svelte 5 Runes State Management & Tailwind CSS v4 Component Standard"
+      purpose: "Runes state sync, modal a11y, DOMPurify/KaTeX, z-index layering (src/**/*.svelte)"
     - id: DEV-RUST-001
       file: "knowledge/development/DEV-RUST-001.yaml"
       title: "Rust Backend Command Pattern, Async Tokio & IPC Serialization"
+      purpose: "Async Tauri commands, spawn_blocking, tauri::async_runtime::spawn (src-tauri/src/)"
     - id: DEV-TEST-001
       file: "knowledge/development/DEV-TEST-001.yaml"
       title: "Automated Verification, svelte-check & Cargo Test Standards"
+      purpose: "npm test, npm run check, cargo test --lib, akbo validate, npm run tauri build"
 
   product:
     - id: PROD-MODEL-001
       file: "knowledge/product/PROD-MODEL-001.yaml"
-      title: "Gemini CLI Official Model Routing & Categorization Standard"
+      title: "Dual-Engine Model Routing & Categorization Standard (Gemini CLI & Antigravity)"
+      purpose: "Model catalogs, cross-engine fallback, no --model auto on agy (engineModels.ts)"
     - id: PROD-TOOL-001
       file: "knowledge/product/PROD-TOOL-001.yaml"
       title: "Interactive Tool Permission Approval & Safe System Execution"
+      purpose: "Approval mode policies, request_id typing, tool trees & slash popover"
     - id: PROD-WS-001
       file: "knowledge/product/PROD-WS-001.yaml"
       title: "Workspace Context Profiles & Working Directory Isolation"
+      purpose: "Workspace CRUD, EDR path validation, rewind_turn, skill sync (WorkspaceModal, workspace.rs)"
     - id: PROD-MCP-001
       file: "knowledge/product/PROD-MCP-001.yaml"
-      title: "Model Context Protocol (MCP) Server Configuration & Tool Ingestion"
+      title: "Dual-Engine Model Context Protocol (MCP) Server Configuration & Tool Ingestion"
+      purpose: "Per-engine MCP files, ACP mcpServers normalization, BAIC diagnostics (mcp.rs)"
     - id: PROD-ATTACH-001
       file: "knowledge/product/PROD-ATTACH-001.yaml"
       title: "Context & File Attachments with Inline Mention Autocomplete"
+      purpose: "@path mentions, @git:* context tokens, clipboard/drop images (ChatPromptComposer)"
     - id: PROD-EXPLORER-001
       file: "knowledge/product/PROD-EXPLORER-001.yaml"
       title: "Workspace Explorer Tree Navigation, Context Attachment & File Filtering"
+      purpose: "Lazy tree, atomic off-thread search, line-goto file opener (SolutionExplorer)"
     - id: PROD-TERM-001
       file: "knowledge/product/PROD-TERM-001.yaml"
       title: "Integrated Terminal Drawer, PowerShell Workspace Execution & Session Sync"
+      purpose: "PowerShell without ExecutionPolicy Bypass, PATH/.env injection (TerminalDrawer, terminal.rs)"
     - id: PROD-UPDATE-001
       file: "knowledge/product/PROD-UPDATE-001.yaml"
       title: "WinGet Update Detection & Interactive User Notification"
+      purpose: "MSI WinGet checks, %LOCALAPPDATA% updater script, app.exit(0) lock release (updater.rs)"
     - id: PROD-SETUP-001
       file: "knowledge/product/PROD-SETUP-001.yaml"
-      title: "In-App Gemini CLI Setup, Dual Authentication & CrowdStrike EDR Safe Execution Standard"
+      title: "Dual-Engine Setup, In-App Upgrades, Dual Auth & CrowdStrike EDR Safe Execution Standard"
+      purpose: "Win32 Registry PATH, non-secret env sync, Vertex/BYOK auth, agy probes & usage (setup.rs)"
     - id: PROD-DEBUG-001
       file: "knowledge/product/PROD-DEBUG-001.yaml"
       title: "Instant Debug Doctor, Smart Clipboard Exception Sniffer & Global Hotkey"
-    - id: PROD-PLAN-001
-      file: "knowledge/product/PROD-PLAN-001.yaml"
-      title: "Interactive Plan Mode Workbench, Checklist Extraction & Real-Time Sync Standard"
+      purpose: "Clipboard exception parsing, Ctrl+Alt+D hotkey, read_file_snippet (debug_doctor.rs)"
     - id: PROD-NOTIF-001
       file: "knowledge/product/PROD-NOTIF-001.yaml"
       title: "Windows Native Toast Notifications, Unpackaged AppUserModelID & Background Turn Awareness Standard"
+      purpose: "In-process Win32 AUMID registration and unfocused-only toasts (notification.rs)"
     - id: PROD-DIFF-001
       file: "knowledge/product/PROD-DIFF-001.yaml"
       title: "Session File Changes, In-Memory Snapshots & Visual Diff Standard"
+      purpose: "Opt-in track_file_changes gate, Git HEAD baseline, reverted_files (session_diff.rs)"
     - id: PROD-GIT-001
       file: "knowledge/product/PROD-GIT-001.yaml"
       title: "Visual Studio Git Changes Tool Window, Staging & AI Conventional Commits Standard"
+      purpose: "Git 1.7+ CLI fallbacks, GIT_TERMINAL_PROMPT=0, AI commits (GitChangesWindow, git.rs)"
     - id: PROD-SETTINGS-001
       file: "knowledge/product/PROD-SETTINGS-001.yaml"
-      title: "Global Gemini CLI Settings GUI & Configuration Standard"
+      title: "Dual-Engine Global CLI Settings GUI & Configuration Standard"
+      purpose: "Per-engine settings.json key preservation & agy trajectories UI (CliSettingsModal, settings.rs)"
     - id: PROD-COMPACT-001
       file: "knowledge/product/PROD-COMPACT-001.yaml"
       title: "Session Context Compaction & 1M Ceiling Continuation Recovery Standard"
+      purpose: "/compress expansion and create_continuation_session recovery (ChatView, session.rs)"
     - id: PROD-PLUGIN-001
       file: "knowledge/product/PROD-PLUGIN-001.yaml"
       title: "Antigravity CLI (agy) Plugins & Extensions Management Standard"
+      purpose: "agy plugin CLI, AKBO installer/hooks/cliOnlyMode, central pool (PluginsModal, plugins.rs)"
 
   decisions:
     - id: ADR-001
       file: "knowledge/decisions/ADR-001.yaml"
       title: "Selection of Tauri v2 with Rust and SvelteKit 2"
+      purpose: "Core desktop framework choice"
     - id: ADR-002
       file: "knowledge/decisions/ADR-002.yaml"
       title: "Embedded SQLite Database with FTS5 for Local-First Persistence"
+      purpose: "Local SQLite + FTS5 persistence decision"
     - id: ADR-003
       file: "knowledge/decisions/ADR-003.yaml"
       title: "Windows Job Objects for Child Process Lifecycle Management"
+      purpose: "Win32 Job Objects process cleanup decision"
     - id: ADR-004
       file: "knowledge/decisions/ADR-004.yaml"
       title: "GitHub Actions Tag-Based CI/CD for Automated Windows Distribution"
+      purpose: "Tag-based release CI/CD workflow"
     - id: ADR-005
       file: "knowledge/decisions/ADR-005.yaml"
       title: "Pluggable CLI Engine Adapter Registry & Transport Abstraction"
+      purpose: "Engine adapter and transport abstraction decision"

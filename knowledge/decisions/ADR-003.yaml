@@ -3,25 +3,29 @@ type: decision_record
 title: Windows Job Objects for Child Process Lifecycle Management
 domain: decisions
 status: accepted
-version: 1.0.0
+version: 1.1.0
 authority:
   level: official
   confidence: high
 owner:
   team: core_architecture
 
+applies_to:
+  - decisions
+  - src-tauri/src/process_manager.rs
+  - src-tauri/Cargo.toml
+
 context:
-  "CLI processes and sub-agents spawned by desktop chat applications risk becoming zombie/orphaned processes consuming CPU and system resources when the desktop application abruptly crashes or is closed."
+  "Spawned CLI and sub-agent processes risk becoming orphaned zombies on abrupt close or crash."
 
 decision:
-  "We leveraged native Win32 Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` configured via `windows-sys`."
+  "Use native Win32 Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` via `windows-sys`."
 
 consequences:
   positive:
-    - "Windows kernel automatically cleans up all child and grandchild processes when the main job handle closes."
-    - "Eliminates zombie processes entirely without requiring fragile exit signal traps."
+    - "Kernel automatically terminates child/grandchild processes when parent job handle closes."
   negative:
-    - "Windows-specific API requiring conditional compilation (`#[cfg(target_os = 'windows')]`)."
+    - "Requires `#[cfg(target_os = 'windows')]` conditional compilation."
 
 related_items:
   - ARCH-PROC-001

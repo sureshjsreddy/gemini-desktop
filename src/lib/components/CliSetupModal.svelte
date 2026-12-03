@@ -97,7 +97,7 @@
   // Diagnostic Test State
   let isTesting = $state(false);
   let testResult = $state<CliTestResult | null>(null);
-  let testModel = $state("gemini-3.8-flash");
+  let testModel = $state("auto");
 
   // General feedback & guard state
   let saveMessage = $state<{ type: "success" | "error"; text: string } | null>(null);
@@ -1477,8 +1477,8 @@
                     bind:value={testModel}
                     class="flex-1 px-2.5 py-1.5 rounded-lg bg-surface-elevated border border-theme-default text-xs text-primary-theme focus:outline-none focus:border-accent-theme font-mono"
                   >
-                    <option value="gemini-3.8-flash">gemini-3.8-flash (Latest Preview Flash — Recommended)</option>
-                    <option value="auto">auto (Let Gemini CLI Auto-Route Dynamically)</option>
+                    <option value="auto">auto (Let Gemini CLI Auto-Route — Recommended)</option>
+                    <option value="gemini-3.8-flash">gemini-3.8-flash (Latest Preview Flash)</option>
                     <option value="gemini-3.5-flash">gemini-3.5-flash (Fast &amp; Stable 3.5)</option>
                     <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Ultra-fast &amp; Lightweight 3.5)</option>
                     <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview (Gemini 3.1 Pro)</option>

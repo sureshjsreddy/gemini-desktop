@@ -17,7 +17,6 @@
     ParsedDebugError,
     FileSnippetResult,
     ToolCallPayload,
-    PlanTaskItem,
     ContinuationResult,
     CliEngine,
     AttachmentItem,
@@ -90,6 +89,7 @@
   let streamingText = $derived(activeStreamState.streamingText);
   let streamingThoughtText = $derived(activeStreamState.thoughtText || "");
   let streamingThinkingStartedAt = $derived(activeStreamState.thinkingStartedAt);
+  let streamingRetryNotice = $derived(activeStreamState.retryNotice || "");
   let toolPermission = $derived(activeStreamState.toolPermission);
   let pendingPermissionCount = $derived(
     (activeStreamState.toolPermissionQueue?.length || 0) || (activeStreamState.toolPermission ? 1 : 0)
@@ -188,6 +188,7 @@
   let unlistenSessionInfo: UnlistenFn | null = null;
   let unlistenPlanUpdate: UnlistenFn | null = null;
   let unlistenSessionReset: UnlistenFn | null = null;
+  let unlistenRetryNotice: UnlistenFn | null = null;
   let sessionResetNotices = $state<Record<string, string>>({});
 
   // Instant Debug Doctor State
@@ -300,7 +301,9 @@
 
         if (reset) {
           streamStates[session_id].streamingText = cleanDelta;
+          streamStates[session_id].retryNotice = undefined;
         } else if (cleanDelta) {
+          streamStates[session_id].retryNotice = undefined;
           const current = streamStates[session_id].streamingText;
           if (!current) {
             streamStates[session_id].streamingText = cleanDelta;
@@ -497,6 +500,7 @@
           });
         }
         streamStates[sessionId].toolCalls = [...list];
+        streamStates[sessionId].retryNotice = undefined;
         streamStates = { ...streamStates };
 
         // Auto-refresh Git Changes & Workspace Explorer when mutating tools complete
@@ -605,10 +609,29 @@
             toolPermission: null,
           };
         }
+        streamStates[sid].retryNotice = undefined;
         if (!streamStates[sid].thinkingStartedAt) {
           streamStates[sid].thinkingStartedAt = Date.now();
         }
         streamStates[sid].thoughtText = (streamStates[sid].thoughtText || "") + delta;
+        streamStates = { ...streamStates };
+      }
+    );
+
+    unlistenRetryNotice = await listen<{ sessionId: string; message: string }>(
+      "acp-retry-notice",
+      (event) => {
+        const sid = event.payload?.sessionId;
+        const msg = event.payload?.message?.trim();
+        if (!sid || !msg) return;
+        if (!streamStates[sid]) {
+          streamStates[sid] = {
+            streamingText: "",
+            isStreaming: true,
+            toolPermission: null,
+          };
+        }
+        streamStates[sid].retryNotice = msg;
         streamStates = { ...streamStates };
       }
     );
@@ -674,9 +697,6 @@
         if (normalized.length > 0 && streamStates[sid]) {
           streamStates[sid].planSteps = normalized;
           streamStates = { ...streamStates };
-        }
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("acp-plan-entries", { detail: event.payload }));
         }
       }
     );
@@ -889,6 +909,7 @@
     if (unlistenSessionInfo) unlistenSessionInfo();
     if (unlistenPlanUpdate) unlistenPlanUpdate();
     if (unlistenSessionReset) unlistenSessionReset();
+    if (unlistenRetryNotice) unlistenRetryNotice();
     window.removeEventListener("focus", handleWindowFocus);
     window.removeEventListener("keydown", handleGlobalShortcuts);
     window.removeEventListener("message", handleVsMessage);
@@ -1043,7 +1064,6 @@
     delete sessionContextUsage[session.id];
     sessionContextUsage = { ...sessionContextUsage };
     try {
-      localStorage.removeItem(`gemini_plan_tasks_${session.id}`);
       localStorage.removeItem(`gemini_msg_milestones_${session.id}`);
     } catch {}
     sessions = sessions.filter((s) => s.id !== session.id);
@@ -1125,34 +1145,6 @@
         "Fork Session"
       );
     }
-  }
-
-  async function handleExecutePlan(targetMode: "auto_edit" | "default", tasks?: PlanTaskItem[]) {
-    if (!activeWorkspace) return;
-    const updatedWs: Workspace = {
-      ...activeWorkspace,
-      approval_mode: targetMode,
-    };
-    await handleSaveWorkspace(updatedWs);
-
-    if (!tasks || tasks.length === 0) {
-      await dialogManager.alert("Please add at least one task to the plan before executing.", "No Tasks in Plan");
-      return;
-    }
-
-    const pendingTasks = tasks.filter((t) => !t.completed);
-    const completedTasks = tasks.filter((t) => t.completed);
-
-    let prompt = `Plan approved. Proceed with implementation of the approved tasks in ${targetMode === "auto_edit" ? "Auto-Edit" : "Ask"} mode:\n\n`;
-    if (pendingTasks.length > 0) {
-      prompt += `Tasks to implement:\n${pendingTasks.map((t) => `- [ ] ${t.text}`).join("\n")}\n\n`;
-    }
-    if (completedTasks.length > 0) {
-      prompt += `Already completed / skip:\n${completedTasks.map((t) => `- [x] ${t.text}`).join("\n")}\n\n`;
-    }
-    prompt += `Please begin implementing the pending tasks step-by-step.`;
-
-    await handleSendPrompt(prompt);
   }
 
   function handleQueuePrompt(prompt: string, attachmentsList?: AttachmentItem[]) {
@@ -1591,6 +1583,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
       {streamingText}
       {streamingThoughtText}
       {streamingThinkingStartedAt}
+      {streamingRetryNotice}
       {messageThoughts}
       {messageMilestones}
       {streamingToolCalls}
@@ -1619,7 +1612,6 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
       onSteerPrompt={handleSteerPrompt}
       onQueuePrompt={handleQueuePrompt}
       onRemoveQueuedPrompt={handleRemoveQueuedPrompt}
-      onExecutePlan={handleExecutePlan}
       onToolResponse={handleToolResponse}
       onExport={handleExport}
       onOpenMcpModal={() => modalManager.open("mcp")}
@@ -1782,6 +1774,5 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
     onOpenCliSetup={() => modalManager.open("cli-setup")}
     onOpenTheme={() => modalManager.open("theme")}
     onTriggerCompress={() => handleSendPrompt("/compact")}
-    onTriggerPlan={() => handleSendPrompt("/plan Create an implementation plan")}
   />
 </div>

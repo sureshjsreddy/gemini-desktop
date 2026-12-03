@@ -6,7 +6,6 @@ import {
   getEffectiveModel,
   formatContextLimitLabel,
 } from "../src/lib/utils/engineModels.ts";
-import { extractTasksFromMarkdown } from "../src/lib/utils/planParser.ts";
 import { parseDebugError } from "../src/lib/utils/debugParser.ts";
 import { isHiddenOrIgnored, isNodeVisible } from "../src/lib/utils/fileFilters.ts";
 import {
@@ -84,24 +83,6 @@ test("engineModels: cross-engine sanitization & fallback labels", () => {
   assert.equal(formatContextLimitLabel(null), "");
 });
 
-test("planParser: extracts checkboxes and skips fenced code blocks", () => {
-  const md = [
-    "## Backend Refactor",
-    "- [ ] Extract EngineRegistry trait",
-    "- [x] Wire shared CLI builder",
-    "```markdown",
-    "- [ ] Fake checkbox inside code fence",
-    "```",
-  ].join("\n");
-
-  const tasks = extractTasksFromMarkdown(md);
-  assert.equal(tasks.length, 2);
-  assert.equal(tasks[0].text, "Extract EngineRegistry trait");
-  assert.equal(tasks[0].completed, false);
-  assert.equal(tasks[0].category, "Backend Refactor");
-  assert.equal(tasks[1].completed, true);
-});
-
 test("debugParser: parses stack trace error frame", () => {
   const sample = `System.NullReferenceException: Object reference not set
    at MyApp.Program.Main() in C:\\src\\Program.cs:line 42`;
@@ -120,20 +101,22 @@ test("fileFilters: filters ignored and hidden paths cleanly", () => {
   assert.equal(isNodeVisible("README.md", false), true);
 });
 
-test("mcpPresets: AKBO preset pins akbo-cli@3.5.0, respects workspacePath, and flags outdated offline installs", () => {
-  assert.equal(PINNED_AKBO_CLI_VERSION, "3.5.0");
+test("mcpPresets: AKBO preset pins akbo-cli@3.6.1, respects workspacePath, and flags outdated offline installs", () => {
+  assert.equal(PINNED_AKBO_CLI_VERSION, "3.6.1");
   const presets = buildMcpPresets("C:\\repos\\sample-app");
   const akbo = presets.find((p) => p.id === "akbo");
   assert.ok(akbo, "akbo preset should exist");
   assert.equal(akbo.config.command, "npx");
-  assert.deepEqual(akbo.config.args, ["-y", "akbo-cli@3.5.0", "mcp"]);
-  assert.ok(!akbo.config.args.some((a) => a.includes("@latest") || a.includes("3.4.0") || a.includes("3.3.0")));
+  assert.deepEqual(akbo.config.args, ["-y", "akbo-cli@3.6.1", "mcp"]);
+  assert.ok(!akbo.config.args.some((a) => a.includes("@latest") || a.includes("3.6.0") || a.includes("3.5.0") || a.includes("3.4.0") || a.includes("3.3.0")));
 
   assert.equal(isAkboCliVersionOutdated(null), false);
-  assert.equal(isAkboCliVersionOutdated({ localInstalled: false, localVersion: "3.4.0" }), false);
+  assert.equal(isAkboCliVersionOutdated({ localInstalled: false, localVersion: "3.6.0" }), false);
   assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: null }), false);
-  assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.5.0" }), false);
-  assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: " 3.5.0 " }), false);
+  assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.6.1" }), false);
+  assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: " 3.6.1 " }), false);
+  assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.6.0" }), true);
+  assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.5.0" }), true);
   assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.4.0" }), true);
   assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.3.0" }), true);
 
@@ -769,4 +752,34 @@ test("markdownMath handles conversation links, label stripping, shell-safe inlin
   assert.equal(patchPreview.diffs.length, 1);
   assert.equal(patchPreview.diffs[0].removedCount, 1);
   assert.equal(patchPreview.diffs[0].addedCount, 1);
+
+  // GOOGLE_CLOUD_PROJECT_ID fallback detection and default auto test model label
+  const fallbackProjPlan = buildUserEnvComparison(
+    {
+      activeEngine: "gemini",
+      authMode: "vertex_ai",
+      googleCloudProject: "",
+      googleCloudLocation: "us-central1",
+      agyAdcAuth: false,
+    },
+    [
+      { name: "GOOGLE_CLOUD_PROJECT_ID", value: "fallback-gcp-id", isSet: true },
+    ],
+  );
+  assert.equal(fallbackProjPlan.detectedUserProject, "fallback-gcp-id");
+
+  const geminiDefaultDiag = evaluateConnectionDiagnostics({
+    activeEngine: "gemini",
+    effectiveEnvStatus: { installed: true, version: "0.72.0", details: "OK" },
+    enginesStatus: { activeEngine: "gemini", geminiInstalled: true, agyInstalled: false },
+    authMode: "api_key",
+    apiKey: "AIzaDummy",
+    googleCloudProject: "",
+    googleAppCredentials: "",
+    agyAdcAuth: false,
+    gcloudStatus: null,
+    testModel: "",
+    testResult: null,
+  });
+  assert.equal(geminiDefaultDiag.model.detail, "auto (Ready)");
 });

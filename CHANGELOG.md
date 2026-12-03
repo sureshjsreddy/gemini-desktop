@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.16.0] - 2026-12-03
+
+### Added
+- **Gemini CLI v0.64–v0.73 Protocol & Configuration Alignment (`ARCH-ACP-001`, `PROD-SETTINGS-001`, `PROD-SETUP-001`, `PROD-MODEL-001`, `PROD-TOOL-001`)**:
+  - **ACP `session/close` Lifecycle Cleanup (`acp_client.rs`, `db.rs`, `session.rs`)**: Parsed `agentCapabilities.sessionCapabilities.close` (`supports_close`) into `AgentCapabilitiesState` and added 3s-bounded best-effort `close_session_if_supported` RPC cleanup across `delete_session` (converted to `async`), `rewind_turn`, and `create_continuation_session`.
+  - **Live ACP Retry Status Banner (`acp_client.rs`, `transports/mod.rs`, `+page.svelte`, `ChatView.svelte`, `types.ts`)**: Added `split_acp_retry_from_thought` to separate `[Retry ...]` notices emitted on `agent_thought_chunk` into `NormalizedAgentEvent::RetryNotice` (`acp-retry-notice`), displaying a live amber status banner above collapsed reasoning without polluting thought history and clearing automatically when chunks, thoughts, or tool calls resume.
+  - **Global CLI Settings `model.requestTimeoutMs` UI (`settings.rs`, `CliSettingsModal.svelte`, `types.ts`)**: Added `extract_request_timeout_ms` and `apply_gemini_structured_settings` supporting `model.requestTimeoutMs` overrides across all auth modes (with `Default (60s)`, `3 min`, `5 min`, `15 min` quick presets and clear-to-default removal on `<= 0` or empty input).
+  - **Vertex AI, Model Discovery & MCP Metadata Polish (`setup.rs`, `session.rs`, `acp_client.rs`, `engines/gemini.rs`, `cliSetup.ts`, `CliSetupModal.svelte`, `engineStore.svelte.ts`)**: Added `GOOGLE_CLOUD_PROJECT_ID` fallback (`resolve_google_cloud_project_from`, `.env.local` cleanup, User Env `detectedUserProject`), `toolCall._meta['gemini-cli'].mcp.tool_name` permission fallback extraction (`extract_permission_tool_name`), `gemma-` plain-text fallback parsing in `parse_cli_models_json`, and updated Gemini CLI connection probe defaults (`fallback_test_model` / `testModel`) from `gemini-3.8-flash` to `auto`.
+
+### Changed & Removed
+- **AKBO CLI v3.6.1 Upgrade & Token-Efficient Knowledge Setup (`plugins.rs`, `mcpPresets.ts`, `AGENTS.md`, `GEMINI.md`, `knowledge/**`, `README.md`, `pure-utils.test.mjs`)**:
+  - Upgraded the bundled AKBO plugin manifest, offline local installer, hooks/launchers, and 1-click MCP preset (`PINNED_AKBO_CLI_VERSION`) to `akbo-cli@3.6.1`, refactored `AGENTS.md` / `GEMINI.md` to slim on-demand `akbo invariants -f <rel-path> --brief --raw` and `--central` workflows, and streamlined all 29 knowledge base units (`knowledge/index.yaml`).
+- **Removed `PlanWorkbench` Floating Modal (`PlanWorkbench.svelte`, `planParser.ts`, `CommandPaletteModal.svelte`, `ChatPromptComposer.svelte`, `ChatSlashPopover.svelte`, `+page.svelte`, `ChatView.svelte`, `PROD-PLAN-001.yaml`)**:
+  - Removed the floating Plan Workbench modal, `/plan` slash command, `parseStructuredPlan` parser, and `PROD-PLAN-001` KB unit that could hang the UI, standardizing on the inline Living Now Capsule & ACP milestone tracker inside `ChatView.svelte`.
+
+### Verification & Knowledge Base
+- Added/updated Rust unit tests in `acp_client.rs` (`test_session_close_capability_retry_split_and_mcp_tool_name`, `test_close_session_if_supported_clears_mapping_safely`), `commands/settings.rs` (`test_apply_gemini_structured_settings_request_timeout_ms`), `commands/setup.rs` (`test_google_cloud_project_id_fallback_and_gemma_model_parsing`), `engines/gemini.rs`, and `commands/plugins.rs` (**173/173** passing).
+- Added/updated frontend utility tests in `tests/pure-utils.test.mjs` (**12/12** suites passing), verified `npm run check` (`svelte-check` `0` errors, `0` warnings), validated **29** KB units via `akbo validate . -j`, and built native Windows installers via `npm run tauri build`.
+- Updated Knowledge Units [`ARCH-ACP-001.yaml`](knowledge/architecture/ARCH-ACP-001.yaml) (v1.19.0), [`PROD-SETTINGS-001.yaml`](knowledge/product/PROD-SETTINGS-001.yaml) (v1.5.0), [`PROD-SETUP-001.yaml`](knowledge/product/PROD-SETUP-001.yaml) (v1.7.0), [`PROD-MODEL-001.yaml`](knowledge/product/PROD-MODEL-001.yaml) (v1.8.0), [`PROD-TOOL-001.yaml`](knowledge/product/PROD-TOOL-001.yaml) (v2.1.0), [`PROD-PLUGIN-001.yaml`](knowledge/product/PROD-PLUGIN-001.yaml) (v1.9.0), deleted deprecated `PROD-PLAN-001.yaml`, and refreshed [`knowledge/index.yaml`](knowledge/index.yaml) & `README.md`.
+
+---
+
 ## [0.15.0] - 2026-12-03
 
 ### Added

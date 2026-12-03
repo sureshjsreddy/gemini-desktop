@@ -3,26 +3,31 @@ type: decision_record
 title: Selection of Tauri v2 with Rust and SvelteKit 2
 domain: decisions
 status: accepted
-version: 1.0.0
+version: 1.1.0
 authority:
   level: official
   confidence: high
 owner:
   team: core_architecture
 
+applies_to:
+  - decisions
+  - src-tauri/Cargo.toml
+  - package.json
+  - svelte.config.js
+  - src-tauri/src/lib.rs
+
 context:
-  "The project needed a native desktop client with high performance, instant startup, low memory usage, and robust OS-level process management capabilities."
+  "Needed a lightweight native Windows desktop client with instant startup, low RAM usage, and Win32 Job Object control."
 
 decision:
-  "We chose Tauri v2 with Rust for the native desktop layer and SvelteKit 2 / Svelte 5 for the user interface, instead of Electron or Python GUI frameworks."
+  "Selected Tauri v2 (Rust backend) + static SvelteKit 2 / Svelte 5 frontend over Electron or Python GUI frameworks."
 
 consequences:
   positive:
-    - "Resulting binary size is ~6 MB compared to Electron's 100+ MB."
-    - "Memory footprint is significantly lower (~40-60 MB vs 300+ MB)."
-    - "Direct native access to Windows APIs and Job Objects via Rust."
+    - "~6 MB binary, low memory footprint, and direct Rust Win32 API access."
   negative:
-    - "Requires both Node.js and Rust toolchains during development."
+    - "Requires both Node.js and Rust toolchains for builds."
 
 related_items:
   - ARCH-SYS-001

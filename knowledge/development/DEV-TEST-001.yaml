@@ -3,7 +3,7 @@ type: development_standard
 title: Automated Verification, svelte-check & Cargo Test Standards
 domain: development
 status: approved
-version: 1.15.0
+version: 1.16.0
 authority:
   level: official
   confidence: high
@@ -11,28 +11,29 @@ owner:
   team: quality_assurance
 
 applies_to:
-  - backend
-  - frontend
-  - ci_cd
+  - testing
+  - tests/**
+  - package.json
+  - src-tauri/Cargo.toml
+  - src-tauri/tauri.conf.json
+  - .github/workflows/**
 
 rule:
-  "Every change to the codebase must pass frontend unit tests (`npm test`), type validation (`npm run check`), Rust backend unit tests (`cargo test --lib`), knowledge base validation (`npx -y akbo-cli@3.5.0 validate .`), and always complete a native desktop build (`npm run tauri build`). Always produce and verify native desktop production release executables (`gemini-desktop.exe`, `.msi`, and `-setup.exe`) via `npm run tauri build`."
+  "Code changes must pass `npm test`, `npm run check` (0 errors, 0 warnings), `cargo test --lib`, and `akbo validate . -j` (when KB edits occur); releases must run `npm run tauri build` to build native Windows executables and installers."
 
 do:
-  - "Run `npm test` (`node --test tests/pure-utils.test.mjs`) to verify pure TypeScript helpers (`engineModels.ts`, `planParser.ts`, `debugParser.ts`, `fileFilters.ts`, `mcpPresets.ts` including `PINNED_AKBO_CLI_VERSION` and `isAkboCliVersionOutdated`, `contextUsage.ts`, `workspaceDraft.ts`, `cliSetup.ts`, `promptHistory.ts`, `toolSteps.ts`, `gitStatus.ts`, `permissionDiffs.ts`, and `markdownMath.ts` — 13 test suites)."
-  - "Run `npm run check` (`svelte-kit sync && svelte-check --tsconfig ./tsconfig.json`) and enforce 0 errors and 0 warnings before committing."
-  - "Maintain in-memory SQLite unit tests in `database.rs` and Rust unit tests across `engines/*.rs`, `transports/mod.rs`, `process_manager.rs`, `commands/*.rs`, and `acp_client.rs` (169+ tests) covering adapter registry/capabilities (`/plugins`, `/usage`), transport contracts, cross-engine model sanitization, context occupancy vs cumulative turn usage separation, Windows User Environment non-secret GCP sync and auth config clearing/merging, workspace `.agent/` context probing and `agy agent` + local markdown persona discovery, AKBO manifest/hook/rules/SKILL.md/bundle installer (`akbo-cli@3.5.0`, `cli.cjs` `--central`/skip flags, `on-session-start.cjs`, `cliOnlyMode`, `get_akbo_cli_status_for_home`) & IDE-fallback dynamic pool routing & mirroring runtime contracts, ACP streaming, `tool_call_update` error vs output status gating, `file:///` / UNC / `Path` diff path extraction, PowerShell ACP terminal quoting, `--disable-slash-commands` / `--print-timeout` print flags, JSON probe & HTTP `403`/`407` error classification, `session/resume -32002` history context recovery, `agy usage --json` & `agy conversations` parsers/arg builders, session diffs, path-qualified search, and cross-version Git workflows."
-  - "Maintain Rust backend unit tests in `process_manager.rs`, `database.rs`, `commands/*.rs`, and `acp_client.rs` covering model argument extraction, complex .env parsing, git context resolution, chat export formats, crawler depth filtering, relational cascade deletion, FTS5 cleanup triggers, automatic session title assignment on first user message, MCP preservation, non-blocking workspace search cancellation, native file opener fallback, WinGet version parsing, semver comparison, EDR-safe updater script generation, workspace directory existence and system path validation, ACP stream delta sanitization, permission response payload formatting, session mode tracking, permission option caching, disconnected request error handling, turn exhaustion session cleanup, intermediate tool result stream continuation, ACP ENOENT error formatting, non-existent file empty content response, workspace mode switching and YOLO-to-Ask mode isolation, tool call status payload formatting, workspace/terminal lifecycle results, deterministic terminal context pruning, concise tool summary generation, session diff snapshot tracking and repair, per-session file tracking isolation, single and batch revert resurrection prevention, Git porcelain v1 status parsing, staging, quote normalization, deprecated model error mapping, CLI dynamic model discovery JSON and fallback parsing, CLI executable routing, in-memory CLI path cache invalidation, clipboard image decode and storage, and session forking/branching up to any turn (111/111 tests)."
-  - "Always run `npm run tauri build` to compile the native Rust backend and package production desktop artifacts (`gemini-desktop.exe`, `.msi`, and `-setup.exe`) in `src-tauri/target/release/` on every completed feature."
-  - "Never stop at only `npm run build`; always run `npm run tauri build` to ensure native desktop executables and Windows installers are continuously updated and valid."
+  - "Run `npm test` (`node --test tests/pure-utils.test.mjs`) to verify pure TypeScript helpers."
+  - "Run `npm run check` (`svelte-kit sync && svelte-check --tsconfig ./tsconfig.json`) and require 0 errors and 0 warnings."
+  - "Run `cargo test --lib` (from `src-tauri/`) to verify Rust engines, transports, database, process manager, ACP, and command unit tests."
+  - "Run `akbo validate . -j` after editing any `knowledge/` file."
+  - "Run `npm run tauri build` for releases to produce `gemini-desktop.exe`, `.msi`, and `-setup.exe` in `src-tauri/target/release/`."
 
 dont:
-  - "Do not disable or bypass compiler warnings or type checks using `@ts-ignore` without documented justification."
-  - "Do not commit changes with failing Rust tests."
-  - "Do not run `npm run build` when asked to build or verify a release of the desktop application; `npm run build` only bundles webview assets without compiling Rust or packaging native executables."
+  - "Do not suppress type checks with `@ts-ignore` without justification or commit failing Rust/JS tests."
+  - "Do not treat `npm run build` as a desktop release build (it only bundles static web assets without Rust/MSI packaging)."
 
 reason:
-  "Automated gate checks prevent broken production binaries and ensure continuous release reliability across all platforms."
+  "Enforcing static checks, unit suites, KB validation, and full Tauri packaging prevents broken releases."
 
 related_items:
   - DEV-SVELTE-001

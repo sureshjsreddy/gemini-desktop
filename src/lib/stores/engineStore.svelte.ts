@@ -19,7 +19,7 @@ const FALLBACK_DESCRIPTORS: EngineDescriptor[] = [
     badgeIcon: "♊",
     description: "Standard Gemini CLI supporting Google AI Studio and Vertex AI dual authentication.",
     defaultModel: "auto",
-    fallbackTestModel: "gemini-3.8-flash",
+    fallbackTestModel: "auto",
     globalSettingsHint: "~/.gemini/settings.json",
     workspaceInstructionsHint: "Gemini CLI will run inside this directory and auto-read GEMINI.md.",
     installHint: "npm install -g @google/gemini-cli@latest",

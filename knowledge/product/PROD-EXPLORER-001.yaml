@@ -3,7 +3,7 @@ type: product_standard
 title: Workspace Explorer Tree Navigation, Context Attachment & File Filtering
 domain: product
 status: approved
-version: 1.7.0
+version: 1.8.0
 authority:
   level: official
   confidence: high
@@ -11,47 +11,30 @@ owner:
   team: frontend_and_product
 
 applies_to:
-  - frontend
-  - components
-  - workspace
+  - explorer
+  - src/lib/components/SolutionExplorer.svelte
+  - src/lib/components/ExplorerTreeRow.svelte
+  - src/lib/components/ExplorerContextMenu.svelte
+  - src/lib/utils/fileFilters.ts
+  - src/lib/utils/fileIcons.ts
+  - src/lib/markdown.ts
+  - src-tauri/src/commands/workspace.rs
 
 rule:
-  "The Workspace Explorer provides an interactive, Visual Studio 2022-inspired hierarchical file tree docked on the right side of the workspace canvas. Files and folders are loaded dynamically on demand without artificial file limits, and users can search files explicitly off-thread with instant atomic cancellation and attach items directly to the chat prompt."
+  "Workspace Explorer lazy-loads directories on expand and runs explicit Enter-submitted file searches off-thread via `spawn_blocking` with atomic cancellation (`AtomicU64`)."
 
 do:
-  - "Dock Workspace Explorer to the right margin with collapsible auto-hide tab and horizontal resizing handle (240px–600px)."
-  - "Load only root-level items initially on workspace mount/switch, keeping all directories collapsed by default for zero latency and instant rendering."
-  - "Dynamically lazy-load subfolder contents on-demand via `read_workspace_dir` when a user clicks to expand a folder."
-  - "Provide an explicit Enter-driven search (`search_workspace_files`) that executes asynchronously off-thread via Tokio `spawn_blocking` with zero UI latency."
-  - "Support atomic search cancellation (`cancel_workspace_search` via `AtomicU64` generation token) so in-flight traversals abort immediately on Escape, input clear, or new query submission."
-  - "Match search query strictly against file names (not directory paths) to prevent noisy false-positive matches from parent folder names."
-  - "Display matching files only (filtering out folder noise) with subtle relative directory breadcrumbs (e.g. `in src/lib/components`) and capped at 100 matches for sub-10ms rendering."
-  - "Instantly restore the lazy-loaded tree view when search is cleared via Escape or the reset button."
-  - "Filter out dotfiles and dotfolders (names starting with `.`) by default, with an `Eye`/`EyeOff` toggle button in the toolbar to reveal them on demand."
-  - "Provide a 'Collapse All Folders' action button (`ChevronsDownUp`) in the toolbar to quickly collapse the tree hierarchy."
-  - "Provide multi-select mode (`isSelectMode`) with checkboxes to batch-select multiple files or folders and attach them to chat context with one click."
-  - "Streamline panel chrome into a single top tool-window tab bar (`Explorer` / `Git`) + compact workspace action bar, persist panel width and active tab across restarts, and display the live Git change count badge on the collapsed right dock."
-  - "Display passive Git status badges (`M`, `A`, `U`, `D`, `R`, `!`) on modified files and subtle activity dots on ancestor folders in the tree without extra Git subprocess calls, hiding cleanly on row hover."
-  - "Support full keyboard tree navigation (`ArrowUp`, `ArrowDown`, `ArrowRight`, `ArrowLeft`, `Enter`, `Space`), preserve expanded subdirectories on manual or agent-triggered tree refreshes, and support path-qualified search queries containing `/` or `\\` alongside strict filename search."
-  - "Provide a streamlined 3-action hover pill (`Attach`, `@Mention`, `More ...`) plus rich right-click context menu (`Attach`, `Mention`, `View Git Diff`, `Open`, `Open with Notepad`, `Refresh Folder`, `Reveal in Explorer`, `Copy Relative Path`, `Copy Full Path`)."
-  - "Render distinct Visual Studio 2022 color badges and icons based on file type and extension."
-  - "Support context menu and double-click actions: open in system default app via native Rust command `open_workspace_file` (with automatic Windows Notepad fallback for unassociated file types, bypassing frontend plugin-opener ACL restrictions), reveal in Windows Explorer, and copy relative path."
-  - "Support universal code location & artifact opening via `normalize_open_target`: parse trailing colon line and column numbers (`:179`, `:179:15`, `:179-185`, `#L179`), preserve Windows drive colons (`C:\\...`), resolve Antigravity brain artifacts (`.gemini/antigravity/brain/...`), and perform fuzzy subdirectory matching for relative paths."
-  - "Provide multi-tier editor launching in `open_workspace_file`: when line numbers are present, launch code editor CLIs (`code`, `cursor`, `windsurf`) via `cmd.exe /c <editor> -r -g \"<path>:<line>\"` with `CREATE_NO_WINDOW`, falling back to OS default application (`open::that_detached` / `start`) and Notepad."
-  - "Protect file links and pills against DOMPurify URI stripping by embedding `data-path=\"${cleanHref}\"` on all `<a>` tags and whitelisting `file:`, relative paths, and colons in DOMPurify `ALLOWED_URI_REGEXP`."
-  - "Prompt users with an interactive 'Create & Open' dialog when a referenced file does not exist on disk, creating missing parent folders and files on demand upon confirmation."
-  - "Provide keyboard shortcuts: `Ctrl+Alt+L` to toggle Workspace Explorer and `Ctrl+;` to focus the file search bar."
+  - "Load only root entries on mount (`read_workspace_dir`), filtering dotfiles by default and capping search UI matches at 100 (`search_workspace_files` + `cancel_workspace_search`)."
+  - "Support path-qualified searches (containing `/` or `\\`), keyboard tree navigation, multi-select attach, and passive Git status badges without extra Git subprocesses."
+  - "Open files via `open_workspace_file` (`normalize_open_target` for `:line`, `:line:col`, `#Lline`, Windows drive colons, `.gemini/antigravity/brain/...`), launching editors (`code`/`cursor`/`windsurf`) with `CREATE_NO_WINDOW` or falling back to `open::that_detached` + Notepad."
+  - "Embed `data-path` on rendered file links and allow `file:`/relative paths in DOMPurify `ALLOWED_MARKDOWN_URI_REGEXP`."
 
 dont:
-  - "Do not preload entire multi-thousand file trees upfront or cap browsing at arbitrary limits like 3,000 files."
-  - "Do not provide an 'Expand All' option that can accidentally mount tens of thousands of DOM nodes and freeze the webview."
-  - "Do not run synchronous filesystem traversal on Tauri's IPC thread or Tokio worker threads without `tokio::task::spawn_blocking`."
-  - "Do not execute search queries on every keystroke (`oninput`), which locks the webview JavaScript thread and re-evaluates deep DOM trees."
-  - "Do not display empty intermediate folders when displaying search results; display only matching files with their relative directory context."
-  - "Do not display hidden configuration or dotfiles by default unless toggled via the toolbar."
+  - "Do not preload full multi-thousand file trees, provide an 'Expand All' button, or execute search on every keystroke (`oninput`)."
+  - "Do not run recursive directory walks synchronously on Tauri IPC / Tokio worker threads."
 
 reason:
-  "Off-thread native Rust filesystem searches via Tokio `spawn_blocking` with atomic cancellation tokens combined with explicit Enter-submission and capped result sets guarantee 0ms UI blocking, zero lag, and instant responsiveness even on massive repositories."
+  "Lazy tree loading and cancellable `spawn_blocking` searches keep large repositories responsive with zero UI lag."
 
 related_items:
   - PROD-WS-001

@@ -3,7 +3,7 @@ type: architecture_standard
 title: Tauri v2 Native Desktop & SvelteKit Hybrid Architecture
 domain: architecture
 status: approved
-version: 1.0.0
+version: 1.1.0
 authority:
   level: official
   confidence: high
@@ -11,25 +11,30 @@ owner:
   team: core_architecture
 
 applies_to:
-  - backend
-  - frontend
-  - build_system
+  - architecture
+  - src-tauri/src/lib.rs
+  - src-tauri/src/main.rs
+  - src-tauri/Cargo.toml
+  - src-tauri/tauri.conf.json
+  - svelte.config.js
+  - package.json
+  - src/routes/**
 
 rule:
-  "Gemini Desktop is built as a native desktop application using Tauri v2. The frontend is an SPA compiled via SvelteKit with @sveltejs/adapter-static to `build/`, while the backend is an asynchronous Rust application managing OS processes, local storage, and the Gemini CLI bridge."
+  "Gemini Desktop is a Tauri v2 native desktop app: static SvelteKit 2 SPA (`@sveltejs/adapter-static` -> `build/`) paired with an async Rust backend managing OS processes, SQLite storage, and CLI ACP bridges."
 
 do:
-  - "Keep frontend completely static (`adapter-static` with `fallback: 'index.html'`)."
-  - "Communicate between frontend and Rust exclusively through Tauri's strongly typed `invoke` commands and event emitters (`app.emit(...)`)."
-  - "Store all runtime state requiring cross-session persistence in the local SQLite database."
-  - "Use Svelte 5 runes (`$state`, `$derived`, `$effect`, `$props`) for UI reactive state."
+  - "Keep frontend static (`adapter-static` with `fallback: 'index.html'`)."
+  - "Communicate between frontend and Rust exclusively via typed Tauri `invoke` commands and `app.emit(...)` events."
+  - "Persist cross-session runtime state in local SQLite (`gemini_desktop.db`)."
+  - "Use Svelte 5 runes (`$state`, `$derived`, `$effect`, `$props`) for reactive UI state."
 
 dont:
-  - "Do not use Node.js server runtimes in production desktop distribution."
-  - "Do not perform heavy filesystem, shell process management, or database queries in the webview frontend; delegate all system operations to Rust commands."
+  - "Do not bundle or depend on a Node.js server runtime in production desktop builds."
+  - "Do not perform heavy filesystem walks, shell process management, or DB queries in the webview; delegate to Rust."
 
 reason:
-  "Tauri v2 provides a tiny binary footprint (~6 MB), near-instant startup time, low RAM consumption, and direct access to native OS facilities while allowing modern reactive web UI development."
+  "Tauri v2 yields a ~6 MB binary, fast startup, low RAM use, and native Windows OS integration."
 
 related_items:
   - ARCH-ACP-001

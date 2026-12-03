@@ -9,7 +9,6 @@
     ParsedDebugError,
     FileSnippetResult,
     ToolExecutionStep,
-    PlanTaskItem,
     TurnMilestoneStep,
     SessionFileChange,
     CliEngine,
@@ -26,8 +25,6 @@
   import ToolPermissionCard from "$lib/components/ToolPermissionCard.svelte";
   import DebugDoctorBanner from "$lib/components/DebugDoctorBanner.svelte";
   import ChatPromptComposer from "$lib/components/ChatPromptComposer.svelte";
-  import PlanWorkbench from "$lib/components/PlanWorkbench.svelte";
-  import { extractTasksFromMarkdown, syncTasksCompletionFromMarkdown } from "$lib/utils/planParser";
   import { modalManager } from "$lib/modal.svelte";
   import EngineSwitcher from "$lib/components/EngineSwitcher.svelte";
   import { engineStore } from "$lib/stores/engineStore.svelte";
@@ -58,7 +55,6 @@
     PanelLeftClose,
     PanelLeftOpen,
     FileText,
-    ListTodo,
     FileDiff,
     Minimize2,
     GitFork,
@@ -66,6 +62,7 @@
     Brain,
     ChevronRight,
     Quote,
+    RefreshCw,
     X,
   } from "lucide-svelte";
   import { tick, onMount, onDestroy } from "svelte";
@@ -79,6 +76,7 @@
     streamingText = "",
     streamingThoughtText = "",
     streamingThinkingStartedAt = undefined,
+    streamingRetryNotice = "",
     messageThoughts = {},
     messageMilestones = {},
     streamingToolCalls = [],
@@ -101,7 +99,6 @@
     onSteerPrompt,
     onQueuePrompt,
     onRemoveQueuedPrompt,
-    onExecutePlan,
     onToolResponse,
     onExport,
     onOpenMcpModal,
@@ -127,6 +124,7 @@
     streamingText: string;
     streamingThoughtText?: string;
     streamingThinkingStartedAt?: number;
+    streamingRetryNotice?: string;
     messageThoughts?: Record<string, { text: string; durationMs?: number }>;
     messageMilestones?: Record<string, TurnMilestoneStep[]>;
     streamingToolCalls?: ToolExecutionStep[];
@@ -149,7 +147,6 @@
     onSteerPrompt?: (hint: string) => void;
     onQueuePrompt?: (prompt: string, attachments?: AttachmentItem[]) => void;
     onRemoveQueuedPrompt?: (id: string) => void;
-    onExecutePlan?: (mode: "auto_edit" | "default", tasks: PlanTaskItem[]) => void;
     onToolResponse: (requestId: number | string, optionId?: string, allowed?: boolean, answer?: string) => void;
     onExport: (format: string) => void;
     onOpenMcpModal?: () => void;
@@ -184,18 +181,7 @@
     msgWindowOffset > 0 ? messages.slice(msgWindowOffset) : messages
   );
 
-  let isPlanWorkbenchOpen = $state(false);
-  let wasExecutingPlan = $state(false);
-  let sessionPlanTasks = $state<Record<string, PlanTaskItem[]>>({});
-  let lastParsedPlanContent = $state<Record<string, string>>({});
-  let hasAutoOpenedForStreamingPlan = $state(false);
-
   let currentSessionId = $derived(session?.id || "");
-  let currentTasks = $derived(
-    currentSessionId && sessionPlanTasks[currentSessionId]
-      ? sessionPlanTasks[currentSessionId]
-      : []
-  );
 
   let sessionChanges = $state<SessionFileChange[]>([]);
   let isChangesModalOpen = $state(false);
@@ -250,26 +236,6 @@
     handleChatClick(e);
   }
 
-  function handleAcpPlanEntries(e: Event) {
-    const detail = (e as CustomEvent<{ sessionId: string; entries: any[] }>).detail;
-    if (!detail || !detail.sessionId || detail.sessionId !== currentSessionId) return;
-    if (!Array.isArray(detail.entries) || detail.entries.length === 0) return;
-
-    const mapped: PlanTaskItem[] = detail.entries.map((entry, idx) => ({
-      id: entry.id ? String(entry.id) : `acp-plan-${idx}`,
-      text: String(entry.content || entry.title || entry.text || "").trim(),
-      completed: entry.status === "completed" || entry.completed === true,
-      category: entry.priority || undefined,
-    })).filter((t) => t.text.length > 0);
-
-    if (mapped.length > 0) {
-      sessionPlanTasks[detail.sessionId] = mapped;
-      try {
-        localStorage.setItem(`gemini_plan_tasks_${detail.sessionId}`, JSON.stringify(mapped));
-      } catch {}
-    }
-  }
-
   function jumpUserPrompt(direction: -1 | 1) {
     if (!chatViewport) return;
     const nodes = Array.from(chatViewport.querySelectorAll<HTMLElement>("[data-user-turn-idx]"));
@@ -295,7 +261,6 @@
 
   onMount(async () => {
     document.addEventListener("click", handleDocClick);
-    window.addEventListener("acp-plan-entries", handleAcpPlanEntries);
     try {
       unlistenFileUpdates = await listen<{ session_id: string }>("session-files-updated", (event: { payload: { session_id: string } }) => {
         if (workspace?.track_file_changes && (!event.payload?.session_id || event.payload.session_id === currentSessionId)) {
@@ -309,7 +274,6 @@
 
   onDestroy(() => {
     document.removeEventListener("click", handleDocClick);
-    window.removeEventListener("acp-plan-entries", handleAcpPlanEntries);
     if (unlistenFileUpdates) {
       unlistenFileUpdates();
     }
@@ -342,126 +306,13 @@
     }
   }
 
-  let lastPlanContent = $derived.by(() => {
-    if (isStreaming && streamingText && (streamingText.includes("- [ ]") || streamingText.includes("- [x]") || streamingText.includes("Step 1:"))) {
-      return streamingText;
-    }
-    // Only inspect the most recent assistant message in this conversation
-    for (let i = messages.length - 1; i >= Math.max(0, messages.length - 2); i--) {
-      const m = messages[i];
-      if (m.role === "assistant" && (m.content.includes("- [ ]") || m.content.includes("- [x]") || m.content.includes("Step 1:"))) {
-        return m.content;
-      }
-    }
-    return "";
-  });
-
-  // When session changes: keep workbench closed by default (never auto-pop on load/switch)
+  // Reset message windowing when active session changes
   let prevSessionId = $state("");
   $effect(() => {
     const sid = currentSessionId;
     if (sid !== prevSessionId) {
       prevSessionId = sid;
       visibleMessageCount = INITIAL_VISIBLE_MESSAGES;
-      isPlanWorkbenchOpen = false;
-      hasAutoOpenedForStreamingPlan = false;
-
-      // Load tasks for this specific session from localStorage if not already in memory
-      if (sid && !sessionPlanTasks[sid] && typeof window !== "undefined") {
-        try {
-          const saved = localStorage.getItem(`gemini_plan_tasks_${sid}`);
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              sessionPlanTasks[sid] = parsed;
-            }
-          }
-        } catch (e) {
-          console.warn("Failed to load plan tasks for session", sid, e);
-        }
-      }
-    }
-  });
-
-  // If this session has no tasks yet, but messages contain a plan, parse it for this session
-  $effect(() => {
-    const sid = currentSessionId;
-    if (sid && lastPlanContent && lastPlanContent !== lastParsedPlanContent[sid]) {
-      lastParsedPlanContent[sid] = lastPlanContent;
-      if (!sessionPlanTasks[sid] || sessionPlanTasks[sid].length === 0) {
-        const extracted = extractTasksFromMarkdown(lastPlanContent, sessionPlanTasks[sid] || []);
-        if (extracted.length > 0) {
-          sessionPlanTasks[sid] = extracted;
-          try {
-            localStorage.setItem(`gemini_plan_tasks_${sid}`, JSON.stringify(extracted));
-          } catch {}
-        }
-      }
-    }
-  });
-
-  // Auto-open workbench ONLY when real-time streaming actively generates a new plan
-  $effect(() => {
-    if (!isStreaming) {
-      hasAutoOpenedForStreamingPlan = false;
-      return;
-    }
-    const sid = currentSessionId;
-    if (!sid) return;
-
-    if (streamingText && (streamingText.includes("- [ ]") || streamingText.includes("Step 1:"))) {
-      const liveExtracted = extractTasksFromMarkdown(streamingText, sessionPlanTasks[sid] || []);
-      if (liveExtracted.length > 0) {
-        if (!hasAutoOpenedForStreamingPlan) {
-          hasAutoOpenedForStreamingPlan = true;
-          isPlanWorkbenchOpen = true;
-        }
-        sessionPlanTasks[sid] = liveExtracted;
-        try {
-          localStorage.setItem(`gemini_plan_tasks_${sid}`, JSON.stringify(liveExtracted));
-        } catch {}
-      }
-    }
-  });
-
-  function handleUpdateTasks(updated: PlanTaskItem[]) {
-    const sid = currentSessionId;
-    if (!sid) return;
-    sessionPlanTasks[sid] = updated;
-    try {
-      localStorage.setItem(`gemini_plan_tasks_${sid}`, JSON.stringify(updated));
-    } catch {}
-  }
-
-  // Live sync of completed checkboxes from streaming text or assistant messages
-  $effect(() => {
-    const sid = currentSessionId;
-    if (!sid || !sessionPlanTasks[sid] || sessionPlanTasks[sid].length === 0) return;
-
-    const sourceText = isStreaming ? streamingText : lastPlanContent;
-    if (sourceText && (sourceText.includes("- [x]") || sourceText.includes("- [X]") || sourceText.includes("* [x]"))) {
-      const synced = syncTasksCompletionFromMarkdown(sessionPlanTasks[sid], sourceText);
-      if (synced !== sessionPlanTasks[sid]) {
-        sessionPlanTasks[sid] = synced;
-        try {
-          localStorage.setItem(`gemini_plan_tasks_${sid}`, JSON.stringify(synced));
-        } catch {}
-      }
-    }
-  });
-
-  // Turn finish: auto-mark remaining tasks as completed when plan execution concludes
-  $effect(() => {
-    if (!isStreaming && wasExecutingPlan) {
-      wasExecutingPlan = false;
-      const sid = currentSessionId;
-      if (sid && sessionPlanTasks[sid] && sessionPlanTasks[sid].length > 0) {
-        const completedTasks = sessionPlanTasks[sid].map((t) => ({ ...t, completed: true }));
-        sessionPlanTasks[sid] = completedTasks;
-        try {
-          localStorage.setItem(`gemini_plan_tasks_${sid}`, JSON.stringify(completedTasks));
-        } catch {}
-      }
     }
   });
 
@@ -470,7 +321,6 @@
     const targetEl = e.target as HTMLElement | null;
     const hasBlockingOverlay =
       isChangesModalOpen ||
-      isPlanWorkbenchOpen ||
       showExportMenu ||
       showTerminalDrawer ||
       Boolean(targetEl?.closest?.('[role="dialog"], [role="menu"]')) ||
@@ -498,7 +348,6 @@
       modalManager.active !== null ||
       dialogManager.isOpen ||
       isChangesModalOpen ||
-      isPlanWorkbenchOpen ||
       showExportMenu ||
       showTerminalDrawer
     ) {
@@ -859,24 +708,6 @@
         </div>
       </Tooltip>
 
-      {#if effectiveApprovalMode === "plan" || currentTasks.length > 0 || lastPlanContent}
-        <Tooltip text={isPlanWorkbenchOpen ? "Hide Plan Workbench" : "Open Plan Workbench"} position="bottom">
-          <button
-            type="button"
-            onclick={() => (isPlanWorkbenchOpen = !isPlanWorkbenchOpen)}
-            class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border font-medium shadow-xs transition-colors cursor-pointer {isPlanWorkbenchOpen ? 'bg-sky-500/15 border-sky-500/40 text-sky-300' : 'bg-surface hover:bg-surface-hover text-secondary-theme border-subtle'}"
-          >
-            <ListTodo size={13} class={currentTasks.length > 0 && currentTasks.every(t => t.completed) ? 'text-emerald-400' : 'text-sky-400'} />
-            <span>Plan</span>
-            {#if currentTasks.length > 0}
-              <span class="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] {currentTasks.every(t => t.completed) ? 'bg-emerald-500/20 text-emerald-300' : 'bg-sky-500/20 text-sky-300'} font-semibold">
-                {currentTasks.filter(t => t.completed).length}/{currentTasks.length}
-              </span>
-            {/if}
-          </button>
-        </Tooltip>
-      {/if}
-
       <!-- Session File Changes Badge (Works in non-git Windows folders when enabled in Workspace Settings) -->
       {#if workspace?.track_file_changes && sessionChanges.length > 0}
         <Tooltip
@@ -1076,14 +907,14 @@
 
           <button
             type="button"
-            onclick={() => onSendPrompt("/plan Create an implementation plan for my next feature or refactoring task")}
+            onclick={() => onSendPrompt("Analyze this codebase and outline a concrete implementation plan for my next feature or refactoring task")}
             class="p-3 rounded-xl bg-surface hover:bg-surface-hover border border-subtle hover:border-sky-400/40 transition-all text-xs text-primary-theme group cursor-pointer shadow-xs"
           >
             <div class="font-semibold text-sky-400 mb-1 flex items-center gap-1.5">
               <span>📝 Feature Plan</span>
             </div>
             <div class="text-[11px] text-muted-theme group-hover:text-secondary-theme leading-snug">
-              Generate an interactive step-by-step plan
+              Analyze architecture and outline a step-by-step plan
             </div>
           </button>
         </div>
@@ -1332,6 +1163,13 @@
             </div>
           {/if}
 
+          {#if streamingRetryNotice}
+            <div class="mb-3 flex items-center gap-2 px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
+              <RefreshCw size={13} class="text-amber-400 shrink-0 animate-spin" />
+              <span class="font-medium break-words">{streamingRetryNotice}</span>
+            </div>
+          {/if}
+
           {#if streamingThoughtText}
             {@const liveExpanded = expandedThinkingMap["__live__"] ?? false}
             <div class="mb-3 rounded-lg border border-purple-500/30 bg-purple-500/5 overflow-hidden text-xs">
@@ -1445,23 +1283,6 @@
     </div>
   {/if}
 
-  <!-- Plan Mode Interactive Workbench -->
-  <PlanWorkbench
-    {workspace}
-    sessionId={session?.id}
-    approvalMode={effectiveApprovalMode}
-    tasks={currentTasks}
-    isOpen={isPlanWorkbenchOpen}
-    onTasksChange={handleUpdateTasks}
-    onExecutePlan={(targetMode, tasks) => {
-      wasExecutingPlan = true;
-      isPlanWorkbenchOpen = false;
-      onExecutePlan?.(targetMode, tasks);
-    }}
-    onRefinePlan={() => composerRef?.focus()}
-    onClose={() => (isPlanWorkbenchOpen = false)}
-  />
-
   <!-- Prompt Input Bar -->
   <ChatPromptComposer
     bind:this={composerRef}
@@ -1479,7 +1300,6 @@
     {onSteerPrompt}
     onOpenDiffModal={() => (isChangesModalOpen = true)}
     onToggleTerminal={() => (showTerminalDrawer = !showTerminalDrawer)}
-    onTogglePlanWorkbench={() => (isPlanWorkbenchOpen = true)}
     onOpenMcpModal={onOpenMcpModal}
     onOpenRewindModal={onOpenRewindModal}
     onSendPrompt={(prompt, atts) => {
@@ -1488,7 +1308,6 @@
       onSendPrompt(prompt, atts);
     }}
     onCancelPrompt={() => {
-      wasExecutingPlan = false;
       onCancelPrompt();
     }}
   />

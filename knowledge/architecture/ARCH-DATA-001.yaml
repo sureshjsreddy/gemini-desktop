@@ -3,7 +3,7 @@ type: architecture_standard
 title: Local-First SQLite Database, Migrations & FTS5 Search Index
 domain: architecture
 status: approved
-version: 1.1.0
+version: 1.2.0
 authority:
   level: official
   confidence: high
@@ -11,25 +11,26 @@ owner:
   team: core_architecture
 
 applies_to:
-  - backend
   - database
+  - src-tauri/src/database.rs
+  - src-tauri/src/commands/db.rs
+  - src-tauri/src/commands/workspace.rs
+  - src-tauri/src/commands/session.rs
 
 rule:
-  "All persistent user state (workspaces, sessions, messages, and prompt templates) must be stored locally in an embedded SQLite database (`gemini_desktop.db`) inside `%LOCALAPPDATA%/GeminiDesktop/`."
+  "All persistent workspaces, sessions, messages, settings, and prompt templates reside in local SQLite (`%LOCALAPPDATA%/GeminiDesktop/gemini_desktop.db`) with FTS5 full-text indexing."
 
 do:
-  - "Maintain relational foreign key cascades (`ON DELETE CASCADE`) between workspaces, sessions, and messages."
-  - "Use SQLite FTS5 (`messages_fts`) virtual table with `AFTER INSERT` and `AFTER DELETE` triggers on `messages` for high-performance full-text search."
-  - "Protect SQLite connection access across async tasks using thread-safe synchronization (`Mutex<Connection>`)."
-  - "Seed the default `Personal` workspace only once on empty database initialization, cleaning up legacy test defaults."
-  - "Atomically auto-assign the session title in `save_message` when saving the first user message to a session whose title is still `'New Conversation'`, `'New Chat'`, or empty."
+  - "Enforce `ON DELETE CASCADE` across workspaces -> sessions -> messages and guard shared access with `Mutex<Connection>`."
+  - "Keep `messages_fts` FTS5 virtual table synchronized via `AFTER INSERT` and `AFTER DELETE` triggers."
+  - "Seed the default `Personal` workspace once on empty DB initialization and auto-title sessions on the first user message in `save_message` when still default/empty."
 
 dont:
-  - "Do not send chat history, workspace credentials, or user prompt content to any external cloud database."
-  - "Do not store database files in volatile temporary directories or directly inside the repository working tree."
+  - "Do not send chat history, prompts, or credentials to external databases."
+  - "Do not store `.db` files in `%TEMP%` or inside user git working trees."
 
 reason:
-  "Local-first SQLite storage guarantees privacy, offline availability, zero configuration, zero cloud database costs, and millisecond full-text search indexing."
+  "Local-first SQLite with FTS5 ensures privacy, offline operation, and sub-millisecond search."
 
 related_items:
   - ARCH-SYS-001

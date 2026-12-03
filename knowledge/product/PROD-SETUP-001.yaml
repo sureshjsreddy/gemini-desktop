@@ -3,7 +3,7 @@ type: product_standard
 title: Dual-Engine Setup, In-App Upgrades, Dual Auth & CrowdStrike EDR Safe Execution Standard
 domain: product
 status: approved
-version: 1.5.0
+version: 1.7.0
 authority:
   level: official
   confidence: high
@@ -11,61 +11,32 @@ owner:
   team: product_security_team
 
 applies_to:
-  - frontend
-  - backend
-  - process_manager
+  - setup
   - security
+  - src/lib/components/CliSetupModal.svelte
+  - src/lib/components/CliPathStatusBanner.svelte
+  - src/lib/utils/cliSetup.ts
+  - src-tauri/src/commands/setup.rs
 
 rule:
-  "The desktop application must provide an in-app setup assistant supporting both Gemini CLI and Antigravity CLI (`agy`), allowing users to switch active engines, install/update binaries, configure PATH in Windows User Environment variables, manage authentication for both Google AI Studio (API Key) and Google Cloud Vertex AI (Corporate Project), and run non-interactive connection verification tests under a strict enterprise directory hierarchy that prevents CrowdStrike Falcon and EDR Indicators of Attack (IOAs)."
+  "In-app CLI setup configures `gemini` and `agy`, User PATH, Vertex AI / AI Studio auth, and live diagnostics under EDR-safe execution boundaries without spawning noisy shell processes."
 
 do:
-  - "Provide an app-level engine switcher supporting Gemini CLI (`gemini`) and Antigravity CLI (`agy`), persisting the choice in SQLite `app_settings` under key `active_cli_engine` across application restarts."
-  - "Detect installation status and binary paths for both engines: detect `gemini` in npm global directories or system PATH, and detect `agy` in `%LOCALAPPDATA%\\agy\\bin\\agy.exe`, `%USERPROFILE%\\.antigravity\\bin\\agy.exe`, or system PATH."
-  - "Provide 1-click installer and updater options for both engines: `@google/gemini-cli@latest` via npm/WinGet, and Antigravity CLI via `agy update` or PowerShell release installer."
-  - "Provide a 1-click option to add ONLY the currently selected CLI engine's executable folder to the Windows User Environment Variable `Path` (`[Environment]::SetEnvironmentVariable('Path', ..., 'User')`) with per-engine result state and safety checks against path duplication and null corruption."
-  - "Provide engine-aware Authentication setup (`2. Authentication`): support `agy acp --login`, optional `AGY_ADC_AUTH=true`, GCP Vertex/ADC overrides, and BYOK API Key when Antigravity (`agy`) is active, and Vertex AI (with 1-click `launch_gemini_login` + Service Account JSON file picker) or AI Studio API Key when Gemini CLI (`gemini`) is active."
-  - "Allow users to inspect and explicitly sync/clear non-secret GCP & CLI configuration variables (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_USE_VERTEXAI`, and `AGY_ADC_AUTH`) in Windows User Environment (`HKCU\\Environment`) while strictly never writing API keys (`GEMINI_API_KEY`) to the Windows Registry. In Tab 2, default `syncToUserEnvOnSave` to selected (`true`) and leave `applyToWorkspace`, `includeUseVertexFlag`, and `agyAdcAuth` unselected (`false`) by default."
-  - "Support Dual Authentication Modes with Google Cloud Vertex AI as the primary default mode (`vertex_ai`), and Google AI Studio (`api_key`) via `GEMINI_API_KEY`."
-  - "Support Zero-Dependency Corporate Auth: Gemini CLI incorporates a built-in browser OAuth2 login flow (caching credentials in `~/.gemini/oauth_creds.json` and `~/.gemini/google_accounts.json`), meaning the full Google Cloud SDK (`gcloud` CLI) is strictly optional and not required for corporate Vertex AI operation."
-  - "Auto-detect existing developer environment state: detect native Gemini CLI browser OAuth credentials (`~/.gemini/oauth_creds.json`), optional `gcloud` CLI presence, active Google Cloud project (`gcloud config get-value project`), and Application Default Credentials (ADC in `%APPDATA%\\gcloud\\application_default_credentials.json`)."
-  - "Persist global authentication settings in the local SQLite `app_settings` table and synchronize `~/.gemini/settings.json` with `security.auth.selectedType` set to `'vertex-ai'` (default) or `'gemini-api-key'`."
-  - "Allow users to optionally sync credentials into the active workspace `.env.local` file for team and repository portability."
-  - "Inject `--skip-trust` into all headless and ACP executions (`test_gemini_cli`, `spawn_gemini`) and automatically register workspace directories into `~/.gemini/trustedFolders.json` via `ensure_folder_trusted` to prevent 'Directory is not trusted' prompt halts."
-  - "Enforce the 3-Tier Enterprise Working Directory Hierarchy for process execution and diagnostics: Priority 1 = User's Active Project Workspace; Priority 2 = User Home Directory (`%USERPROFILE%`, e.g. `C:\\Users\\<username>`); Priority 3 = LocalAppData persistent directory (`%LOCALAPPDATA%\\GeminiDesktop`)."
-  - "Perform lightweight diagnostic pings (`gemini --skip-trust -p \"Respond with 'OK'\" --model <selected_model> --output-format text`) defaulting to `gemini-3.8-flash` (or `auto`) rather than deprecated `gemini-2.5-flash`, with structured diagnostic reporting, timing latency in milliseconds and mapping API errors (missing keys, invalid credentials, disabled Vertex AI API, quota exhaustion, deprecated model) into actionable recommendations."
-  - "Support dynamic model discovery via `discover_gemini_models`: route to `agy models` when `agy` is active and `gemini models` when `gemini` is active, allowing users to query live available models and context limits directly from the CLI."
-  - "Harden `test_agy_cli` live probes using `build_agy_live_probe_args` (`--disable-slash-commands`, `--print-timeout 15s`, `--output-format json`) and `parse_agy_probe_json_result`, classifying HTTP `403` (forbidden/suspended), HTTP `407` (proxy authentication required), `401`, `402`, and `--print-timeout` failures."
-  - "Display live Antigravity account quota and rate windows (`get_agy_usage` via `agy usage --json`) in `CliSetupModal.svelte` (5-hour and weekly buckets with reset times, Refresh control, empty state, and last-known snapshot fallback when refresh fails)."
-  - "Eliminate external shell process spawning during environment diagnostics: read Windows User PATH directly from the Windows Registry (`HKCU\\Environment\\Path`) via native Win32 APIs (`RegOpenKeyExW`, `RegQueryValueExW`) instead of spawning `powershell.exe`, check Google Cloud CLI config directly on disk instead of invoking `where.exe gcloud`, and use an in-memory thread-safe cache (`CLI_PATH_CACHE`) to avoid repeated `where.exe` child process forks when opening CLI Setup or Settings."
-  - "Set Windows `CREATE_NO_WINDOW` (creation flag `0x08000000`) on all background child process commands to prevent command prompt window flickering during CLI verification pings."
+  - "Detect binaries dynamically (`gemini` in npm/PATH; `agy` in `%LOCALAPPDATA%\\agy\\bin\\agy.exe`, `%USERPROFILE%\\.antigravity\\bin\\agy.exe`, PATH) and read User PATH natively via Win32 Registry APIs (`RegOpenKeyExW`/`RegQueryValueExW`) + `CLI_PATH_CACHE` (not `powershell.exe`/`where.exe`)."
+  - "Add ONLY the active engine's binary dir to Windows User `Path` (`HKCU\\Environment`) with deduplication/null safety; sync only non-secret env vars (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_USE_VERTEXAI`, `AGY_ADC_AUTH`), respect `GOOGLE_CLOUD_PROJECT_ID` fallback (`resolve_google_cloud_project_from` / `cliSetup.ts`), and never write `GEMINI_API_KEY` to Registry."
+  - "Default auth mode to `vertex_ai` (`~/.gemini/settings.json` `security.auth.selectedType`), detect `~/.gemini/oauth_creds.json` + ADC, default Gemini CLI test probes to `auto` (`fallback_test_model`), and support `agy acp --login`, `launch_gemini_login`, and `.env.local` sync."
+  - "Register workspace paths in `~/.gemini/trustedFolders.json` (`ensure_folder_trusted`), pass `--skip-trust` on headless/ACP calls, and use `CREATE_NO_WINDOW` (0x08000000)."
+  - "Harden `test_agy_cli` via `build_agy_live_probe_args` (`--disable-slash-commands`, `--print-timeout 15s`, `--output-format json`) + `parse_agy_probe_json_result` (classifying `403`, `407`, `401`, `402`, timeout) and load quota via `get_agy_usage` (`agy usage --json`)."
 
 dont:
-  - "Never execute diagnostic tests or CLI processes with current working directory set to `%TEMP%` (`C:\\Users\\<user>\\AppData\\Local\\Temp`), which triggers CrowdStrike Falcon's volatile directory network connection IOAs."
-  - "Never set the current working directory to `C:\\Program Files` or raw drive roots (`C:\\`), which fails with Windows UAC `ERROR_ACCESS_DENIED (OS error 5)` or triggers EDR DLL hijacking / privilege escalation alerts."
-  - "Never drop temporary batch or script files into user directories to run diagnostic checks; invoke the legitimate, installed CLI executable directly."
-  - "Never prompt users for Windows Administrator elevation just to run or verify developer CLI tools."
-  - "Never modify System/Machine environment variables without elevation; strictly use User-scoped environment variables."
-
-edr_and_crowdstrike_security:
-  threat_intelligence:
-    - mechanism: "CrowdStrike Falcon Heuristic IOA: Network Activity from Volatile Folder"
-      risk: "When a process (such as cmd.exe or node.exe) executes with CWD rooted in %TEMP% and initiates outbound HTTPS traffic to Google Cloud endpoints, CrowdStrike Falcon Prevent flags the pattern as an active dropper/C2 communication, resulting in process termination and enterprise SOC alerts."
-      mitigation: "Strictly avoid %TEMP%. Route fallback executions to %USERPROFILE% (User Home Directory), which is the standard default for Windows shells and pre-whitelisted in developer EDR profiles."
-    - mechanism: "Windows UAC & NTFS ACL Access Violations in Program Files"
-      risk: "C:\\Program Files is strictly read-only for standard user processes (Medium Integrity). If an app sets its working directory or attempts database/log writes in Program Files, Windows returns ERROR_ACCESS_DENIED, and CrowdStrike flags potential privilege escalation or DLL search-order tampering."
-      mitigation: "Strictly isolate binaries in Program Files, user databases in %LOCALAPPDATA%\\GeminiDesktop, and process executions in the User's Project Workspace or %USERPROFILE%."
-    - mechanism: "Workspace Trust Prompts in Headless Execution"
-      risk: "Gemini CLI security blocks prompt execution on unapproved folders when run in headless mode (-p), printing 'Directory is not trusted'."
-      mitigation: "Always pass --skip-trust and automatically write folder entries to ~/.gemini/trustedFolders.json."
+  - "Never run diagnostics/CLI processes with CWD in `%TEMP%`, `C:\\Program Files`, or `C:\\` (CrowdStrike Falcon volatile-dir network IOA / UAC `ERROR_ACCESS_DENIED`)."
+  - "Never spawn `powershell.exe` or `where.exe` repeatedly for diagnostics, drop temp batch scripts into user dirs, require UAC elevation, or modify System/Machine PATH."
 
 reason:
-  "Corporate developers require frictionless CLI setup and Vertex AI integration without falling foul of enterprise Endpoint Detection and Response (EDR) software such as CrowdStrike Falcon, SentinelOne, or Microsoft Defender for Endpoint."
+  "Native Registry checks, EDR-safe CWDs, and non-secret env sync avoid CrowdStrike Falcon false positives and UAC failures."
 
 related_items:
   - ARCH-SYS-001
   - ARCH-ENGINE-001
   - ARCH-PROC-001
   - ARCH-ACP-001
-  - DEV-SVELTE-001
-  - DEV-RUST-001
