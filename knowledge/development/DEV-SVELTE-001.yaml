@@ -3,7 +3,7 @@ type: development_standard
 title: Svelte 5 Runes State Management & Tailwind CSS v4 Component Standard
 domain: development
 status: approved
-version: 1.15.0
+version: 1.16.0
 authority:
   level: official
   confidence: high
@@ -15,8 +15,11 @@ applies_to:
   - src/**/*.svelte
   - src/lib/*.ts
   - src/lib/stores/**
+  - src/lib/theme.svelte.ts
+  - src/lib/utils/acpErrors.ts
   - src/lib/utils/markdownMath.ts
   - src/lib/utils/promptHistory.ts
+  - src/lib/utils/themeResolver.ts
   - src/lib/utils/toolSteps.ts
   - src/app.css
 
@@ -29,7 +32,7 @@ do:
   - "Enforce modal a11y (`role=\"presentation\"` + Escape backdrop; `role=\"dialog\"`, `aria-modal=\"true\"`, `tabindex=\"-1\"`, `stopPropagation` card) and programmatic focus inside `$effect` (no HTML `autofocus`, avoiding `a11y_autofocus`)."
   - "Use `$derived.by` for presets/validation depending on props so initial prop state is not captured once."
   - "Sanitize markdown with DOMPurify (`ALLOWED_MARKDOWN_URI_REGEXP`), strip `\\label{...}` before KaTeX, keep shell `$VAR` literal (`markdownMath.ts`), handle `conversation://` links without creating files, and bound DOM/parse cost via LRU cache + message windowing."
-  - "Guard `Esc Esc` rewind via `evaluateEscEscRewind`, recall prompt history only on empty composer (`resolvePromptHistoryNavigation`), and keep z-index layering (`z-0` messages, `z-20` composer, `z-30` header, `z-40` menus, `z-50` tooltips)."
+  - "Guard `Esc Esc` rewind via `evaluateEscEscRewind`, recall prompt history only on empty composer (`resolvePromptHistoryNavigation`), support `'adaptive'` OS light/dark theme (`prefers-color-scheme`) + hover preview (`resolveEffectiveTheme`), and keep z-index layering (`z-0` messages, `z-20` composer, `z-30` header, `z-40` menus, `z-50` tooltips)."
 
 dont:
   - "Do not use Svelte 3/4 `export let` props or legacy `writable` stores."

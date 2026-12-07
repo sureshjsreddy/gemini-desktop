@@ -3,7 +3,7 @@ type: product_standard
 title: Antigravity CLI (agy) Plugins & Extensions Management Standard
 domain: product
 status: approved
-version: 1.9.0
+version: 1.10.0
 authority:
   level: official
   confidence: high
@@ -24,7 +24,8 @@ do:
   - "Gate `agy plugin` execution strictly on `activeEngine === 'agy'` with `agy` binary present; show an informational banner when `gemini` is active."
   - "Share `PINNED_AKBO_CLI_VERSION` (`3.6.1`) + `isAkboCliVersionOutdated` (`mcpPresets.ts`) with `get_akbo_cli_status_for_home` and `install_akbo_cli_local`, and display `diagnose_mcp_runtime` BAIC warnings on the `akbo` card."
   - "Configure Central Pool via `get_akbo_pool_config`/`save_akbo_pool_config` (`~/.gemini/config/akbo_pool.json`; `stageOnly: true`, `cliOnlyMode: false`; omit `mcp_config.json` when `cliOnlyMode` is `true`)."
-  - "Keep `akbo` `plugin.json` metadata-only (relying on `agy` auto-discovery of `skills/`, `rules/`, `hooks.json`, `mcp_config.json`), emit `{}` on stdout from `hooks/on-stop.cjs` (skipping fallback dir turns and empty observations), and route IDE-fallback `mcp.cjs` calls via `AKBO_CENTRAL_POOL_DIR` without workspace `.akb/` writes."
+  - "Keep `akbo` `plugin.json` metadata-only (relying on `agy` auto-discovery of `skills/`, `rules/`, `hooks.json`, `mcp_config.json`), include YAML `description:` frontmatter in generated `rules/AGENTS.md` files, emit `{}` on stdout from `hooks/on-stop.cjs` (skipping fallback dir turns and empty observations), and route IDE-fallback `mcp.cjs` calls via `AKBO_CENTRAL_POOL_DIR` without workspace `.akb/` writes."
+  - "Parse all arrays in `agy plugin validate --json` (`findings`, `issues`, `errors`, `warnings`, `notes`) with `file` paths inside `parse_plugin_validation_output`, expose `--force` overwrite options for Claude/Gemini plugin imports, and show the 64-character `mcp_<plugin>_<server>_` prefix budget in `PluginsModal.svelte`."
 
 dont:
   - "Do not execute `agy plugin` commands when `gemini` is active or overwrite existing custom plugin directories without confirmation."

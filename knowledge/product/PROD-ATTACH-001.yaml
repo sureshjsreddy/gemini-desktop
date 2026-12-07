@@ -3,7 +3,7 @@ type: product_standard
 title: Context & File Attachments with Inline Mention Autocomplete
 domain: product
 status: approved
-version: 1.1.0
+version: 1.2.0
 authority:
   level: official
   confidence: high
@@ -20,12 +20,12 @@ applies_to:
   - src-tauri/src/commands/session.rs
 
 rule:
-  "Attached workspace files, folders, `@git:*` tokens, images, and drag-and-drop items resolve into `@path` references or ACP image blocks without blocking UI threads."
+  "Attached workspace files, folders, `@git:*` tokens, images, audio, and embedded documents resolve into `@path` references or capability-gated ACP multimodal blocks (`image`, `audio`, `resource`) without blocking UI threads."
 
 do:
   - "Crawl directories off-thread (`list_workspace_files`, depth 7), filtering dotfiles and build/cache dirs (`node_modules`, `target`, `dist`, `build`, `.svelte-kit`) by default."
   - "Resolve `@git:diff`, `@git:staged`, and `@git:status` in `resolve_git_context` using `CREATE_NO_WINDOW` (0x08000000) in the active workspace."
-  - "Save pasted/dropped images via `save_clipboard_image` (`.gemini/attachments/screenshot_<ts>.png` or AppData fallback) and append unmentioned chips as `@path` refs before dispatch."
+  - "Save pasted/dropped images via `save_clipboard_image` (`.gemini/attachments/screenshot_<ts>.png` or AppData fallback), validate encoded PNG/JPEG/GIF/WebP headers against a 32,768px axis cap (`check_image_dimensions_within_limit`), and emit ACP `audio` / `resource` (`embeddedContext`) blocks when advertised by `AgentCapabilitiesState`."
 
 dont:
   - "Do not block the UI thread during directory crawling or display hidden/build directories by default."

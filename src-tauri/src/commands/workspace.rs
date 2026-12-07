@@ -287,6 +287,10 @@ pub struct WorkspaceContextProbe {
     pub has_agents_skills: bool,
     #[serde(default)]
     pub has_dot_agent: bool,
+    #[serde(default)]
+    pub has_global_agents_skills: bool,
+    #[serde(default)]
+    pub has_global_gemini_skills: bool,
     pub detected_stack: Vec<String>,
 }
 
@@ -460,6 +464,8 @@ pub fn probe_workspace_context(path: String) -> Result<WorkspaceContextProbe, St
             has_gemini_skills: false,
             has_agents_skills: false,
             has_dot_agent: false,
+            has_global_agents_skills: false,
+            has_global_gemini_skills: false,
             detected_stack: Vec::new(),
         });
     }
@@ -480,6 +486,17 @@ pub fn probe_directory_signals(
     let has_gemini_skills = p.join(".gemini").join("skills").is_dir();
     let has_agents_skills = p.join(".agents").join("skills").is_dir() || p.join(".agent").join("skills").is_dir();
     let has_dot_agent = p.join(".agent").is_dir();
+    let (has_global_agents_skills, has_global_gemini_skills) = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .ok()
+        .map(|h| {
+            let home_path = PathBuf::from(h);
+            (
+                home_path.join(".agents").join("skills").is_dir(),
+                home_path.join(".gemini").join("skills").is_dir(),
+            )
+        })
+        .unwrap_or((false, false));
 
     let mut detected_stack = Vec::new();
     if p.join("package.json").is_file() {
@@ -516,6 +533,8 @@ pub fn probe_directory_signals(
         has_gemini_skills,
         has_agents_skills,
         has_dot_agent,
+        has_global_agents_skills,
+        has_global_gemini_skills,
         detected_stack,
     }
 }

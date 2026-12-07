@@ -2,6 +2,8 @@
   import { onMount, onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+  import { shouldAutoApproveInAutoEdit } from "$lib/utils/permissionDiffs";
+  import { parseAcpErrorNotice } from "$lib/utils/acpErrors";
   import type {
     Workspace,
     Session,
@@ -27,7 +29,12 @@
     TurnMilestoneStep,
   } from "$lib/types";
   import { mergeContextUsage, mergeTurnUsage } from "$lib/utils/contextUsage";
-  import { normalizeAcpPlanEntries } from "$lib/utils/toolSteps";
+  import {
+    normalizeAcpPlanEntries,
+    beginThinkingSegment,
+    pauseThinkingSegment,
+    finalizeThinkingDurationMs,
+  } from "$lib/utils/toolSteps";
   import { parseDebugError } from "$lib/utils/debugParser";
   import { notifyBackgroundTaskComplete, setupNotificationActionListener } from "$lib/utils/notifications";
   import Sidebar from "$lib/components/Sidebar.svelte";
@@ -89,6 +96,9 @@
   let streamingText = $derived(activeStreamState.streamingText);
   let streamingThoughtText = $derived(activeStreamState.thoughtText || "");
   let streamingThinkingStartedAt = $derived(activeStreamState.thinkingStartedAt);
+  let streamingThinkingActive = $derived(Boolean(activeStreamState.activeThinkingSegmentStart));
+  let streamingThinkingActiveStart = $derived(activeStreamState.activeThinkingSegmentStart);
+  let streamingThinkingDurationMs = $derived(activeStreamState.thinkingDurationMs);
   let streamingRetryNotice = $derived(activeStreamState.retryNotice || "");
   let toolPermission = $derived(activeStreamState.toolPermission);
   let pendingPermissionCount = $derived(
@@ -190,6 +200,7 @@
   let unlistenSessionReset: UnlistenFn | null = null;
   let unlistenRetryNotice: UnlistenFn | null = null;
   let sessionResetNotices = $state<Record<string, string>>({});
+  let sessionErrorNotices = $state<Record<string, import("$lib/types").AcpErrorNotice>>({});
 
   // Instant Debug Doctor State
   let activeDebugError = $state<ParsedDebugError | null>(null);
@@ -300,9 +311,11 @@
         }
 
         if (reset) {
+          Object.assign(streamStates[session_id], pauseThinkingSegment(streamStates[session_id], Date.now()));
           streamStates[session_id].streamingText = cleanDelta;
           streamStates[session_id].retryNotice = undefined;
         } else if (cleanDelta) {
+          Object.assign(streamStates[session_id], pauseThinkingSegment(streamStates[session_id], Date.now()));
           streamStates[session_id].retryNotice = undefined;
           const current = streamStates[session_id].streamingText;
           if (!current) {
@@ -370,44 +383,18 @@
           return;
         }
 
-        // 2. Auto-Edit Mode: Auto-approve file edits and safe inspection tools (reads, searches)
-        if (targetApprovalMode === "auto_edit" && !isAskQuestion) {
-          const kind = (payload.kind || "").toLowerCase();
-          const name = (payload.tool_name || "").toLowerCase();
-          const isSafe =
-            kind === "edit" ||
-            kind === "read" ||
-            kind === "search" ||
-            kind === "think" ||
-            kind === "fetch" ||
-            name.includes("write") ||
-            name.includes("edit") ||
-            name.includes("replace") ||
-            name.includes("patch") ||
-            name.includes("create") ||
-            name.includes("read") ||
-            name.includes("search") ||
-            name.includes("grep") ||
-            name.includes("view") ||
-            name.includes("list") ||
-            name.includes("glob") ||
-            name.includes("find") ||
-            name.includes("inspect") ||
-            name.includes("diff") ||
-            name.includes("cat") ||
-            name.includes("show");
-
-          if (isSafe) {
-            try {
-              await invoke("respond_tool_permission", {
-                requestId: payload.request_id,
-                allowed: true,
-              });
-            } catch (e) {
-              console.error("Failed to auto-approve safe tool in auto_edit mode:", e);
-            }
-            return;
+        // 2. Auto-Edit Mode: Auto-approve safe workspace inspection and normal edits,
+        // respecting ACP autoReview escalations, Ask/force_ask reasons, and sensitive config paths.
+        if (targetApprovalMode === "auto_edit" && shouldAutoApproveInAutoEdit(payload)) {
+          try {
+            await invoke("respond_tool_permission", {
+              requestId: payload.request_id,
+              allowed: true,
+            });
+          } catch (e) {
+            console.error("Failed to auto-approve safe tool in auto_edit mode:", e);
           }
+          return;
         }
 
         // 3. Ask Mode (default), Sandboxed Auto escalations, AskQuestion, or unsafe command: queue interactive UI prompt
@@ -485,6 +472,7 @@
             raw_output: payload.raw_output || prev.raw_output,
             parameters: payload.parameters || prev.parameters,
             duration_ms: duration ?? prev.duration_ms,
+            auto_review: payload.auto_review ?? prev.auto_review,
           };
         } else {
           list.push({
@@ -497,9 +485,11 @@
             raw_output: payload.raw_output,
             parameters: payload.parameters,
             created_at: new Date(now).toISOString(),
+            auto_review: payload.auto_review,
           });
         }
         streamStates[sessionId].toolCalls = [...list];
+        Object.assign(streamStates[sessionId], pauseThinkingSegment(streamStates[sessionId], now));
         streamStates[sessionId].retryNotice = undefined;
         streamStates = { ...streamStates };
 
@@ -545,7 +535,10 @@
       }
       console.error("ACP Error:", payload);
       if (targetSid) {
+        const notice = parseAcpErrorNotice(payload);
+        sessionErrorNotices = { ...sessionErrorNotices, [targetSid]: notice };
         if (streamStates[targetSid]) {
+          streamStates[targetSid].errorNotice = notice;
           streamStates[targetSid].streamingText += `\n\n> ⚠️ **Error:** ${friendlyMsg}`;
         }
         finishStreamingForSession(targetSid);
@@ -610,9 +603,7 @@
           };
         }
         streamStates[sid].retryNotice = undefined;
-        if (!streamStates[sid].thinkingStartedAt) {
-          streamStates[sid].thinkingStartedAt = Date.now();
-        }
+        Object.assign(streamStates[sid], beginThinkingSegment(streamStates[sid], Date.now()));
         streamStates[sid].thoughtText = (streamStates[sid].thoughtText || "") + delta;
         streamStates = { ...streamStates };
       }
@@ -1238,10 +1229,10 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
       displayPrompt = "🧠 /model: Query active model capabilities";
     }
 
-    // Extract image attachments (resolved against workspace root when relative) for native ACP multimodal blocks
+    // Extract file/external attachments (images, audio, spreadsheets, PDFs, Office docs) for native ACP blocks
     const wsRoot = (activeWorkspace.path || "").replace(/[\\/]+$/, "");
-    const imageAttachments = (attachmentsList || [])
-      .filter((att) => /\.(png|jpe?g|webp|gif)$/i.test(att.path || ""))
+    const resolvedAttachments = (attachmentsList || [])
+      .filter((att) => (att.kind === "file" || att.kind === "external") && Boolean((att.path || "").trim()))
       .map((att) => {
         const rawPath = att.path || "";
         const isAbs = /^[a-zA-Z]:[\\/]/.test(rawPath) || rawPath.startsWith("\\\\") || rawPath.startsWith("/");
@@ -1264,6 +1255,12 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
     pendingUserMessages[targetSessionId] = userMsg;
     if (activeSessionId === targetSessionId) {
       messages = [...messages, userMsg];
+    }
+
+    if (sessionErrorNotices[targetSessionId]) {
+      const nextErrors = { ...sessionErrorNotices };
+      delete nextErrors[targetSessionId];
+      sessionErrorNotices = nextErrors;
     }
 
     // Initialize session stream state
@@ -1292,7 +1289,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
         model: targetModel,
         approvalMode,
         messageId: userMsg.id,
-        attachments: imageAttachments.length > 0 ? imageAttachments : undefined,
+        attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
       });
     } catch (err: any) {
       if (streamStates[targetSessionId]) {
@@ -1310,9 +1307,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
 
     let finalText = stream.streamingText.trim();
     const finalThoughtText = (stream.thoughtText || "").trim();
-    const thinkingDurationMs = stream.thinkingStartedAt
-      ? Math.max(0, Date.now() - stream.thinkingStartedAt)
-      : stream.thinkingDurationMs;
+    const thinkingDurationMs = finalizeThinkingDurationMs(stream, Date.now());
 
     // Auto-finalize any dangling tool calls or plan milestones when a turn completes
     const toolCalls = stream.toolCalls && stream.toolCalls.length > 0
@@ -1583,6 +1578,9 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
       {streamingText}
       {streamingThoughtText}
       {streamingThinkingStartedAt}
+      {streamingThinkingActive}
+      {streamingThinkingActiveStart}
+      {streamingThinkingDurationMs}
       {streamingRetryNotice}
       {messageThoughts}
       {messageMilestones}
@@ -1628,6 +1626,15 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
         delete next[activeSessionId];
         sessionResetNotices = next;
       }}
+      errorNotice={activeSessionId ? (sessionErrorNotices[activeSessionId] ?? null) : null}
+      onDismissErrorNotice={() => {
+        if (!activeSessionId) return;
+        const next = { ...sessionErrorNotices };
+        delete next[activeSessionId];
+        sessionErrorNotices = next;
+      }}
+      onSelectAnotherModel={() => modalManager.open("workspace")}
+      onOpenUsage={() => modalManager.openWithTab("cli-setup", "diagnostics")}
       onOpenConversationRef={async (convId: string) => {
         if (!convId) return false;
         const matched = sessions.find((s) => s.id === convId || s.acp_session_id === convId);

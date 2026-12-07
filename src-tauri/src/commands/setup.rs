@@ -2207,7 +2207,7 @@ pub struct PluginImportResult {
 }
 
 #[tauri::command]
-pub async fn import_gemini_plugins_via_agy() -> Result<PluginImportResult, String> {
+pub async fn import_gemini_plugins_via_agy(force: Option<bool>) -> Result<PluginImportResult, String> {
     let bin = match crate::process_manager::find_agy_executable() {
         Some(p) => p,
         None => {
@@ -2219,13 +2219,16 @@ pub async fn import_gemini_plugins_via_agy() -> Result<PluginImportResult, Strin
         }
     };
 
+    let use_force = force.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
         let user_home = crate::process_manager::ProcessSupervisor::fallback_safe_dir();
 
-        let mut cmd = crate::process_manager::ProcessSupervisor::build_cli_command(
-            &bin,
-            &["plugin", "import", "gemini"],
-        );
+        let args: Vec<&str> = if use_force {
+            vec!["plugin", "import", "gemini", "--force"]
+        } else {
+            vec!["plugin", "import", "gemini"]
+        };
+        let mut cmd = crate::process_manager::ProcessSupervisor::build_cli_command(&bin, &args);
         cmd.current_dir(&user_home);
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());

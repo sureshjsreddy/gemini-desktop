@@ -40,6 +40,9 @@ import {
   extractImpactChips,
   buildTurnReceiptSummary,
   stripToolEmojiPrefix,
+  beginThinkingSegment,
+  pauseThinkingSegment,
+  finalizeThinkingDurationMs,
 } from "../src/lib/utils/toolSteps.ts";
 import {
   toWorkspaceRelativeGitPath,
@@ -50,7 +53,11 @@ import {
 import {
   formatPermissionLocation,
   extractPermissionPreviewData,
+  extractAutoReviewEscalationTrigger,
+  shouldAutoApproveInAutoEdit,
 } from "../src/lib/utils/permissionDiffs.ts";
+import { parseAcpErrorNotice, isSafeHttpsUrl } from "../src/lib/utils/acpErrors.ts";
+import { resolveEffectiveTheme } from "../src/lib/utils/themeResolver.ts";
 import {
   ALLOWED_MARKDOWN_URI_REGEXP,
   classifyMarkdownLink,
@@ -263,7 +270,7 @@ test("cliSetup: dirty check, User Env comparison, and engine-aware diagnostics",
     testResult: null,
   });
   assert.equal(agyDiag.binary.status, "ok");
-  assert.equal(agyDiag.auth.detail, "Antigravity OAuth (Keyring)");
+  assert.equal(agyDiag.auth.detail, "Antigravity OAuth (Keyring + OS System Proxy fallback)");
   assert.equal(agyDiag.model.detail, "auto (agy) (Ready)");
 
   // AGY_ADC_AUTH unset in Windows and unchecked must leave syncRequest.agyAdcAuth undefined
@@ -782,4 +789,142 @@ test("markdownMath handles conversation links, label stripping, shell-safe inlin
     testResult: null,
   });
   assert.equal(geminiDefaultDiag.model.detail, "auto (Ready)");
+
+  // Phase 1: auto_edit security guards (sensitive paths & autoReview escalation)
+  assert.equal(
+    shouldAutoApproveInAutoEdit({
+      tool_name: "edit_file",
+      kind: "edit",
+      parameters: { path: "src/lib/app.ts" },
+    }),
+    true
+  );
+  assert.equal(
+    shouldAutoApproveInAutoEdit({
+      tool_name: "read_file",
+      kind: "read",
+      parameters: { path: ".env.local" },
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoApproveInAutoEdit({
+      tool_name: "edit_file",
+      kind: "edit",
+      locations: [{ uri: "file:///C:/repo/.git/config" }],
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoApproveInAutoEdit({
+      tool_name: "edit_file",
+      kind: "edit",
+      parameters: { path: "src/index.ts" },
+      auto_review: { escalated: true, trigger: "Protected policy rule" },
+    }),
+    false
+  );
+  assert.equal(
+    extractAutoReviewEscalationTrigger({ decision: "escalate", trigger: "force_ask hook" }),
+    "force_ask hook"
+  );
+
+  // Phase 2: ACP error notice classification & URL extraction
+  const prepaidNotice = parseAcpErrorNotice({
+    errorInfo: {
+      category: "prepaid_empty",
+      headline: "Organization prepaid AI credits are empty",
+      details: "Your org prepaid balance is empty.",
+      actionUrl: "https://cloud.google.com/billing/docs",
+      actionLabel: "Learn more",
+      canSelectAnotherModel: true,
+    },
+  });
+  assert.equal(prepaidNotice.category, "prepaid_empty");
+  assert.equal(prepaidNotice.actionUrl, "https://cloud.google.com/billing/docs");
+  assert.equal(prepaidNotice.canSelectAnotherModel, true);
+
+  const fallback403 = parseAcpErrorNotice({
+    friendlyMessage: "HTTP 403 suspended. Appeal at https://support.google.com/appeal",
+  });
+  assert.equal(fallback403.category, "forbidden_tos");
+  assert.equal(fallback403.actionUrl, "https://support.google.com/appeal");
+});
+
+test("acpErrors: rolling quota, reasoning limits, and unsafe URL filtering", () => {
+  assert.equal(isSafeHttpsUrl("https://example.com/appeal"), true);
+  assert.equal(isSafeHttpsUrl("http://example.com"), false);
+  assert.equal(isSafeHttpsUrl("javascript:alert(1)"), false);
+
+  const rolling = parseAcpErrorNotice({
+    friendlyMessage: "5-hour usage limit reached for gemini-4",
+  });
+  assert.equal(rolling.category, "rolling_quota");
+  assert.equal(rolling.canSelectAnotherModel, true);
+
+  const reasoning = parseAcpErrorNotice({
+    friendlyMessage: "Exceeded combined reasoning and output tokens",
+  });
+  assert.equal(reasoning.category, "reasoning_output_limit");
+  assert.equal(reasoning.canSelectAnotherModel, true);
+});
+
+test("themeResolver: adaptive OS preference and Esc-revertable live preview", () => {
+  assert.equal(
+    resolveEffectiveTheme({
+      selected: "adaptive",
+      preview: null,
+      prefersDark: true,
+      darkTheme: "warm-dusk",
+      lightTheme: "platinum-white",
+    }),
+    "warm-dusk"
+  );
+  assert.equal(
+    resolveEffectiveTheme({
+      selected: "adaptive",
+      preview: null,
+      prefersDark: false,
+      darkTheme: "warm-dusk",
+      lightTheme: "platinum-white",
+    }),
+    "platinum-white"
+  );
+  assert.equal(
+    resolveEffectiveTheme({
+      selected: "adaptive",
+      preview: "cyber-emerald",
+      prefersDark: false,
+      darkTheme: "soft-dark",
+      lightTheme: "platinum-white",
+    }),
+    "cyber-emerald"
+  );
+  assert.equal(
+    resolveEffectiveTheme({
+      selected: "gemini-aurora",
+      preview: null,
+      prefersDark: false,
+      darkTheme: "soft-dark",
+      lightTheme: "platinum-white",
+    }),
+    "gemini-aurora"
+  );
+});
+
+test("toolSteps: thinking-only duration pauses cleanly during tools and streaming", () => {
+  let tState = {};
+  tState = beginThinkingSegment(tState, 1000);
+  tState = beginThinkingSegment(tState, 2500);
+  assert.equal(tState.thinkingStartedAt, 1000);
+  tState = pauseThinkingSegment(tState, 4000);
+  assert.equal(tState.thinkingDurationMs, 3000);
+  assert.equal(tState.activeThinkingSegmentStart, undefined);
+  // Idempotent pause while already paused
+  tState = pauseThinkingSegment(tState, 9000);
+  assert.equal(tState.thinkingDurationMs, 3000);
+  // Simulate 20s tool execution, then 2s more thinking, then 5s text streaming
+  tState = beginThinkingSegment(tState, 24000);
+  tState = pauseThinkingSegment(tState, 26000);
+  assert.equal(finalizeThinkingDurationMs(tState, 31000), 5000);
 });

@@ -1,15 +1,15 @@
-export type ThemeId =
-  | "soft-dark"
-  | "warm-dusk"
-  | "platinum-dark"
-  | "platinum-white"
-  | "gemini-aurora"
-  | "cyber-emerald";
+import {
+  resolveEffectiveTheme,
+  isConcreteThemeId,
+  type ConcreteThemeId,
+  type ThemeId,
+  type FontSize,
+} from "$lib/utils/themeResolver";
 
-export type FontSize = "normal" | "comfortable";
+export type { ConcreteThemeId, ThemeId, FontSize };
 
 export interface ThemeInfo {
-  id: ThemeId;
+  id: ConcreteThemeId;
   name: string;
   tagline: string;
   accent: string;
@@ -81,11 +81,47 @@ export const THEMES: ThemeInfo[] = [
 class ThemeManager {
   current = $state<ThemeId>("soft-dark");
   fontSize = $state<FontSize>("normal");
+  adaptiveDarkTheme = $state<ConcreteThemeId>("soft-dark");
+  adaptiveLightTheme = $state<ConcreteThemeId>("platinum-white");
+  previewOverride = $state<ThemeId | null>(null);
+  systemPrefersDark = $state<boolean>(true);
+  private mediaQueryList: MediaQueryList | null = null;
+
+  effectiveTheme = $derived<ConcreteThemeId>(
+    resolveEffectiveTheme({
+      selected: this.current,
+      preview: this.previewOverride,
+      prefersDark: this.systemPrefersDark,
+      darkTheme: this.adaptiveDarkTheme,
+      lightTheme: this.adaptiveLightTheme,
+    })
+  );
 
   init() {
     if (typeof window === "undefined") return;
+
+    if (typeof window.matchMedia === "function") {
+      this.mediaQueryList = window.matchMedia("(prefers-color-scheme: dark)");
+      this.systemPrefersDark = this.mediaQueryList.matches;
+      const onChange = (e: MediaQueryListEvent) => {
+        this.systemPrefersDark = e.matches;
+        this.apply();
+      };
+      this.mediaQueryList.addEventListener?.("change", onChange);
+    }
+
+    const savedDark = localStorage.getItem("gemini_desktop_adaptive_dark_theme");
+    if (isConcreteThemeId(savedDark) && savedDark !== "platinum-white") {
+      this.adaptiveDarkTheme = savedDark;
+    }
+
+    const savedLight = localStorage.getItem("gemini_desktop_adaptive_light_theme");
+    if (savedLight === "platinum-white") {
+      this.adaptiveLightTheme = savedLight;
+    }
+
     const saved = localStorage.getItem("gemini_desktop_theme") as ThemeId | null;
-    if (saved && THEMES.some((t) => t.id === saved)) {
+    if (saved === "adaptive" || isConcreteThemeId(saved)) {
       this.current = saved;
     } else {
       this.current = "soft-dark";
@@ -100,11 +136,33 @@ class ThemeManager {
   }
 
   setTheme(id: ThemeId) {
+    this.previewOverride = null;
     this.current = id;
     if (typeof window !== "undefined") {
       localStorage.setItem("gemini_desktop_theme", id);
       this.apply();
     }
+  }
+
+  setAdaptiveDarkTheme(id: ConcreteThemeId) {
+    this.adaptiveDarkTheme = id;
+    if (typeof window !== "undefined") {
+      localStorage.setItem("gemini_desktop_adaptive_dark_theme", id);
+      this.apply();
+    }
+  }
+
+  setAdaptiveLightTheme(id: ConcreteThemeId) {
+    this.adaptiveLightTheme = id;
+    if (typeof window !== "undefined") {
+      localStorage.setItem("gemini_desktop_adaptive_light_theme", id);
+      this.apply();
+    }
+  }
+
+  previewTheme(id: ThemeId | null) {
+    this.previewOverride = id;
+    this.apply();
   }
 
   setFontSize(size: FontSize) {
@@ -117,7 +175,14 @@ class ThemeManager {
 
   private apply() {
     if (typeof document !== "undefined") {
-      document.documentElement.setAttribute("data-theme", this.current);
+      const targetTheme = resolveEffectiveTheme({
+        selected: this.current,
+        preview: this.previewOverride,
+        prefersDark: this.systemPrefersDark,
+        darkTheme: this.adaptiveDarkTheme,
+        lightTheme: this.adaptiveLightTheme,
+      });
+      document.documentElement.setAttribute("data-theme", targetTheme);
       document.documentElement.setAttribute("data-font-size", this.fontSize);
     }
   }

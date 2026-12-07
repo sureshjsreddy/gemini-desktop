@@ -3,7 +3,7 @@ type: product_standard
 title: Interactive Tool Permission Approval & Safe System Execution
 domain: product
 status: approved
-version: 2.1.0
+version: 2.2.0
 authority:
   level: official
   confidence: high
@@ -20,6 +20,7 @@ applies_to:
   - src/lib/components/RewindModal.svelte
   - src/lib/utils/approvalModes.ts
   - src/lib/utils/permissionDiffs.ts
+  - src/lib/utils/acpErrors.ts
   - src/lib/utils/toolSteps.ts
   - src-tauri/src/acp_client.rs
 
@@ -29,11 +30,12 @@ rule:
 do:
   - "Default new workspaces/sessions to `default` (Ask Permission), sync runtime mode via `session/set_mode`, and pass engine CLI mode flags + `--skip-trust`."
   - "Preserve JSON-RPC `request_id` types (`serde_json::Value` / `number | string`) in `ToolPermissionPayload` and `respond_tool_permission` (`agy` sends string IDs; `gemini` sends numbers), extracting MCP `server_name`/`tool_name` metadata via `extract_permission_tool_name`."
-  - "Render diff previews (`extractPermissionPreviewData`), decoded `file:///` locations (`formatPermissionLocation`), live `streamingRetryNotice` banners (`ChatView.svelte`), and wall-clock turn duration (`formatDuration`); gate error panels strictly on `step.error && step.status === \"failed\"`."
+  - "Render diff previews (`extractPermissionPreviewData`), decoded `file:///` locations (`formatPermissionLocation`), `autoReview` escalation trigger badges (`extractAutoReviewEscalationTrigger`), actionable error banners (`acpErrors.ts`), live `streamingRetryNotice` banners (`ChatView.svelte`), thinking-only timers (`beginThinkingSegment`/`pauseThinkingSegment`), and live step duration (`ToolCallNode.svelte`); gate error panels strictly on `step.error && step.status === \"failed\"`."
   - "Filter slash commands in `ChatSlashPopover.svelte` by `active_cli_engine` (`/plugins`, `/usage` for `agy`; `/compress` for `gemini`)."
 
 dont:
   - "Do not allow clicking header/composer mode pills or permission prompts to switch approval modes; changes belong in `WorkspaceModal.svelte`."
+  - "Do not auto-approve `auto_edit` calls when `shouldAutoApproveInAutoEdit` / `should_auto_approve_in_auto_edit` detects sensitive paths, `Ask` reasons, or `autoReview` escalations."
   - "Do not auto-execute unconfirmed destructive commands in `default` mode or use deprecated `tools.exclude` config."
 
 reason:

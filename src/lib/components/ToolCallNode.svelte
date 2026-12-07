@@ -88,6 +88,23 @@
   }
 
   let formattedParams = $derived(formatParams(step.parameters));
+  let nowTickMs = $state(Date.now());
+  let isActiveStep = $derived(step.status === "in_progress" || step.status === "pending");
+
+  $effect(() => {
+    if (!isActiveStep || !step.created_at) return;
+    nowTickMs = Date.now();
+    const id = setInterval(() => {
+      nowTickMs = Date.now();
+    }, 1000);
+    return () => clearInterval(id);
+  });
+
+  let liveRunningDurationMs = $derived.by(() => {
+    if (!isActiveStep || !step.created_at) return 0;
+    const started = new Date(step.created_at).getTime();
+    return Number.isFinite(started) ? Math.max(0, nowTickMs - started) : 0;
+  });
 </script>
 
 <div class="my-1.5 rounded-xl border border-subtle bg-surface/60 overflow-hidden text-xs transition-all shadow-xs">
@@ -126,7 +143,9 @@
     <!-- Right Metadata Badge: Duration & Status -->
     <div class="flex items-center gap-2 shrink-0 text-[11px] text-muted-theme font-mono">
       {#if step.status === "in_progress" || step.status === "pending"}
-        <span class="text-accent-theme animate-pulse font-sans font-medium text-[11px]">Running...</span>
+        <span class="text-accent-theme animate-pulse font-sans font-medium text-[11px]">
+          Running...{liveRunningDurationMs >= 1000 ? ` ${formatDuration(liveRunningDurationMs)}` : ""}
+        </span>
       {:else if step.duration_ms && step.duration_ms > 0}
         <span>{formatDuration(step.duration_ms)}</span>
       {/if}

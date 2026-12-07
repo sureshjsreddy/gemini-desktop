@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { THEMES, themeManager, type ThemeId, type FontSize } from "$lib/theme.svelte";
-  import { X, Check, Palette, Eye, Type, Sparkles } from "lucide-svelte";
+  import { THEMES, themeManager, type ConcreteThemeId } from "$lib/theme.svelte";
+  import { X, Check, Palette, Eye, Type, Sparkles, Monitor } from "lucide-svelte";
 
   let {
     isOpen = false,
@@ -10,9 +10,16 @@
     onClose: () => void;
   } = $props();
 
+  const darkThemes = $derived(THEMES.filter((t) => t.id !== "platinum-white"));
+
+  function closeWithRevert() {
+    themeManager.previewTheme(null);
+    onClose();
+  }
+
   function handleKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape" && isOpen) {
-      onClose();
+      closeWithRevert();
     }
   }
 </script>
@@ -24,7 +31,7 @@
   <div
     role="presentation"
     class="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4 select-none"
-    onclick={onClose}
+    onclick={closeWithRevert}
     onkeydown={handleKeyDown}
   >
     <!-- Modal Card -->
@@ -49,7 +56,7 @@
           </div>
         </div>
         <button
-          onclick={onClose}
+          onclick={closeWithRevert}
           aria-label="Close modal"
           class="p-1 rounded-lg text-secondary-theme hover:text-primary-theme hover:bg-surface-elevated transition-colors"
         >
@@ -66,12 +73,77 @@
             <span>Color Palette & Contrast</span>
           </div>
 
-          <div class="space-y-2">
+          <div
+            class="space-y-2"
+            onmouseleave={() => themeManager.previewTheme(null)}
+            role="list"
+          >
+            <!-- Adaptive System OS Theme (agy 1.5.23) -->
+            <div
+              class="p-3 rounded-lg border transition-all {themeManager.current === 'adaptive' ? 'border-accent-theme bg-accent-subtle shadow-xs' : 'border-subtle hover:border-theme-strong bg-surface-elevated/40 hover:bg-surface-elevated'}"
+            >
+              <button
+                type="button"
+                onclick={() => themeManager.setTheme("adaptive")}
+                onmouseenter={() => themeManager.previewTheme("adaptive")}
+                onfocus={() => themeManager.previewTheme("adaptive")}
+                class="w-full text-left flex items-center justify-between cursor-pointer"
+              >
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-9 h-9 rounded-lg flex items-center justify-center shadow-inner border border-theme-default bg-gradient-to-br from-[#1e222a] via-[#1e222a] to-[#f8fafc] shrink-0">
+                    <Monitor size={15} class="text-sky-400 drop-shadow" />
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span class="text-xs font-semibold text-primary-theme">Adaptive (System Auto)</span>
+                      <span class="text-[9px] px-1.5 py-0.5 rounded font-medium bg-accent-subtle text-accent-theme border border-accent-subtle">
+                        OS Light/Dark
+                      </span>
+                      {#if themeManager.current === "adaptive"}
+                        <span class="text-[10px] px-1.5 py-0.5 rounded font-medium bg-accent-theme text-white">
+                          Active ({themeManager.systemPrefersDark ? "Dark" : "Light"})
+                        </span>
+                      {/if}
+                    </div>
+                    <p class="text-[11px] text-secondary-theme truncate">Automatically tracks Windows light/dark appearance (hover to live-preview, Esc reverts)</p>
+                  </div>
+                </div>
+                <div class="shrink-0 pl-2">
+                  {#if themeManager.current === "adaptive"}
+                    <div class="w-5 h-5 rounded-full bg-accent-theme flex items-center justify-center text-white">
+                      <Check size={12} strokeWidth={3} />
+                    </div>
+                  {:else}
+                    <div class="w-5 h-5 rounded-full border border-subtle"></div>
+                  {/if}
+                </div>
+              </button>
+
+              <div class="mt-2.5 pt-2 border-t border-subtle/60 flex items-center gap-3 text-[11px] flex-wrap">
+                <label class="flex items-center gap-1.5 text-secondary-theme">
+                  <span>Dark scheme:</span>
+                  <select
+                    value={themeManager.adaptiveDarkTheme}
+                    onchange={(e) => themeManager.setAdaptiveDarkTheme((e.target as HTMLSelectElement).value as ConcreteThemeId)}
+                    class="px-2 py-1 rounded bg-surface border border-theme-default text-primary-theme text-[11px]"
+                  >
+                    {#each darkThemes as dt}
+                      <option value={dt.id}>{dt.name}</option>
+                    {/each}
+                  </select>
+                </label>
+                <span class="text-muted-theme">Light scheme: <strong class="text-primary-theme font-medium">Platinum Light</strong></span>
+              </div>
+            </div>
+
             {#each THEMES as theme}
               {@const isSelected = themeManager.current === theme.id}
               <button
+                type="button"
                 onclick={() => themeManager.setTheme(theme.id)}
-                class="w-full p-3 rounded-lg border text-left flex items-center justify-between transition-all {isSelected ? 'border-accent-theme bg-accent-subtle shadow-xs' : 'border-subtle hover:border-theme-strong bg-surface-elevated/40 hover:bg-surface-elevated'}"
+                onmouseenter={() => themeManager.previewTheme(theme.id)}
+                onfocus={() => themeManager.previewTheme(theme.id)}
+                class="w-full p-3 rounded-lg border text-left flex items-center justify-between transition-all cursor-pointer {isSelected ? 'border-accent-theme bg-accent-subtle shadow-xs' : 'border-subtle hover:border-theme-strong bg-surface-elevated/40 hover:bg-surface-elevated'}"
               >
                 <div class="flex items-center gap-3 min-w-0">
                   <!-- Swatch Preview Bubble -->
@@ -166,7 +238,7 @@
       <!-- Footer -->
       <div class="px-5 py-3 border-t border-subtle bg-surface-elevated/50 flex justify-end">
         <button
-          onclick={onClose}
+          onclick={closeWithRevert}
           class="px-4 py-1.5 rounded-lg bg-accent-theme hover:bg-accent-hover text-white text-xs font-medium transition-colors shadow-xs"
         >
           Done

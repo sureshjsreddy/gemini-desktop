@@ -237,7 +237,7 @@ export function evaluateConnectionDiagnostics(input: {
       auth = {
         status: "pending",
         label: "2. Auth Protocol",
-        detail: "Antigravity OAuth (Keyring)",
+        detail: "Antigravity OAuth (Keyring + OS System Proxy fallback)",
       };
     }
   } else if (input.authMode === "api_key") {

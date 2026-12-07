@@ -522,12 +522,13 @@
     }
   }
 
-  async function handleImportGeminiPlugins() {
+  async function handleImportGeminiPlugins(useForce = false) {
     isImportingPlugins = true;
     pluginImportResult = null;
     try {
       pluginImportResult = await invoke<{ success: boolean; message: string; output: string }>(
         "import_gemini_plugins_via_agy",
+        { force: useForce },
       );
     } catch (e: any) {
       pluginImportResult = {
@@ -915,20 +916,31 @@
                     </p>
                   </div>
                   {#if isActiveInstalled}
-                    <button
-                      type="button"
-                      onclick={handleImportGeminiPlugins}
-                      disabled={isImportingPlugins}
-                      class="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-medium text-xs transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shrink-0"
-                    >
-                      {#if isImportingPlugins}
-                        <RefreshCw size={13} class="animate-spin" />
-                        <span>Importing...</span>
-                      {:else}
-                        <Sparkles size={13} />
-                        <span>Import Plugins</span>
-                      {/if}
-                    </button>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onclick={() => handleImportGeminiPlugins(false)}
+                        disabled={isImportingPlugins}
+                        class="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-medium text-xs transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+                      >
+                        {#if isImportingPlugins}
+                          <RefreshCw size={13} class="animate-spin" />
+                          <span>Importing...</span>
+                        {:else}
+                          <Sparkles size={13} />
+                          <span>Import Plugins</span>
+                        {/if}
+                      </button>
+                      <button
+                        type="button"
+                        onclick={() => handleImportGeminiPlugins(true)}
+                        disabled={isImportingPlugins}
+                        title="Pass --force to overwrite already-imported plugins (agy 1.5.24+)"
+                        class="px-2.5 py-1.5 rounded-lg bg-surface-elevated hover:bg-surface-hover border border-subtle text-secondary-theme hover:text-primary-theme font-medium text-[11px] transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        Force
+                      </button>
+                    </div>
                   {/if}
                 </div>
 

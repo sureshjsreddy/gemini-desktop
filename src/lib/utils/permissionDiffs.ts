@@ -410,3 +410,208 @@ export function extractPermissionPreviewData(content: unknown, parameters: unkno
 
   return { diffs, texts };
 }
+
+/** Returns true if a file path/URI references sensitive VCS, secrets, or IDE/CLI configuration. */
+export function isSensitivePermissionPath(raw: string): boolean {
+  const trimmed = raw.trim().replace(/^[`"' ]+|[`"' ]+$/g, "");
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (
+    trimmed.startsWith("\\\\") ||
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("\\??\\") ||
+    trimmed.startsWith("/??/")
+  ) {
+    return true;
+  }
+  if (lower.startsWith("file://") && !lower.startsWith("file:///") && !lower.startsWith("file://localhost/")) {
+    return true;
+  }
+  const normalized = normalizeLocationUri(trimmed).replace(/\\/g, "/").toLowerCase();
+  const segments = normalized.split("/").filter(Boolean);
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg === ".git" || seg === ".vscode" || seg === ".gemini" || seg === ".ssh" || seg === ".aws" || seg === ".gnupg") {
+      return true;
+    }
+    if (seg === ".env" || seg.startsWith(".env.")) {
+      return true;
+    }
+    if (
+      i === segments.length - 1 &&
+      (seg === "hooks.json" || seg === "mcp_config.json" || seg === "mcp.json" || seg === "config.json" || seg === "oauth_creds.json")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Extracts an escalation trigger label from ACP `autoReview` metadata when escalated. */
+export function extractAutoReviewEscalationTrigger(autoReview: unknown): string | null {
+  if (!autoReview || typeof autoReview !== "object") return null;
+  const rec = autoReview as Record<string, unknown>;
+  for (const key of ["trigger", "escalationTrigger", "reason"]) {
+    const val = rec[key];
+    if (typeof val === "string" && val.trim()) {
+      return val.trim();
+    }
+  }
+  if (rec.escalated === true || rec.autoApproved === false || rec.approved === false) {
+    return "Escalated by Auto Review";
+  }
+  for (const key of ["decision", "status", "outcome", "action", "verdict"]) {
+    const val = rec[key];
+    if (typeof val === "string") {
+      const lower = val.trim().toLowerCase();
+      if (["ask", "escalate", "escalated", "prompt", "deny", "manual", "review"].includes(lower)) {
+        return `Escalated (${val.trim()})`;
+      }
+    }
+  }
+  return null;
+}
+
+function collectPermissionPaths(payload: {
+  locations?: unknown;
+  parameters?: unknown;
+  content?: unknown;
+}): string[] {
+  const out: string[] = [];
+  const push = (val: unknown) => {
+    if (typeof val === "string" && val.trim()) out.push(val.trim());
+  };
+
+  if (Array.isArray(payload.locations)) {
+    for (const loc of payload.locations) {
+      if (typeof loc === "string") push(loc);
+      else if (loc && typeof loc === "object") {
+        const rec = loc as Record<string, unknown>;
+        push(rec.uri);
+        push(rec.path);
+        push(rec.file);
+        push(rec.TargetFile);
+      }
+    }
+  } else if (typeof payload.locations === "string") {
+    push(payload.locations);
+  } else if (payload.locations && typeof payload.locations === "object") {
+    const rec = payload.locations as Record<string, unknown>;
+    push(rec.uri);
+    push(rec.path);
+    push(rec.file);
+    push(rec.TargetFile);
+  }
+
+  if (Array.isArray(payload.content)) {
+    for (const item of payload.content) {
+      if (item && typeof item === "object") {
+        const rec = item as Record<string, unknown>;
+        push(rec.path);
+        push(rec.uri);
+      }
+    }
+  }
+
+  if (payload.parameters && typeof payload.parameters === "object") {
+    const p = payload.parameters as Record<string, unknown>;
+    for (const key of [
+      "Path",
+      "path",
+      "file_path",
+      "filePath",
+      "TargetFile",
+      "AbsolutePath",
+      "target_file",
+      "TargetDir",
+      "DirectoryPath",
+      "directory",
+      "SearchPath",
+    ]) {
+      push(p[key]);
+    }
+    if (Array.isArray(p.edits)) {
+      for (const edit of p.edits) {
+        if (edit && typeof edit === "object") {
+          const e = edit as Record<string, unknown>;
+          push(e.target);
+          push(e.path);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Mirrors backend `auto_edit` safety rules so frontend permission queueing never
+ * bypasses `autoReview` escalations, `Ask`/`force_ask` reasons, or sensitive paths.
+ */
+export function shouldAutoApproveInAutoEdit(payload: {
+  tool_name?: string;
+  kind?: string;
+  reason?: string;
+  locations?: unknown;
+  parameters?: unknown;
+  content?: unknown;
+  questions?: unknown;
+  auto_review?: unknown;
+}): boolean {
+  const name = (payload.tool_name || "").toLowerCase();
+  const isAskQuestion =
+    name.includes("askquestion") ||
+    name.includes("ask_question") ||
+    (Array.isArray(payload.questions) && payload.questions.length > 0);
+  if (isAskQuestion) return false;
+  if (extractAutoReviewEscalationTrigger(payload.auto_review) !== null) return false;
+
+  const reasonLower = (payload.reason || "").toLowerCase();
+  if (
+    [
+      "force_ask",
+      "ask rule",
+      "explicit ask",
+      "sensitive",
+      "protected",
+      "outside workspace",
+      "outside repo",
+      "policy",
+      "hook",
+      "escalat",
+      "requires confirmation",
+    ].some((kw) => reasonLower.includes(kw))
+  ) {
+    return false;
+  }
+
+  if (collectPermissionPaths(payload).some((p) => isSensitivePermissionPath(p))) {
+    return false;
+  }
+
+  const kind = (payload.kind || "").toLowerCase();
+  return (
+    kind === "edit" ||
+    kind === "read" ||
+    kind === "search" ||
+    kind === "think" ||
+    kind === "fetch" ||
+    [
+      "write",
+      "edit",
+      "replace",
+      "patch",
+      "create",
+      "read",
+      "search",
+      "grep",
+      "view",
+      "list",
+      "glob",
+      "find",
+      "inspect",
+      "diff",
+      "cat",
+      "show",
+    ].some((kw) => name.includes(kw))
+  );
+}

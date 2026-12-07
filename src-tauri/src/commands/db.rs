@@ -32,14 +32,103 @@ pub fn rename_session(state: State<AppState>, session_id: String, title: String)
     state.db.rename_session(&session_id, &title)
 }
 
+/// Determines whether `fork_session` can branch an upstream live ACP trajectory via `session/fork`
+/// instead of truncating mid-history locally and replaying context.
+pub fn should_use_upstream_acp_fork(
+    existing_msgs: &[Message],
+    up_to_message_id: Option<&str>,
+    supports_fork: bool,
+) -> bool {
+    if !supports_fork {
+        return false;
+    }
+    match (up_to_message_id, existing_msgs.last()) {
+        (None, _) => true,
+        (Some(target_id), Some(last)) => target_id == last.id,
+        _ => false,
+    }
+}
+
 #[tauri::command]
-pub fn fork_session(
-    state: State<AppState>,
+pub async fn fork_session(
+    state: State<'_, AppState>,
     session_id: String,
     up_to_message_id: Option<String>,
     custom_title: Option<String>,
 ) -> Result<Session, String> {
-    state.db.fork_session(&session_id, up_to_message_id.as_deref(), custom_title.as_deref())
+    let orig_session = state.db.get_session(&session_id)?;
+    let existing_msgs = state.db.list_messages(&session_id)?;
+    let is_full_tail_fork = should_use_upstream_acp_fork(
+        &existing_msgs,
+        up_to_message_id.as_deref(),
+        state.acp_session.get_agent_capabilities().supports_fork,
+    );
+
+    let mut forked = state
+        .db
+        .fork_session(&session_id, up_to_message_id.as_deref(), custom_title.as_deref())?;
+
+    if is_full_tail_fork {
+        let active_engine = state
+            .db
+            .get_setting("active_cli_engine")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "gemini".to_string());
+
+        let parent_acp_id = state.acp_session.get_acp_session_id(&session_id).or_else(|| {
+            orig_session.as_ref().and_then(|s| {
+                if s.acp_engine.as_deref() == Some(active_engine.as_str()) {
+                    s.acp_session_id.clone()
+                } else {
+                    None
+                }
+            })
+        });
+
+        if let Some(source_acp_id) = parent_acp_id.filter(|id| !id.trim().is_empty()) {
+            let ws_path_str = state
+                .db
+                .list_workspaces()
+                .ok()
+                .and_then(|list| list.into_iter().find(|w| w.id == forked.workspace_id))
+                .map(|w| w.path)
+                .unwrap_or_else(|| ".".to_string());
+            let active_mcp_servers = crate::commands::mcp::get_active_mcp_servers_for_session(
+                Some(ws_path_str.as_str()),
+                &active_engine,
+            );
+            let fork_params = serde_json::json!({
+                "sessionId": source_acp_id,
+                "cwd": ws_path_str,
+                "mcpServers": active_mcp_servers,
+            });
+            if let Ok(res) = state
+                .acp_session
+                .send_request_with_response("session/fork", fork_params)
+                .await
+            {
+                if let Some(new_acp_id) = res
+                    .get("sessionId")
+                    .and_then(|s| s.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    state.acp_session.register_session_mapping(&forked.id, new_acp_id);
+                    let _ = state.db.update_session_acp_binding(
+                        &forked.id,
+                        Some(new_acp_id),
+                        Some(&active_engine),
+                    );
+                    forked.acp_session_id = Some(new_acp_id.to_string());
+                    forked.acp_engine = Some(active_engine);
+                }
+            }
+        }
+    }
+
+    Ok(forked)
 }
 
 #[tauri::command]
@@ -145,5 +234,35 @@ mod tests {
         let parsed: Vec<Message> = serde_json::from_str(&json_str).unwrap();
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].content, "Explain Rust borrowing");
+    }
+
+    #[test]
+    fn test_should_use_upstream_acp_fork_gating() {
+        let msgs = vec![
+            Message {
+                id: "m1".to_string(),
+                session_id: "s1".to_string(),
+                role: "user".to_string(),
+                content: "hi".to_string(),
+                tool_calls_json: None,
+                token_count: 1,
+                created_at: "2026-12-07T00:00:00Z".to_string(),
+            },
+            Message {
+                id: "m2".to_string(),
+                session_id: "s1".to_string(),
+                role: "assistant".to_string(),
+                content: "hello".to_string(),
+                tool_calls_json: None,
+                token_count: 2,
+                created_at: "2026-12-07T00:00:01Z".to_string(),
+            },
+        ];
+        assert!(should_use_upstream_acp_fork(&msgs, None, true));
+        assert!(should_use_upstream_acp_fork(&msgs, Some("m2"), true));
+        assert!(!should_use_upstream_acp_fork(&msgs, Some("m1"), true));
+        assert!(!should_use_upstream_acp_fork(&msgs, Some("missing"), true));
+        assert!(!should_use_upstream_acp_fork(&msgs, None, false));
+        assert!(!should_use_upstream_acp_fork(&[], Some("m1"), true));
     }
 }

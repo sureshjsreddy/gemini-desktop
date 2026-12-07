@@ -66,6 +66,8 @@ pub struct ToolPermissionPayload {
     pub mcp_server: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub questions: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_review: Option<Value>,
 }
 
 /// Capabilities advertised by an ACP agent during `initialize`.
@@ -74,10 +76,13 @@ pub struct ToolPermissionPayload {
 pub struct AgentCapabilitiesState {
     pub supports_resume: bool,
     pub supports_close: bool,
+    pub supports_fork: bool,
     pub supports_image: bool,
+    pub supports_audio: bool,
     pub supports_embedded_context: bool,
     pub supports_additional_dirs: bool,
     pub supports_system_prompt_append: bool,
+    pub supports_auto_review: bool,
 }
 
 /// Extracts typed capability flags from an ACP `initialize` result payload.
@@ -101,12 +106,22 @@ pub fn parse_agent_capabilities(init_result: &Value) -> AgentCapabilitiesState {
         .map(|v| !v.is_null() && v.as_bool() != Some(false))
         .unwrap_or(false);
 
+    let supports_fork = session_caps
+        .and_then(|s| s.get("fork"))
+        .map(|v| !v.is_null() && v.as_bool() != Some(false))
+        .unwrap_or(false);
+
     let prompt_caps = caps
         .get("promptCapabilities")
         .or_else(|| caps.get("prompt_capabilities"));
 
     let supports_image = prompt_caps
         .and_then(|p| p.get("image"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let supports_audio = prompt_caps
+        .and_then(|p| p.get("audio"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
@@ -125,13 +140,21 @@ pub fn parse_agent_capabilities(init_result: &Value) -> AgentCapabilitiesState {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
+    let supports_auto_review = caps
+        .pointer("/_meta/antigravity/autoReview")
+        .map(|v| !v.is_null() && v.as_bool() != Some(false))
+        .unwrap_or(false);
+
     AgentCapabilitiesState {
         supports_resume,
         supports_close,
+        supports_fork,
         supports_image,
+        supports_audio,
         supports_embedded_context,
         supports_additional_dirs,
         supports_system_prompt_append,
+        supports_auto_review,
     }
 }
 
@@ -587,6 +610,288 @@ impl AcpSession {
         let result = build_permission_response_with_answer(allowed, option_id, stored_options, custom_answer);
         self.send_response_value(request_id, result).await
     }
+}
+
+/// Extracts `autoReview` metadata attached by Antigravity ACP notifications or permission requests.
+pub fn extract_auto_review_meta(val: &Value) -> Option<Value> {
+    val.pointer("/params/toolCall/_meta/antigravity/autoReview")
+        .or_else(|| val.pointer("/params/update/_meta/antigravity/autoReview"))
+        .or_else(|| val.pointer("/params/_meta/antigravity/autoReview"))
+        .filter(|v| !v.is_null())
+        .cloned()
+}
+
+/// Returns `true` when ACP `autoReview` metadata explicitly indicates an escalated / non-auto-approved call.
+pub fn auto_review_requires_escalation(auto_review: Option<&Value>) -> bool {
+    let Some(val) = auto_review else {
+        return false;
+    };
+    if let Some(obj) = val.as_object() {
+        if obj.get("escalated").and_then(|v| v.as_bool()) == Some(true) {
+            return true;
+        }
+        if obj.get("autoApproved").and_then(|v| v.as_bool()) == Some(false)
+            || obj.get("approved").and_then(|v| v.as_bool()) == Some(false)
+        {
+            return true;
+        }
+        for key in ["decision", "status", "outcome", "action", "verdict"] {
+            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                let lower = s.trim().to_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "ask" | "escalate" | "escalated" | "prompt" | "deny" | "manual" | "review"
+                ) {
+                    return true;
+                }
+            }
+        }
+        for key in ["trigger", "escalationTrigger", "reason"] {
+            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                if !s.trim().is_empty() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` when `raw` references a sensitive secret, VCS internal, or CLI/IDE configuration path
+/// (e.g. `.env`, `.git`, `.vscode`, `.gemini`, `hooks.json`, `mcp_config.json`, `config.json`).
+pub fn is_sensitive_workspace_or_config_path(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`');
+    if trimmed.is_empty() {
+        return false;
+    }
+    if crate::commands::workspace::is_unsafe_windows_unc_or_device_path(trimmed) {
+        return true;
+    }
+    let resolved = match crate::commands::session_diff::normalize_file_uri_or_path(trimmed) {
+        Some(p) => p,
+        None => return true, // Remote UNC file://server URI
+    };
+    let normalized = resolved.replace('\\', "/").to_lowercase();
+    let segments: Vec<&str> = normalized
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    for (idx, seg) in segments.iter().enumerate() {
+        if matches!(*seg, ".git" | ".vscode" | ".gemini" | ".ssh" | ".aws" | ".gnupg") {
+            return true;
+        }
+        if *seg == ".env" || seg.starts_with(".env.") {
+            return true;
+        }
+        let is_last = idx + 1 == segments.len();
+        if is_last
+            && matches!(
+                *seg,
+                "hooks.json" | "mcp_config.json" | "mcp.json" | "config.json" | "oauth_creds.json"
+            )
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Collects candidate file paths referenced by an ACP permission request across `locations`, `content`, and `parameters`.
+pub fn extract_permission_target_paths(
+    locations: Option<&Value>,
+    parameters: &Value,
+    content: Option<&Value>,
+) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut push = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            paths.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(locs) = locations {
+        match locs {
+            Value::Array(arr) => {
+                for loc in arr {
+                    if let Some(s) = loc.as_str() {
+                        push(s);
+                    } else if let Some(obj) = loc.as_object() {
+                        for key in ["uri", "path", "file", "TargetFile"] {
+                            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                                push(s);
+                            }
+                        }
+                    }
+                }
+            }
+            Value::Object(obj) => {
+                for key in ["uri", "path", "file", "TargetFile"] {
+                    if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                        push(s);
+                    }
+                }
+            }
+            Value::String(s) => push(s),
+            _ => {}
+        }
+    }
+
+    if let Some(Value::Array(items)) = content {
+        for item in items {
+            for key in ["path", "uri"] {
+                if let Some(s) = item.get(key).and_then(|v| v.as_str()) {
+                    push(s);
+                }
+            }
+        }
+    }
+
+    if let Some(obj) = parameters.as_object() {
+        for key in [
+            "Path",
+            "path",
+            "file_path",
+            "filePath",
+            "TargetFile",
+            "AbsolutePath",
+            "target_file",
+            "TargetDir",
+            "DirectoryPath",
+            "directory",
+            "SearchPath",
+        ] {
+            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                push(s);
+            }
+        }
+        if let Some(Value::Array(edits)) = obj.get("edits") {
+            for edit in edits {
+                if let Some(s) = edit.get("target").or_else(|| edit.get("path")).and_then(|v| v.as_str()) {
+                    push(s);
+                }
+            }
+        }
+    }
+
+    paths
+}
+
+fn reason_signals_escalation(reason: Option<&str>) -> bool {
+    let Some(raw) = reason.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let lower = raw.to_lowercase();
+    [
+        "force_ask",
+        "ask rule",
+        "explicit ask",
+        "sensitive",
+        "protected",
+        "outside workspace",
+        "outside repo",
+        "policy",
+        "hook",
+        "escalat",
+        "requires confirmation",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+/// Evaluates whether an ACP permission request can safely be auto-approved in `auto_edit` mode.
+/// Respects upstream `autoReview` escalations, explicit `Ask` / `force_ask` reasons, and sensitive config paths.
+pub fn should_auto_approve_in_auto_edit(
+    tool_name: &str,
+    kind: Option<&str>,
+    reason: Option<&str>,
+    locations: Option<&Value>,
+    parameters: &Value,
+    content: Option<&Value>,
+    auto_review: Option<&Value>,
+    is_ask_question: bool,
+) -> bool {
+    if is_ask_question {
+        return false;
+    }
+    if auto_review_requires_escalation(auto_review) {
+        return false;
+    }
+    if reason_signals_escalation(reason) {
+        return false;
+    }
+    if extract_permission_target_paths(locations, parameters, content)
+        .iter()
+        .any(|p| is_sensitive_workspace_or_config_path(p))
+    {
+        return false;
+    }
+
+    let name_lower = tool_name.to_lowercase();
+    matches!(kind, Some("edit") | Some("read") | Some("search") | Some("think") | Some("fetch"))
+        || [
+            "read", "write", "edit", "replace", "patch", "create", "list", "search", "grep",
+            "view", "glob", "find",
+        ]
+        .iter()
+        .any(|kw| name_lower.contains(kw))
+}
+
+/// Validates and resolves an ACP `fs/read_text_file` or `fs/write_text_file` path,
+/// rejecting remote UNC/device paths and sensitive internal VCS/CLI-config writes.
+pub fn resolve_safe_acp_fs_path(
+    raw_path: &str,
+    workspace_dir: Option<&Path>,
+    for_write: bool,
+) -> Result<PathBuf, (i64, String)> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err((-32602, "Invalid params: empty path".to_string()));
+    }
+    if crate::commands::workspace::is_unsafe_windows_unc_or_device_path(trimmed) {
+        return Err((-32602, format!("Blocked unsafe UNC or device path: {}", trimmed)));
+    }
+    let normalized = crate::commands::session_diff::normalize_file_uri_or_path(trimmed)
+        .ok_or_else(|| (-32602, format!("Blocked unsupported URI or remote UNC path: {}", trimmed)))?;
+
+    let path_buf = if Path::new(&normalized).is_relative() {
+        if let Some(ws_dir) = workspace_dir {
+            ws_dir.join(&normalized)
+        } else {
+            PathBuf::from(&normalized)
+        }
+    } else {
+        PathBuf::from(&normalized)
+    };
+
+    let norm_lower = path_buf.to_string_lossy().replace('\\', "/").to_lowercase();
+    let segs: Vec<&str> = norm_lower.split('/').filter(|s| !s.is_empty()).collect();
+
+    if for_write {
+        let touches_git_internal = segs
+            .windows(2)
+            .any(|w| w[0] == ".git" && !w[1].is_empty())
+            || segs.last() == Some(&".git");
+        let touches_home_config = segs.windows(2).any(|w| {
+            w[0] == ".gemini" && matches!(w[1], "config" | "antigravity-cli" | "settings.json")
+        }) || segs.iter().any(|s| matches!(*s, ".ssh" | ".aws" | ".gnupg"));
+        let touches_hooks = segs.last() == Some(&"hooks.json");
+
+        if touches_git_internal || touches_home_config || touches_hooks {
+            return Err((
+                -32000,
+                format!("Refused direct fs/write_text_file to protected path: {}", trimmed),
+            ));
+        }
+    } else if segs.iter().any(|s| matches!(*s, ".ssh" | ".aws" | ".gnupg")) {
+        return Err((
+            -32000,
+            format!("Refused direct fs/read_text_file from protected credential directory: {}", trimmed),
+        ));
+    }
+
+    Ok(path_buf)
 }
 
 pub fn extract_file_paths_from_acp_update(val: &Value) -> Vec<String> {
@@ -1047,10 +1352,7 @@ pub fn resolve_human_friendly_tool_title(
                 .filter(|s| !s.is_empty())
             {
                 let first_line = cmd.lines().next().unwrap_or(cmd).trim();
-                if first_line.len() > 60 {
-                    return format!("{}...", &first_line[..57]);
-                }
-                return first_line.to_string();
+                return crate::commands::truncate_utf8_with_ellipsis(first_line, 60);
             }
         }
 
@@ -1100,10 +1402,8 @@ pub fn resolve_human_friendly_tool_title(
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
             {
-                if q.len() > 50 {
-                    return format!("\"{}...\"", &q[..47]);
-                }
-                return format!("\"{}\"", q);
+                let display_q = crate::commands::truncate_utf8_with_ellipsis(q, 50);
+                return format!("\"{}\"", display_q);
             }
         }
 
@@ -1299,9 +1599,48 @@ pub fn build_acp_terminal_command_line(cmd: &str, args: Option<&[Value]>) -> Str
     parts.join(" ")
 }
 
-/// Extracts a concise human-readable error message from a JSON-RPC `error` payload,
-/// translating common Antigravity / Gemini auth, billing, and quota codes into guidance.
-pub fn format_acp_error_message(err_val: &Value) -> String {
+/// Structured error classification surfaced to the UI for quota, prepaid balance, 403 appeals, and token limits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpErrorClassification {
+    pub category: String,
+    pub headline: String,
+    pub details: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_label: Option<String>,
+    pub can_select_another_model: bool,
+}
+
+fn extract_safe_https_url(text: &str, err_val: Option<&Value>) -> Option<String> {
+    if let Some(val) = err_val {
+        for ptr in [
+            "/data/appealUrl",
+            "/data/appeal_url",
+            "/data/learnMoreUrl",
+            "/data/learn_more_url",
+            "/data/docsUrl",
+            "/data/url",
+        ] {
+            if let Some(u) = val.pointer(ptr).and_then(|v| v.as_str()).map(str::trim) {
+                if u.starts_with("https://") && u.len() > "https://".len() {
+                    return Some(u.to_string());
+                }
+            }
+        }
+    }
+    for token in text.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | ',' | '.' | ';'));
+        if cleaned.starts_with("https://") && cleaned.len() > "https://".len() {
+            return Some(cleaned.to_string());
+        }
+    }
+    None
+}
+
+/// Classifies an ACP JSON-RPC error payload into structured category, headline, action link, and model-switch hint.
+pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
     let raw_msg = err_val
         .get("message")
         .or_else(|| err_val.pointer("/data/message"))
@@ -1322,26 +1661,128 @@ pub fn format_acp_error_message(err_val: &Value) -> String {
     };
 
     let lower = combined.to_lowercase();
+    let action_url = extract_safe_https_url(&combined, Some(err_val));
+
     if lower.contains("407") || lower.contains("proxy authentication") || lower.contains("proxy_auth") {
-        format!(
-            "Corporate proxy authentication required (HTTP 407): {}. Configure HTTPS_PROXY credentials or corporate proxy trust.",
-            combined
-        )
+        AcpErrorClassification {
+            category: "proxy_auth".to_string(),
+            headline: "Corporate proxy authentication required (HTTP 407)".to_string(),
+            details: format!(
+                "{}. Configure HTTPS_PROXY credentials or corporate proxy trust.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: false,
+        }
     } else if lower.contains("unauthenticated") || lower.contains("401") || lower.contains("invalid api key") {
-        format!("Authentication required: {}. Sign in via CLI Setup or configure your API key.", combined)
-    } else if lower.contains("prepaid") || lower.contains("402") || lower.contains("quota") || lower.contains("billing") {
-        format!("Quota or billing limit reached: {}. Check your account balance or switch models.", combined)
+        AcpErrorClassification {
+            category: "auth_required".to_string(),
+            headline: "Authentication required".to_string(),
+            details: format!(
+                "{}. Sign in via CLI Setup or configure your API key.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: false,
+        }
     } else if lower.contains("403")
         || lower.contains("forbidden")
         || lower.contains("suspended")
         || lower.contains("terms of service")
     {
-        format!(
-            "Access forbidden or account suspended (HTTP 403): {}. Verify your account standing, license, or permissions.",
-            combined
-        )
+        AcpErrorClassification {
+            category: "forbidden_tos".to_string(),
+            headline: "Access forbidden or account suspended (HTTP 403)".to_string(),
+            details: format!(
+                "{}. Verify your account standing, license, or permissions.",
+                combined
+            ),
+            action_label: action_url.as_ref().map(|_| "Open Appeal / Account Link".to_string()),
+            action_url,
+            can_select_another_model: false,
+        }
+    } else if lower.contains("prepaid")
+        && (lower.contains("empty")
+            || lower.contains("insufficient")
+            || lower.contains("exhausted")
+            || lower.contains("wallet")
+            || lower.contains("balance")
+            || lower.contains("credit")
+            || lower.contains("402"))
+    {
+        AcpErrorClassification {
+            category: "prepaid_empty".to_string(),
+            headline: "Organization prepaid AI credits are empty".to_string(),
+            details: combined,
+            action_label: action_url.as_ref().map(|_| "Learn more".to_string()),
+            action_url,
+            can_select_another_model: true,
+        }
+    } else if lower.contains("5-hour")
+        || lower.contains("5 hour")
+        || lower.contains("5h ")
+        || lower.contains("rolling usage")
+        || lower.contains("usage limit")
+    {
+        AcpErrorClassification {
+            category: "rolling_quota".to_string(),
+            headline: "5-hour usage limit reached".to_string(),
+            details: combined,
+            action_url,
+            action_label: None,
+            can_select_another_model: true,
+        }
+    } else if (lower.contains("reasoning") && lower.contains("output"))
+        || (lower.contains("thinking") && lower.contains("output token"))
+        || lower.contains("max_output_tokens")
+    {
+        AcpErrorClassification {
+            category: "reasoning_output_limit".to_string(),
+            headline: "Reasoning and output token limit reached".to_string(),
+            details: format!(
+                "{}. Combined internal reasoning and response tokens hit the model output cap; reduce Reasoning Effort or split the prompt.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: true,
+        }
+    } else if lower.contains("prepaid") || lower.contains("402") || lower.contains("quota") || lower.contains("billing") {
+        AcpErrorClassification {
+            category: "quota".to_string(),
+            headline: "Quota or billing limit reached".to_string(),
+            details: format!(
+                "{}. Check your account balance or switch models.",
+                combined
+            ),
+            action_label: action_url.as_ref().map(|_| "Learn more".to_string()),
+            action_url,
+            can_select_another_model: true,
+        }
     } else {
-        combined
+        AcpErrorClassification {
+            category: "generic".to_string(),
+            headline: combined,
+            details: String::new(),
+            action_url,
+            action_label: None,
+            can_select_another_model: false,
+        }
+    }
+}
+
+/// Extracts a concise human-readable error message from a JSON-RPC `error` payload,
+/// translating common Antigravity / Gemini auth, billing, and quota codes into guidance.
+pub fn format_acp_error_message(err_val: &Value) -> String {
+    let classified = classify_acp_error(err_val);
+    if classified.category == "generic" || classified.details.is_empty() {
+        classified.headline
+    } else if classified.details.contains(&classified.headline) {
+        classified.details
+    } else {
+        format!("{}: {}", classified.headline, classified.details)
     }
 }
 
@@ -1520,10 +1961,15 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                     let code = err_val.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
                     let message = err_val.get("message").and_then(|m| m.as_str()).unwrap_or("Unknown error");
                     if code != -32800 && !message.to_lowercase().contains("cancel") {
+                        let classified = classify_acp_error(err_val);
                         let friendly = format_acp_error_message(err_val);
                         let mut enriched = val.clone();
                         if let Some(obj) = enriched.as_object_mut() {
+                            obj.insert("sessionId".to_string(), serde_json::Value::String(target_session.clone()));
                             obj.insert("friendlyMessage".to_string(), serde_json::Value::String(friendly));
+                            if let Ok(info_val) = serde_json::to_value(&classified) {
+                                obj.insert("errorInfo".to_string(), info_val);
+                            }
                         }
                         let _ = app_handle.emit("acp-error", enriched);
                     }
@@ -1634,6 +2080,8 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                             let title = resolve_human_friendly_tool_title(tool_name, raw_title, params.as_ref());
                             let summary = generate_concise_tool_summary(tool_name, &title, status, None, None);
 
+                            let auto_review = extract_auto_review_meta(&val);
+
                             // Snapshot file before modification if tracking is enabled for this workspace
                             if acp_session.is_track_file_changes_enabled() {
                                 for f in extract_file_paths_from_acp_update(&val) {
@@ -1658,6 +2106,7 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                                 "error": None::<String>,
                                 "parameters": params,
                                 "raw_output": None::<String>,
+                                "auto_review": auto_review,
                             }));
                         }
                         Some("tool_call_update") | Some("tool_update") | Some("tool_result") => {
@@ -1715,6 +2164,7 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                                 }));
                             }
 
+                            let auto_review = extract_auto_review_meta(&val);
                             let _ = app_handle.emit("acp-tool-call", serde_json::json!({
                                 "session_id": matched_session_id,
                                 "tool_call_id": tool_call_id,
@@ -1725,6 +2175,7 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                                 "error": err_msg,
                                 "parameters": None::<Value>,
                                 "raw_output": pruned_out,
+                                "auto_review": auto_review,
                             }));
                         }
                         Some("current_mode_update") => {
@@ -1966,6 +2417,8 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                         .and_then(|r| r.as_str())
                         .map(|s| s.to_string());
 
+                    let auto_review = extract_auto_review_meta(&val);
+
                     let mcp_server = val.pointer("/params/toolCall/server")
                         .or_else(|| val.pointer("/params/toolCall/serverName"))
                         .or_else(|| val.pointer("/params/toolCall/mcpServer"))
@@ -2033,46 +2486,35 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                         return;
                     }
 
-                    // 2. Auto-Edit Mode: Auto-approve safe workspace inspection (reads, searches, listings) and file edits
-                    if current_mode == "auto_edit" && !is_ask_question {
-                        let is_safe = kind.as_deref() == Some("edit")
-                            || kind.as_deref() == Some("read")
-                            || kind.as_deref() == Some("search")
-                            || kind.as_deref() == Some("think")
-                            || kind.as_deref() == Some("fetch")
-                            || {
-                                let name_lower = tool_name.to_lowercase();
-                                name_lower.contains("read")
-                                    || name_lower.contains("write")
-                                    || name_lower.contains("edit")
-                                    || name_lower.contains("replace")
-                                    || name_lower.contains("patch")
-                                    || name_lower.contains("create")
-                                    || name_lower.contains("list")
-                                    || name_lower.contains("search")
-                                    || name_lower.contains("grep")
-                                    || name_lower.contains("view")
-                                    || name_lower.contains("glob")
-                                    || name_lower.contains("find")
-                            };
-
-                        if is_safe {
-                            let response_payload = build_permission_response_payload(true, None, Some(options.clone()));
-                            let acp_clone = acp_session.clone();
-                            let req_id_clone = req_id_val.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let _ = acp_clone.send_response_value(req_id_clone, response_payload).await;
-                            });
-                            let _ = app_handle.emit("acp-chunk", StreamChunkPayload {
-                                session_id: session_id.clone(),
-                                delta: format!("\n\n> ⚡ **[Auto-approved]** `{}`\n", tool_name),
-                                is_done: false,
-                            });
-                            return;
-                        }
+                    // 2. Auto-Edit Mode: Auto-approve safe workspace inspection and normal edits,
+                    // while respecting autoReview escalations, Ask/force_ask reasons, and sensitive config paths.
+                    if current_mode == "auto_edit"
+                        && should_auto_approve_in_auto_edit(
+                            &tool_name,
+                            kind.as_deref(),
+                            reason.as_deref(),
+                            locations.as_ref(),
+                            &parameters,
+                            content.as_ref(),
+                            auto_review.as_ref(),
+                            is_ask_question,
+                        )
+                    {
+                        let response_payload = build_permission_response_payload(true, None, Some(options.clone()));
+                        let acp_clone = acp_session.clone();
+                        let req_id_clone = req_id_val.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = acp_clone.send_response_value(req_id_clone, response_payload).await;
+                        });
+                        let _ = app_handle.emit("acp-chunk", StreamChunkPayload {
+                            session_id: session_id.clone(),
+                            delta: format!("\n\n> ⚡ **[Auto-approved]** `{}`\n", tool_name),
+                            is_done: false,
+                        });
+                        return;
                     }
 
-                    // 3. Ask Mode (default), Sandboxed Auto ("auto" escalations), AskQuestion, or unsafe execution:
+                    // 3. Ask Mode (default), Sandboxed Auto ("auto" escalations), AskQuestion, or escalated/sensitive tool:
                     // Present interactive confirmation UI.
                     acp_session.store_permission_options_value(&req_id_val, options.clone());
 
@@ -2090,6 +2532,7 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                         options,
                         mcp_server,
                         questions,
+                        auto_review,
                     });
                 }
                 _ => {
@@ -2111,31 +2554,27 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                                 "fs/read_text_file" => {
                                     let path_opt = val_clone.pointer("/params/path").and_then(|p| p.as_str());
                                     if let Some(p) = path_opt {
-                                        let path_buf = if Path::new(p).is_relative() {
-                                            if let Some(ws_dir) = acp_clone.get_workspace_dir() {
-                                                ws_dir.join(p)
-                                            } else {
-                                                PathBuf::from(p)
-                                            }
-                                        } else {
-                                            PathBuf::from(p)
-                                        };
-
-                                        match std::fs::read_to_string(&path_buf) {
-                                            Ok(content) => {
-                                                let _ = acp_clone.send_response_value(req_id_val, serde_json::json!({ "content": content })).await;
-                                            }
-                                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                                                // If an ACP agent requests a file that does not yet exist (e.g. pre-write check),
-                                                // return an empty content string. This prevents SDKs from crashing when parsing error responses.
-                                                let _ = acp_clone.send_response_value(req_id_val, serde_json::json!({ "content": "" })).await;
-                                            }
-                                            Err(e) => {
-                                                let _ = acp_clone.send_error_response_value(
-                                                    req_id_val,
-                                                    -32002,
-                                                    &format!("Resource not found: {} (ENOENT: {})", p, e),
-                                                ).await;
+                                        let ws_dir = acp_clone.get_workspace_dir();
+                                        match resolve_safe_acp_fs_path(p, ws_dir.as_deref(), false) {
+                                            Ok(path_buf) => match std::fs::read_to_string(&path_buf) {
+                                                Ok(content) => {
+                                                    let _ = acp_clone.send_response_value(req_id_val, serde_json::json!({ "content": content })).await;
+                                                }
+                                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                                    // If an ACP agent requests a file that does not yet exist (e.g. pre-write check),
+                                                    // return an empty content string. This prevents SDKs from crashing when parsing error responses.
+                                                    let _ = acp_clone.send_response_value(req_id_val, serde_json::json!({ "content": "" })).await;
+                                                }
+                                                Err(e) => {
+                                                    let _ = acp_clone.send_error_response_value(
+                                                        req_id_val,
+                                                        -32002,
+                                                        &format!("Resource not found: {} (ENOENT: {})", p, e),
+                                                    ).await;
+                                                }
+                                            },
+                                            Err((code, msg)) => {
+                                                let _ = acp_clone.send_error_response_value(req_id_val, code, &msg).await;
                                             }
                                         }
                                     } else {
@@ -2150,33 +2589,32 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                                     let path_opt = val_clone.pointer("/params/path").and_then(|p| p.as_str());
                                     let content_opt = val_clone.pointer("/params/content").and_then(|c| c.as_str()).unwrap_or("");
                                     if let Some(p) = path_opt {
-                                        if acp_clone.is_track_file_changes_enabled() {
-                                            if let Some(ws_dir) = acp_clone.get_workspace_dir() {
-                                                let _ = crate::commands::session_diff::snapshot_file_before_edit(&session_id_owned, &ws_dir, p);
+                                        let ws_dir = acp_clone.get_workspace_dir();
+                                        match resolve_safe_acp_fs_path(p, ws_dir.as_deref(), true) {
+                                            Ok(path_buf) => {
+                                                if acp_clone.is_track_file_changes_enabled() {
+                                                    if let Some(ref ws_d) = ws_dir {
+                                                        let _ = crate::commands::session_diff::snapshot_file_before_edit(&session_id_owned, ws_d, p);
+                                                    }
+                                                }
+                                                if let Some(parent) = path_buf.parent() {
+                                                    let _ = std::fs::create_dir_all(parent);
+                                                }
+                                                match std::fs::write(&path_buf, content_opt) {
+                                                    Ok(_) => {
+                                                        let _ = acp_clone.send_response_value(req_id_val, serde_json::json!({})).await;
+                                                    }
+                                                    Err(e) => {
+                                                        let _ = acp_clone.send_error_response_value(
+                                                            req_id_val,
+                                                            -32000,
+                                                            &format!("Failed to write file {}: {}", p, e),
+                                                        ).await;
+                                                    }
+                                                }
                                             }
-                                        }
-                                        let path_buf = if Path::new(p).is_relative() {
-                                            if let Some(ws_dir) = acp_clone.get_workspace_dir() {
-                                                ws_dir.join(p)
-                                            } else {
-                                                PathBuf::from(p)
-                                            }
-                                        } else {
-                                            PathBuf::from(p)
-                                        };
-                                        if let Some(parent) = path_buf.parent() {
-                                            let _ = std::fs::create_dir_all(parent);
-                                        }
-                                        match std::fs::write(&path_buf, content_opt) {
-                                            Ok(_) => {
-                                                let _ = acp_clone.send_response_value(req_id_val, serde_json::json!({})).await;
-                                            }
-                                            Err(e) => {
-                                                let _ = acp_clone.send_error_response_value(
-                                                    req_id_val,
-                                                    -32000,
-                                                    &format!("Failed to write file {}: {}", p, e),
-                                                ).await;
+                                            Err((code, msg)) => {
+                                                let _ = acp_clone.send_error_response_value(req_id_val, code, &msg).await;
                                             }
                                         }
                                     } else {
@@ -3231,6 +3669,154 @@ mod tests {
         session.register_session_mapping("local-2", "acp-2");
         session.close_session_if_supported("local-2").await;
         assert_eq!(session.get_acp_session_id("local-2"), None);
+    }
+
+    #[test]
+    fn test_auto_review_caps_and_auto_edit_security_guards() {
+        let init = serde_json::json!({
+            "agentCapabilities": {
+                "sessionCapabilities": { "fork": {} },
+                "promptCapabilities": { "audio": true, "image": true, "embeddedContext": true },
+                "_meta": { "antigravity": { "autoReview": true } }
+            }
+        });
+        let caps = parse_agent_capabilities(&init);
+        assert!(caps.supports_fork);
+        assert!(caps.supports_audio);
+        assert!(caps.supports_auto_review);
+
+        // Normal code edit auto-approves in auto_edit
+        let normal_params = serde_json::json!({ "path": "src/main.ts" });
+        assert!(should_auto_approve_in_auto_edit(
+            "edit_file",
+            Some("edit"),
+            None,
+            None,
+            &normal_params,
+            None,
+            None,
+            false
+        ));
+
+        // Sensitive files must NOT auto-approve in auto_edit (reads or edits)
+        for sensitive in [
+            ".env",
+            ".env.local",
+            ".git/config",
+            ".vscode/settings.json",
+            "C:\\Users\\alice\\.gemini\\config\\mcp_config.json",
+            "hooks/hooks.json",
+            "file:///C:/repo/.env.production",
+        ] {
+            let p = serde_json::json!({ "path": sensitive });
+            assert!(
+                !should_auto_approve_in_auto_edit("read_file", Some("read"), None, None, &p, None, None, false),
+                "Expected sensitive path {} to block auto-approval",
+                sensitive
+            );
+        }
+
+        // autoReview escalation trigger blocks auto-approval even on normal files
+        let escalated = serde_json::json!({
+            "escalated": true,
+            "trigger": "User Ask rule matched"
+        });
+        assert!(!should_auto_approve_in_auto_edit(
+            "edit_file",
+            Some("edit"),
+            None,
+            None,
+            &normal_params,
+            None,
+            Some(&escalated),
+            false
+        ));
+
+        // Explicit force_ask reason blocks auto-approval even when autoReview is omitted
+        assert!(!should_auto_approve_in_auto_edit(
+            "edit_file",
+            Some("edit"),
+            Some("Blocked by force_ask hook"),
+            None,
+            &normal_params,
+            None,
+            None,
+            false
+        ));
+
+        // extract_auto_review_meta picks up toolCall/update/params metadata pointers
+        let perm_meta = serde_json::json!({
+            "params": {
+                "toolCall": {
+                    "_meta": {
+                        "antigravity": {
+                            "autoReview": { "decision": "escalate", "trigger": "Ask rule" }
+                        }
+                    }
+                }
+            }
+        });
+        assert!(auto_review_requires_escalation(extract_auto_review_meta(&perm_meta).as_ref()));
+    }
+
+    #[test]
+    fn test_safe_acp_fs_path_and_utf8_truncation() {
+        let ws = std::path::Path::new("C:\\repo");
+        assert!(resolve_safe_acp_fs_path("\\\\evil\\share\\a.txt", Some(ws), false).is_err());
+        assert!(resolve_safe_acp_fs_path("\\\\?\\GLOBALROOT\\x", Some(ws), false).is_err());
+        assert!(resolve_safe_acp_fs_path("file://server/share/x.txt", Some(ws), false).is_err());
+        assert!(resolve_safe_acp_fs_path("C:\\Users\\alice\\.ssh\\id_ed25519", Some(ws), false).is_err());
+        assert!(resolve_safe_acp_fs_path(".git/config", Some(ws), true).is_err());
+        assert!(resolve_safe_acp_fs_path("hooks.json", Some(ws), true).is_err());
+        assert!(resolve_safe_acp_fs_path("src/app.ts", Some(ws), true).is_ok());
+
+        // UTF-8 multi-byte CJK & ZWJ emoji strings never panic when truncated (> 60 Unicode chars)
+        let cjk_cmd = "echo 日本語テスト文字列がとても長い場合でも境界でパニックしないことを確認する長文コマンド実行テスト検証用サンプル文字列";
+        let resolved_title = resolve_human_friendly_tool_title(
+            "run_command",
+            "",
+            Some(&serde_json::json!({ "CommandLine": cjk_cmd })),
+        );
+        assert!(resolved_title.ends_with("..."));
+        assert!(resolved_title.chars().count() <= 60);
+
+        let emoji_q = "🚀".repeat(55);
+        let search_title = resolve_human_friendly_tool_title(
+            "grep_search",
+            "",
+            Some(&serde_json::json!({ "query": emoji_q })),
+        );
+        assert!(search_title.starts_with('"') && search_title.ends_with("...\""));
+    }
+
+    #[test]
+    fn test_classify_acp_error_categories_and_urls() {
+        let quota_5h = serde_json::json!({ "message": "5-hour usage limit reached for this model" });
+        let c_quota = classify_acp_error(&quota_5h);
+        assert_eq!(c_quota.category, "rolling_quota");
+        assert!(c_quota.can_select_another_model);
+
+        let prepaid = serde_json::json!({
+            "message": "Your organization's prepaid wallet balance is empty",
+            "data": { "learnMoreUrl": "https://cloud.google.com/prepaid-credits" }
+        });
+        let c_prepaid = classify_acp_error(&prepaid);
+        assert_eq!(c_prepaid.category, "prepaid_empty");
+        assert_eq!(c_prepaid.action_url.as_deref(), Some("https://cloud.google.com/prepaid-credits"));
+        assert!(c_prepaid.can_select_another_model);
+
+        let tos_403 = serde_json::json!({
+            "message": "HTTP 403: Account suspended for Terms of Service review. Appeal at https://support.google.com/accounts/appeal."
+        });
+        let c_tos = classify_acp_error(&tos_403);
+        assert_eq!(c_tos.category, "forbidden_tos");
+        assert_eq!(c_tos.action_url.as_deref(), Some("https://support.google.com/accounts/appeal"));
+        assert!(format_acp_error_message(&tos_403).contains("HTTP 403"));
+
+        let reasoning = serde_json::json!({
+            "message": "Model failed after exhausting combined reasoning and output tokens"
+        });
+        assert_eq!(classify_acp_error(&reasoning).category, "reasoning_output_limit");
     }
 }
 

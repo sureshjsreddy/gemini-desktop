@@ -3,7 +3,7 @@ type: product_standard
 title: Dual-Engine Setup, In-App Upgrades, Dual Auth & CrowdStrike EDR Safe Execution Standard
 domain: product
 status: approved
-version: 1.7.0
+version: 1.8.0
 authority:
   level: official
   confidence: high
@@ -26,7 +26,7 @@ do:
   - "Add ONLY the active engine's binary dir to Windows User `Path` (`HKCU\\Environment`) with deduplication/null safety; sync only non-secret env vars (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_USE_VERTEXAI`, `AGY_ADC_AUTH`), respect `GOOGLE_CLOUD_PROJECT_ID` fallback (`resolve_google_cloud_project_from` / `cliSetup.ts`), and never write `GEMINI_API_KEY` to Registry."
   - "Default auth mode to `vertex_ai` (`~/.gemini/settings.json` `security.auth.selectedType`), detect `~/.gemini/oauth_creds.json` + ADC, default Gemini CLI test probes to `auto` (`fallback_test_model`), and support `agy acp --login`, `launch_gemini_login`, and `.env.local` sync."
   - "Register workspace paths in `~/.gemini/trustedFolders.json` (`ensure_folder_trusted`), pass `--skip-trust` on headless/ACP calls, and use `CREATE_NO_WINDOW` (0x08000000)."
-  - "Harden `test_agy_cli` via `build_agy_live_probe_args` (`--disable-slash-commands`, `--print-timeout 15s`, `--output-format json`) + `parse_agy_probe_json_result` (classifying `403`, `407`, `401`, `402`, timeout) and load quota via `get_agy_usage` (`agy usage --json`)."
+  - "Harden `test_agy_cli` via `build_agy_live_probe_args` (`--disable-slash-commands`, `--print-timeout 15s`, `--output-format json`) + `parse_agy_probe_json_result` (classifying `403`, `407`, `401`, `402`, timeout), support `--force` plugin imports, surface OS system proxy fallback diagnostics, and load quota via `get_agy_usage` (`agy usage --json`)."
 
 dont:
   - "Never run diagnostics/CLI processes with CWD in `%TEMP%`, `C:\\Program Files`, or `C:\\` (CrowdStrike Falcon volatile-dir network IOA / UAC `ERROR_ACCESS_DENIED`)."

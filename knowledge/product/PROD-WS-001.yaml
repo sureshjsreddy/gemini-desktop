@@ -3,7 +3,7 @@ type: product_standard
 title: Workspace Context Profiles & Working Directory Isolation
 domain: product
 status: approved
-version: 1.9.0
+version: 1.10.0
 authority:
   level: official
   confidence: high
@@ -25,7 +25,7 @@ do:
   - "Seed a single default `Personal` workspace, persist last active workspace ID across restarts, and cascade-delete sessions/messages on workspace deletion."
   - "Validate paths via `validate_workspace_path` (must exist on disk; reject root drives `C:\\`, `C:\\Windows`, `Program Files`, and `%TEMP%`) and default new profiles via `get_default_workspace_dir`."
   - "Translate modes (`approvalModes.ts`): `auto_edit` -> `--mode accept-edits` (`agy`) / `--mode auto_edit` (`gemini`); `yolo` -> `--dangerously-skip-permissions`; `plan` -> `--mode plan`."
-  - "Probe workspace signals (`probe_workspace_context`), list personas (`list_agy_agents`), sync `.gemini/skills/` -> `.agents/skills/` (`sync_workspace_skills_for_agy`), and guard unsaved modal edits (`workspaceDraft.ts`)."
+  - "Probe workspace signals (`probe_workspace_context`, including global `~/.agents/skills` vs `~/.gemini/skills` precedence), list personas (`list_agy_agents`), sync `.gemini/skills/` -> `.agents/skills/` (`sync_workspace_skills_for_agy`), and guard unsaved modal edits (`workspaceDraft.ts`)."
   - "Support `rewind_turn` across both engines (reset ACP session, optionally restore Git files, prune SQLite messages, restore prompt input)."
 
 dont:

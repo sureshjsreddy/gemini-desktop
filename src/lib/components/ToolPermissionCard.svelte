@@ -2,6 +2,7 @@
   import type { ToolPermissionPayload } from "$lib/types";
   import {
     extractPermissionPreviewData,
+    extractAutoReviewEscalationTrigger,
     formatPermissionLocation,
   } from "$lib/utils/permissionDiffs";
   import {
@@ -27,6 +28,7 @@
 
   let customAnswer = $state("");
   let preview = $derived(extractPermissionPreviewData(toolPermission.content, toolPermission.parameters));
+  let escalationTrigger = $derived(extractAutoReviewEscalationTrigger(toolPermission.auto_review));
 
   $effect(() => {
     // Reset free-form input when advancing to a different permission prompt
@@ -75,6 +77,11 @@
             <span class="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-purple-500/15 text-purple-400 border border-purple-500/30 flex items-center gap-1">
               <Server size={11} class="shrink-0" />
               <span>MCP: {toolPermission.mcp_server}</span>
+            </span>
+          {/if}
+          {#if escalationTrigger}
+            <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30">
+              Auto Review: {escalationTrigger}
             </span>
           {/if}
         </div>

@@ -63,6 +63,21 @@ export interface AskQuestionItem {
   options?: { label: string; description?: string }[];
 }
 
+export interface AutoReviewMetadata {
+  escalated?: boolean;
+  autoApproved?: boolean;
+  approved?: boolean;
+  decision?: string;
+  status?: string;
+  outcome?: string;
+  action?: string;
+  verdict?: string;
+  trigger?: string;
+  escalationTrigger?: string;
+  reason?: string;
+  [key: string]: unknown;
+}
+
 export interface ToolPermissionPayload {
   request_id: number | string;
   session_id: string;
@@ -77,6 +92,7 @@ export interface ToolPermissionPayload {
   options: PermissionOption[];
   mcp_server?: string;
   questions?: AskQuestionItem[];
+  auto_review?: AutoReviewMetadata | boolean | null;
 }
 
 export interface CliModelInfo {
@@ -107,6 +123,7 @@ export interface ToolExecutionStep {
   raw_output?: string;
   created_at?: string;
   duration_ms?: number;
+  auto_review?: AutoReviewMetadata | boolean | null;
 }
 
 export interface ToolCallPayload {
@@ -119,6 +136,7 @@ export interface ToolCallPayload {
   error?: string;
   parameters?: any;
   raw_output?: string;
+  auto_review?: AutoReviewMetadata | boolean | null;
 }
 
 export interface TurnUsageStats {
@@ -159,12 +177,33 @@ export interface TurnMilestoneStep {
   priority?: string;
 }
 
+export type AcpErrorCategory =
+  | "rolling_quota"
+  | "prepaid_empty"
+  | "quota"
+  | "forbidden_tos"
+  | "proxy_auth"
+  | "auth_required"
+  | "reasoning_output_limit"
+  | "generic";
+
+export interface AcpErrorNotice {
+  category: AcpErrorCategory;
+  headline: string;
+  details: string;
+  actionUrl?: string;
+  actionLabel?: string;
+  canSelectAnotherModel: boolean;
+}
+
 export interface SessionStreamState {
   streamingText: string;
   thoughtText?: string;
   thinkingStartedAt?: number;
+  activeThinkingSegmentStart?: number;
   thinkingDurationMs?: number;
   retryNotice?: string;
+  errorNotice?: AcpErrorNotice | null;
   isStreaming: boolean;
   toolPermission: ToolPermissionPayload | null;
   toolPermissionQueue?: ToolPermissionPayload[];
@@ -333,6 +372,8 @@ export interface WorkspaceContextProbe {
   has_gemini_skills: boolean;
   has_agents_skills: boolean;
   has_dot_agent?: boolean;
+  has_global_agents_skills?: boolean;
+  has_global_gemini_skills?: boolean;
   detected_stack: string[];
 }
 
@@ -444,15 +485,22 @@ export interface AgyPluginValidationResult {
   target: string;
   strict: boolean;
   issues: string[];
+  errors?: string[];
+  warnings?: string[];
+  notes?: string[];
   rawOutput: string;
 }
 
 export interface AgentCapabilitiesState {
   supportsResume: boolean;
+  supportsClose?: boolean;
+  supportsFork?: boolean;
   supportsImage: boolean;
+  supportsAudio?: boolean;
   supportsEmbeddedContext: boolean;
   supportsAdditionalDirs: boolean;
   supportsSystemPromptAppend: boolean;
+  supportsAutoReview?: boolean;
 }
 
 export interface ContinuationResult {

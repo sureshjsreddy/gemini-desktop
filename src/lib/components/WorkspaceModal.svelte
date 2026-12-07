@@ -1067,6 +1067,17 @@
                           <span>.agent/</span>
                         </span>
                       {/if}
+                      {#if pathProbe.has_global_agents_skills}
+                        <span
+                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-surface-elevated text-secondary-theme border border-subtle"
+                          title={pathProbe.has_global_gemini_skills
+                            ? "Cross-tool ~/.agents/skills detected (~/.gemini/skills overrides colliding names)"
+                            : "Cross-tool ~/.agents/skills detected"}
+                        >
+                          <Sparkles size={10} class="text-sky-400" />
+                          <span>~/.agents/skills{pathProbe.has_global_gemini_skills ? " (+ ~/.gemini)" : ""}</span>
+                        </span>
+                      {/if}
                       {#each pathProbe.detected_stack as stack}
                         <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-surface-elevated text-secondary-theme border border-subtle">
                           {stack}

@@ -3,7 +3,7 @@ type: architecture_standard
 title: Agent Client Protocol (ACP) JSON-RPC Streaming & Tool Intercepts
 domain: architecture
 status: approved
-version: 1.19.0
+version: 1.20.0
 authority:
   level: official
   confidence: high
@@ -17,6 +17,7 @@ applies_to:
   - src-tauri/src/commands/session.rs
   - src-tauri/src/transports/**
   - src/lib/utils/contextUsage.ts
+  - src/lib/utils/acpErrors.ts
   - src/routes/+page.svelte
 
 rule:
@@ -28,10 +29,12 @@ do:
   - "Accept both numeric (`u64`) and string (`&str`) JSON-RPC `id` values (`serde_json::Value`) in responses and `request_permission` payloads (`agy` uses strings, `gemini` uses numbers)."
   - "Extract text across strings, single blocks, and ContentBlock arrays (`extract_acp_text`); filter telemetry (`user_message_chunk`, `user_message`, `available_commands_update`, `session_info_update`) and `[MODE_UPDATE]` tags via `sanitize_acp_delta`; split `[Retry ...]` notices from `agent_thought_chunk` (`split_acp_retry_from_thought`) into `NormalizedAgentEvent::RetryNotice` (`acp-retry-notice`) without polluting reasoning history."
   - "Route `tool_call` / `tool_call_update` as `acp-tool-call` events (never set `is_done: true` on tool events); gate error extraction on `status == \"failed\"` (`extract_tool_call_error`) and prune stored output via `prune_terminal_output` / `generate_concise_tool_summary`."
-  - "Approve `yolo` and safe `auto_edit` permissions immediately in Rust stdin; emit `acp-tool-permission` (extracting MCP metadata via `extract_permission_tool_name` / `_meta.gemini-cli.mcp`) for `default` mode or unsafe commands. Format allow as `{ outcome: { outcome: 'selected', optionId } }` and reject as `{ outcome: { outcome: 'cancelled' } }` (no `optionId`)."
+  - "Approve `yolo` permissions and safe `auto_edit` calls in Rust stdin (`should_auto_approve_in_auto_edit`), while escalating and presenting `acp-tool-permission` whenever `autoReview` (`_meta.antigravity.autoReview`) flags escalation, `reason` indicates `Ask`/`force_ask`, or paths touch `.env*`, `.git`, `.vscode`, `.gemini`, `hooks.json`, `mcp_config.json`, `mcp.json`, or `config.json`. Format allow as `{ outcome: { outcome: 'selected', optionId } }` and reject as `{ outcome: { outcome: 'cancelled' } }` (no `optionId`)."
+  - "Harden `fs/read_text_file` and `fs/write_text_file` (`resolve_safe_acp_fs_path`) against unsafe UNC/device paths and direct `.git/`/credential writes, and truncate UTF-8 display strings via `truncate_utf8_with_ellipsis` instead of raw byte slicing."
+  - "Classify ACP JSON-RPC errors via `classify_acp_error` (rolling 5-hour quota, empty prepaid credits, HTTP 403 appeal links, reasoning+output token limits) and attach structured `errorInfo` + `sessionId` to `acp-error` events."
   - "Separate context window occupancy (`usage_update` `used`/`size` -> `extract_context_usage_from_update`) from cumulative turn totals (`result.usage` -> `lastTurnUsage`) via `mergeContextUsage`."
   - "Acknowledge every agent-to-client request (`fs/read_text_file`, `terminal/*`); advertise `terminal: true` in `initialize` without `fs` capabilities; quote PowerShell commands via `build_acp_terminal_command_line`."
-  - "Parse `sessionCapabilities.close` (`supports_close`) and invoke best-effort `session/close` (`close_session_if_supported`) on `delete_session`, `rewind_turn`, and `create_continuation_session`. On `session/resume` `-32002` failure, fall back to `session/new`, seed history via `build_resume_fallback_context_prefix`, and emit `acp-session-reset`."
+  - "Parse `sessionCapabilities.close` (`supports_close`) and `sessionCapabilities.fork` (`supports_fork`): invoke best-effort `session/close` on cleanup, use upstream `session/fork` in `db::fork_session` for full-tail forks when supported, and recover from `-32002` errors across `session/resume`, `session/set_model`, and `session/set_mode` via `session/new` + `build_resume_fallback_context_prefix` (`acp-session-reset`)."
   - "Keep composite process key (`workspace_id::engine::mode::effort::sandbox::agent::dirs`) and isolate frontend `streamStates[session_id]`; guard steering cancellation on `has_pending_prompt_for_session`."
 
 dont:

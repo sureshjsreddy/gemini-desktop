@@ -3,7 +3,7 @@ type: development_standard
 title: Automated Verification, svelte-check & Cargo Test Standards
 domain: development
 status: approved
-version: 1.16.0
+version: 1.17.0
 authority:
   level: official
   confidence: high
@@ -22,9 +22,9 @@ rule:
   "Code changes must pass `npm test`, `npm run check` (0 errors, 0 warnings), `cargo test --lib`, and `akbo validate . -j` (when KB edits occur); releases must run `npm run tauri build` to build native Windows executables and installers."
 
 do:
-  - "Run `npm test` (`node --test tests/pure-utils.test.mjs`) to verify pure TypeScript helpers."
+  - "Run `npm test` (`node --test tests/pure-utils.test.mjs`) to verify pure TypeScript helpers (`permissionDiffs`, `acpErrors`, `themeResolver`, `toolSteps`, `markdownMath`, `cliSetup`)."
   - "Run `npm run check` (`svelte-kit sync && svelte-check --tsconfig ./tsconfig.json`) and require 0 errors and 0 warnings."
-  - "Run `cargo test --lib` (from `src-tauri/`) to verify Rust engines, transports, database, process manager, ACP, and command unit tests."
+  - "Run `cargo test --lib` (from `src-tauri/`) to verify Rust engines, transports, database, process manager, ACP (`autoReview`, FS safety, error classification), and command unit tests."
   - "Run `akbo validate . -j` after editing any `knowledge/` file."
   - "Run `npm run tauri build` for releases to produce `gemini-desktop.exe`, `.msi`, and `-setup.exe` in `src-tauri/target/release/`."
 

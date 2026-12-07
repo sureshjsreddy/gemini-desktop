@@ -3,7 +3,7 @@ system_name: GeminiDesktop
 repository_root: "."
 description: "Tauri v2 + SvelteKit 2 desktop client for Gemini CLI and Antigravity CLI (agy). Use `akbo invariants -f <file>` for scoped rules."
 knowledge_units_count: 29
-last_updated: "2026-12-03"
+last_updated: "2026-12-07"
 
 knowledge_units:
   architecture:
@@ -18,7 +18,7 @@ knowledge_units:
     - id: ARCH-ACP-001
       file: "knowledge/architecture/ARCH-ACP-001.yaml"
       title: "Agent Client Protocol (ACP) JSON-RPC Streaming & Tool Intercepts"
-      purpose: "ACP stdio streaming, session/close, retry notices, dual ID types, resume recovery (acp_client.rs, session.rs)"
+      purpose: "ACP stdio streaming, session/close & session/fork, autoReview, structured errors, fs guards (acp_client.rs, session.rs)"
     - id: ARCH-PROC-001
       file: "knowledge/architecture/ARCH-PROC-001.yaml"
       title: "Windows Job Objects Process Supervision & Cleanup Standard"
@@ -32,7 +32,7 @@ knowledge_units:
     - id: DEV-SVELTE-001
       file: "knowledge/development/DEV-SVELTE-001.yaml"
       title: "Svelte 5 Runes State Management & Tailwind CSS v4 Component Standard"
-      purpose: "Runes state sync, modal a11y, DOMPurify/KaTeX, z-index layering (src/**/*.svelte)"
+      purpose: "Runes state sync, adaptive/preview theme, modal a11y, DOMPurify/KaTeX, z-index layering (src/**/*.svelte)"
     - id: DEV-RUST-001
       file: "knowledge/development/DEV-RUST-001.yaml"
       title: "Rust Backend Command Pattern, Async Tokio & IPC Serialization"
@@ -50,7 +50,7 @@ knowledge_units:
     - id: PROD-TOOL-001
       file: "knowledge/product/PROD-TOOL-001.yaml"
       title: "Interactive Tool Permission Approval & Safe System Execution"
-      purpose: "Approval mode policies, request_id typing, tool trees & slash popover"
+      purpose: "Approval mode policies, autoReview escalation guards, request_id typing, tool trees & error banners"
     - id: PROD-WS-001
       file: "knowledge/product/PROD-WS-001.yaml"
       title: "Workspace Context Profiles & Working Directory Isolation"
@@ -62,7 +62,7 @@ knowledge_units:
     - id: PROD-ATTACH-001
       file: "knowledge/product/PROD-ATTACH-001.yaml"
       title: "Context & File Attachments with Inline Mention Autocomplete"
-      purpose: "@path mentions, @git:* context tokens, clipboard/drop images (ChatPromptComposer)"
+      purpose: "@path mentions, @git:* context tokens, multimodal image/audio/resource ACP blocks (ChatPromptComposer, session.rs)"
     - id: PROD-EXPLORER-001
       file: "knowledge/product/PROD-EXPLORER-001.yaml"
       title: "Workspace Explorer Tree Navigation, Context Attachment & File Filtering"
@@ -106,7 +106,7 @@ knowledge_units:
     - id: PROD-PLUGIN-001
       file: "knowledge/product/PROD-PLUGIN-001.yaml"
       title: "Antigravity CLI (agy) Plugins & Extensions Management Standard"
-      purpose: "agy plugin CLI, AKBO installer/hooks/cliOnlyMode, central pool (PluginsModal, plugins.rs)"
+      purpose: "agy plugin CLI, multi-array validator, --force imports, AKBO installer/hooks/cliOnlyMode (PluginsModal, plugins.rs)"
 
   decisions:
     - id: ADR-001

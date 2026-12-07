@@ -55,6 +55,7 @@
   let customInstallTarget = $state("");
   let isValidating = $state(false);
   let isImportingClaude = $state(false);
+  let forceImportClaude = $state(false);
   let validationResult = $state<AgyPluginValidationResult | null>(null);
 
   // AKBO Central Knowledge Pool Configuration state
@@ -81,6 +82,14 @@
   let formIncludeRules = $state(true);
   let formIncludeAgent = $state(false);
   let formAgentName = $state("specialist");
+  let sanitizedFormPluginId = $derived(
+    (formName || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+  );
+  let estimatedMcpPrefixLen = $derived(`mcp_${sanitizedFormPluginId || "plugin"}_server_`.length);
 
   // Curated catalog recommendations
   const CURATED_CATALOG = [
@@ -384,11 +393,18 @@
     }
   }
 
-  async function handleImportClaudePlugins() {
+  async function handleImportClaudePlugins(useForce = forceImportClaude) {
     isImportingClaude = true;
-    statusMessage = { text: "Importing plugins from Claude Code...", type: "info" };
+    statusMessage = {
+      text: useForce
+        ? "Force-importing plugins from Claude Code (--force)..."
+        : "Importing plugins from Claude Code...",
+      type: "info",
+    };
     try {
-      const res = await invoke<AgyPluginOpResult>("import_claude_plugins_via_agy");
+      const res = await invoke<AgyPluginOpResult>("import_claude_plugins_via_agy", {
+        force: useForce,
+      });
       statusMessage = { text: res.message, type: res.success ? "success" : "error" };
       if (res.success) {
         await invoke("restart_gemini_session").catch(() => {});
@@ -524,10 +540,14 @@
                   class="w-full pl-8 pr-3 py-1 rounded-lg bg-surface border border-theme-default text-xs text-primary-theme placeholder:text-muted-theme focus:outline-hidden focus:border-accent-theme/60 transition-colors"
                 />
               </div>
+              <label class="flex items-center gap-1 text-[11px] text-secondary-theme cursor-pointer select-none" title="Pass --force to overwrite already-imported plugins (agy 1.5.24+)">
+                <input type="checkbox" bind:checked={forceImportClaude} class="rounded text-accent-theme" />
+                <span>Force</span>
+              </label>
               <Tooltip text="Import plugins previously configured for Claude Code (agy plugin import claude)" position="bottom">
                 <button
                   type="button"
-                  onclick={handleImportClaudePlugins}
+                  onclick={() => handleImportClaudePlugins()}
                   disabled={isImportingClaude || isSubmitting}
                   class="px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-theme-default text-[11px] font-medium text-secondary-theme hover:text-primary-theme transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1 shrink-0"
                 >
@@ -578,7 +598,7 @@
             {#if validationResult.issues.length > 0}
               <ul class="list-disc pl-5 space-y-0.5 text-[11px] font-mono">
                 {#each validationResult.issues as issue}
-                  <li>{issue}</li>
+                  <li class={issue.startsWith("[error]") ? "text-rose-300" : issue.startsWith("[note]") ? "text-sky-300" : ""}>{issue}</li>
                 {/each}
               </ul>
             {:else if validationResult.rawOutput}
@@ -776,6 +796,17 @@
                           >
                             <CheckCircle2 size={12} class="text-sky-400" />
                             <span>Validate</span>
+                          </button>
+                        </Tooltip>
+                        <Tooltip text="Strict validation: fail on warnings too (--strict)" position="top">
+                          <button
+                            type="button"
+                            onclick={() => handleValidatePlugin(plugin, true)}
+                            disabled={isValidating || isSubmitting}
+                            class="flex items-center gap-1 px-2 py-1 rounded hover:bg-surface-elevated text-secondary-theme hover:text-amber-400 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <Shield size={11} class="text-amber-400" />
+                            <span>Strict</span>
                           </button>
                         </Tooltip>
                         {#if plugin.source !== "antigravity-plugins-official"}
@@ -1057,6 +1088,11 @@
                     <input type="checkbox" bind:checked={formIncludeMcp} class="rounded text-accent-theme" />
                     <span>Include Local MCP Server Config (<code class="font-mono text-[11px]">mcp_config.json</code>)</span>
                   </label>
+                  {#if formIncludeMcp}
+                    <div class="ml-6 text-[11px] {estimatedMcpPrefixLen > 52 ? 'text-amber-400' : 'text-muted-theme'}">
+                      MCP prefix budget (`agy 1.5.25` 64-char limit): <code class="font-mono">mcp_{sanitizedFormPluginId || "plugin"}_&lt;server&gt;_</code> ({Math.max(0, 64 - estimatedMcpPrefixLen)} chars remaining for tool names with 6-char server ID).
+                    </div>
+                  {/if}
 
                   <label class="flex items-center gap-2 cursor-pointer select-none">
                     <input type="checkbox" bind:checked={formIncludeRules} class="rounded text-accent-theme" />

@@ -16,6 +16,7 @@
     DynamicAcpCommand,
     ContextUsageStats,
     QueuedPromptItem,
+    AcpErrorNotice,
   } from "$lib/types";
   import { invoke } from "@tauri-apps/api/core";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -64,6 +65,10 @@
     Quote,
     RefreshCw,
     X,
+    AlertTriangle,
+    ExternalLink,
+    SlidersHorizontal,
+    Gauge,
   } from "lucide-svelte";
   import { tick, onMount, onDestroy } from "svelte";
 
@@ -76,6 +81,9 @@
     streamingText = "",
     streamingThoughtText = "",
     streamingThinkingStartedAt = undefined,
+    streamingThinkingActive = false,
+    streamingThinkingActiveStart = undefined,
+    streamingThinkingDurationMs = undefined,
     streamingRetryNotice = "",
     messageThoughts = {},
     messageMilestones = {},
@@ -108,6 +116,10 @@
     onOpenConversationRef,
     sessionResetNotice = null,
     onDismissSessionResetNotice,
+    errorNotice = null,
+    onDismissErrorNotice,
+    onSelectAnotherModel,
+    onOpenUsage,
     activeDebugError = null,
     activeFileSnippet = null,
     onDiagnoseDebugError,
@@ -124,6 +136,9 @@
     streamingText: string;
     streamingThoughtText?: string;
     streamingThinkingStartedAt?: number;
+    streamingThinkingActive?: boolean;
+    streamingThinkingActiveStart?: number;
+    streamingThinkingDurationMs?: number;
     streamingRetryNotice?: string;
     messageThoughts?: Record<string, { text: string; durationMs?: number }>;
     messageMilestones?: Record<string, TurnMilestoneStep[]>;
@@ -156,6 +171,10 @@
     onOpenConversationRef?: (conversationId: string) => boolean | void | Promise<boolean | void>;
     sessionResetNotice?: string | null;
     onDismissSessionResetNotice?: () => void;
+    errorNotice?: AcpErrorNotice | null;
+    onDismissErrorNotice?: () => void;
+    onSelectAnotherModel?: () => void;
+    onOpenUsage?: () => void;
     activeDebugError?: ParsedDebugError | null;
     activeFileSnippet?: FileSnippetResult | null;
     onDiagnoseDebugError?: (prompt: string) => void;
@@ -172,6 +191,28 @@
   let copiedMessageId = $state<string | null>(null);
   let expandedThinkingMap = $state<Record<string, boolean>>({});
   let currentPromptJumpIdx = $state(-1);
+  let nowTickMs = $state(Date.now());
+
+  $effect(() => {
+    if (!isStreaming || !streamingThinkingActive) return;
+    nowTickMs = Date.now();
+    const id = setInterval(() => {
+      nowTickMs = Date.now();
+    }, 1000);
+    return () => clearInterval(id);
+  });
+
+  let liveThinkingElapsedMs = $derived.by(() => {
+    const accumulated = streamingThinkingDurationMs ?? 0;
+    if (streamingThinkingActive && streamingThinkingActiveStart !== undefined) {
+      return accumulated + Math.max(0, nowTickMs - streamingThinkingActiveStart);
+    }
+    if (accumulated > 0) return accumulated;
+    if (streamingThinkingStartedAt && streamingThinkingActive) {
+      return Math.max(0, nowTickMs - streamingThinkingStartedAt);
+    }
+    return 0;
+  });
 
   const INITIAL_VISIBLE_MESSAGES = 60;
   let visibleMessageCount = $state(INITIAL_VISIBLE_MESSAGES);
@@ -1183,9 +1224,13 @@
                 <div class="flex items-center gap-2">
                   <ChevronRight size={13} class="transition-transform {liveExpanded ? 'rotate-90' : ''}" />
                   <Brain size={12} class="text-purple-400 animate-pulse" />
-                  <span class="font-medium">Reasoning / Thinking...</span>
+                  <span class="font-medium">
+                    {streamingThinkingActive ? "Reasoning / Thinking..." : "Reasoned"}
+                  </span>
                 </div>
-                {#if streamingThinkingStartedAt}
+                {#if liveThinkingElapsedMs > 0}
+                  <span class="font-mono text-[10px] opacity-80">{formatDuration(liveThinkingElapsedMs)}</span>
+                {:else if streamingThinkingStartedAt}
                   <span class="font-mono text-[10px] opacity-80">live</span>
                 {/if}
               </button>
@@ -1242,6 +1287,65 @@
       </div>
     {/if}
   </div>
+
+  <!-- ACP Actionable Error Banner (5h quota, prepaid credits, HTTP 403 appeal, reasoning limits) -->
+  {#if errorNotice}
+    <div class="px-4 sm:px-6 pt-2">
+      <div class="max-w-4xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-rose-700 dark:text-rose-200 shadow-2xs">
+        <div class="flex items-start gap-2 min-w-0">
+          <AlertTriangle size={14} class="shrink-0 text-rose-500 mt-0.5" />
+          <div class="min-w-0 space-y-0.5">
+            <div class="font-semibold text-primary-theme">{errorNotice.headline}</div>
+            {#if errorNotice.details && errorNotice.details !== errorNotice.headline}
+              <div class="text-[11px] text-secondary-theme break-words leading-snug">{errorNotice.details}</div>
+            {/if}
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+          {#if errorNotice.actionUrl}
+            <button
+              type="button"
+              onclick={() => errorNotice?.actionUrl && openUrl(errorNotice.actionUrl)}
+              class="px-2.5 py-1 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer"
+            >
+              <span>{errorNotice.actionLabel || "Learn more"}</span>
+              <ExternalLink size={11} />
+            </button>
+          {/if}
+          {#if errorNotice.canSelectAnotherModel}
+            {#if onOpenUsage}
+              <button
+                type="button"
+                onclick={() => onOpenUsage?.()}
+                class="px-2.5 py-1 rounded-md bg-surface-elevated hover:bg-surface-hover text-primary-theme border border-subtle text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <Gauge size={11} class="text-accent-theme" />
+                <span>Check Usage</span>
+              </button>
+            {/if}
+            {#if onSelectAnotherModel}
+              <button
+                type="button"
+                onclick={() => onSelectAnotherModel?.()}
+                class="px-2.5 py-1 rounded-md bg-accent-theme hover:bg-accent-hover text-white text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal size={11} />
+                <span>Select another model</span>
+              </button>
+            {/if}
+          {/if}
+          <button
+            type="button"
+            onclick={() => onDismissErrorNotice?.()}
+            class="p-1 rounded-md hover:bg-rose-500/20 text-rose-500 transition-colors cursor-pointer"
+            aria-label="Dismiss error banner"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   <!-- ACP Session Reset / Recovery Banner -->
   {#if sessionResetNotice}

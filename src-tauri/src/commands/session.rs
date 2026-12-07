@@ -146,6 +146,265 @@ pub struct PromptAttachment {
     pub name: Option<String>,
 }
 
+fn parse_u32_be(b: &[u8]) -> u32 {
+    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+}
+
+fn parse_u16_le(b: &[u8]) -> u16 {
+    u16::from_le_bytes([b[0], b[1]])
+}
+
+fn parse_u16_be(b: &[u8]) -> u16 {
+    u16::from_be_bytes([b[0], b[1]])
+}
+
+/// Inspects encoded image headers (PNG, JPEG, GIF, WebP) without external image crates,
+/// rejecting truncated headers or dimensions exceeding `max_dim` (aligned with agy 1.5.21's 32,768px cap).
+pub fn check_image_dimensions_within_limit(
+    bytes: &[u8],
+    mime: &str,
+    max_dim: u32,
+) -> Result<(u32, u32), String> {
+    if bytes.len() < 10 {
+        return Err("Image file is truncated or too small".to_string());
+    }
+
+    let dims: (u32, u32) = if mime == "image/png" || bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        if bytes.len() < 24 || &bytes[12..16] != b"IHDR" {
+            return Err("Invalid or truncated PNG header".to_string());
+        }
+        (parse_u32_be(&bytes[16..20]), parse_u32_be(&bytes[20..24]))
+    } else if mime == "image/gif" || bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        if bytes.len() < 10 {
+            return Err("Invalid or truncated GIF header".to_string());
+        }
+        (parse_u16_le(&bytes[6..8]) as u32, parse_u16_le(&bytes[8..10]) as u32)
+    } else if mime == "image/webp" || (bytes.len() >= 16 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP") {
+        if bytes.len() < 30 {
+            return Err("Invalid or truncated WebP header".to_string());
+        }
+        match &bytes[12..16] {
+            b"VP8X" => {
+                let w = (u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0])) + 1;
+                let h = (u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0])) + 1;
+                (w, h)
+            }
+            b"VP8L" => {
+                if bytes.len() < 25 || bytes[20] != 0x2F {
+                    return Err("Invalid WebP VP8L header".to_string());
+                }
+                let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+                let w = (bits & 0x3FFF) + 1;
+                let h = ((bits >> 14) & 0x3FFF) + 1;
+                (w, h)
+            }
+            b"VP8 " => {
+                if bytes.len() < 30 {
+                    return Err("Invalid WebP VP8 header".to_string());
+                }
+                let w = (parse_u16_le(&bytes[26..28]) & 0x3FFF) as u32;
+                let h = (parse_u16_le(&bytes[28..30]) & 0x3FFF) as u32;
+                (w, h)
+            }
+            _ => return Err("Unsupported WebP chunk header".to_string()),
+        }
+    } else if mime == "image/jpeg" || bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut i = 2usize;
+        let mut found: Option<(u32, u32)> = None;
+        while i + 3 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            while i < bytes.len() && bytes[i] == 0xFF {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            if marker == 0x00 || (0xD0..=0xD8).contains(&marker) || marker == 0x01 {
+                continue;
+            }
+            if i + 1 >= bytes.len() {
+                break;
+            }
+            let seg_len = parse_u16_be(&bytes[i..i + 2]) as usize;
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                break;
+            }
+            let is_sof = matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            );
+            if is_sof && seg_len >= 7 && i + 7 <= bytes.len() {
+                let h = parse_u16_be(&bytes[i + 3..i + 5]) as u32;
+                let w = parse_u16_be(&bytes[i + 5..i + 7]) as u32;
+                found = Some((w, h));
+                break;
+            }
+            i += seg_len;
+        }
+        found.ok_or_else(|| "Could not determine JPEG image dimensions".to_string())?
+    } else {
+        return Err("Unsupported image header".to_string());
+    };
+
+    if dims.0 == 0 || dims.1 == 0 || dims.0 > max_dim || dims.1 > max_dim {
+        return Err(format!(
+            "Image dimensions {}x{} exceed allowed limit (1..={})",
+            dims.0, dims.1, max_dim
+        ));
+    }
+    Ok(dims)
+}
+
+fn build_attachment_acp_block(
+    att: &PromptAttachment,
+    caps: &crate::acp_client::AgentCapabilitiesState,
+) -> Option<serde_json::Value> {
+    let att_path = std::path::PathBuf::from(&att.path);
+    let ext = att_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let explicit_mime = att
+        .mime_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let inferred_image_mime = match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    };
+
+    let inferred_audio_mime = match ext.as_str() {
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "ogg" => Some("audio/ogg"),
+        "m4a" => Some("audio/mp4"),
+        "flac" => Some("audio/flac"),
+        "aac" => Some("audio/aac"),
+        "webm" => Some("audio/webm"),
+        _ => None,
+    };
+
+    let inferred_text_doc_mime = match ext.as_str() {
+        "csv" => Some("text/csv"),
+        "tsv" => Some("text/tab-separated-values"),
+        "txt" => Some("text/plain"),
+        "md" => Some("text/markdown"),
+        "json" => Some("application/json"),
+        "yaml" | "yml" => Some("application/yaml"),
+        "xml" => Some("application/xml"),
+        _ => None,
+    };
+
+    let inferred_binary_doc_mime = match ext.as_str() {
+        "pdf" => Some("application/pdf"),
+        "xlsx" => Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "xls" => Some("application/vnd.ms-excel"),
+        "docx" => Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        "pptx" => Some("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        _ => None,
+    };
+
+    let mime = explicit_mime.unwrap_or_else(|| {
+        inferred_image_mime
+            .or(inferred_audio_mime)
+            .or(inferred_binary_doc_mime)
+            .or(inferred_text_doc_mime)
+            .unwrap_or("")
+            .to_string()
+    });
+
+    if mime.starts_with("image/") {
+        if !caps.supports_image {
+            return None;
+        }
+        let bytes = std::fs::read(&att_path).ok()?;
+        if bytes.len() > 10 * 1024 * 1024 {
+            return None;
+        }
+        if check_image_dimensions_within_limit(&bytes, &mime, 32_768).is_err() {
+            return None;
+        }
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+        return Some(serde_json::json!({
+            "type": "image",
+            "data": encoded,
+            "mimeType": mime,
+        }));
+    }
+
+    if mime.starts_with("audio/") {
+        if !caps.supports_audio {
+            return None;
+        }
+        let bytes = std::fs::read(&att_path).ok()?;
+        if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
+            return None;
+        }
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+        return Some(serde_json::json!({
+            "type": "audio",
+            "data": encoded,
+            "mimeType": mime,
+        }));
+    }
+
+    if caps.supports_embedded_context && (inferred_text_doc_mime.is_some() || inferred_binary_doc_mime.is_some()) {
+        let uri_norm = att_path.to_string_lossy().replace('\\', "/");
+        let uri = if uri_norm.starts_with('/') {
+            format!("file://{}", uri_norm)
+        } else {
+            format!("file:///{}", uri_norm)
+        };
+        if inferred_text_doc_mime.is_some() {
+            let meta = std::fs::metadata(&att_path).ok()?;
+            if meta.len() > 512 * 1024 {
+                return None;
+            }
+            let text = std::fs::read_to_string(&att_path).ok()?;
+            return Some(serde_json::json!({
+                "type": "resource",
+                "resource": {
+                    "uri": uri,
+                    "mimeType": mime,
+                    "text": text,
+                }
+            }));
+        } else {
+            let bytes = std::fs::read(&att_path).ok()?;
+            if bytes.is_empty() || bytes.len() > 4 * 1024 * 1024 {
+                return None;
+            }
+            let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+            return Some(serde_json::json!({
+                "type": "resource",
+                "resource": {
+                    "uri": uri,
+                    "mimeType": mime,
+                    "blob": encoded,
+                }
+            }));
+        }
+    }
+
+    None
+}
+
 /// Builds a compact, bounded prior-turn context recap when ACP `session/resume` fails
 /// (e.g. `-32002` resource not found) and execution falls back to `session/new`.
 pub fn build_resume_fallback_context_prefix(
@@ -522,14 +781,14 @@ pub async fn send_prompt(
     let mut acp_session_res_val: Option<serde_json::Value> = None;
 
     // 4. Establish session context & send prompt over ACP (preferring session/resume when supported)
-    let (acp_session_id, resume_fallback_context) = match state.acp_session.get_acp_session_id(&session_id) {
+    let active_mcp_servers = crate::commands::mcp::get_active_mcp_servers_for_session(
+        ws.as_ref().map(|w| w.path.as_str()),
+        &active_engine,
+    );
+
+    let (mut acp_session_id, mut resume_fallback_context) = match state.acp_session.get_acp_session_id(&session_id) {
         Some(id) => (id, None),
         None => {
-            let active_mcp_servers = crate::commands::mcp::get_active_mcp_servers_for_session(
-                ws.as_ref().map(|w| w.path.as_str()),
-                &active_engine,
-            );
-
             let mut resumed_id: Option<String> = None;
             let mut resume_failed_reason: Option<String> = None;
             if caps.supports_resume {
@@ -539,7 +798,7 @@ pub async fn send_prompt(
                             let resume_params = serde_json::json!({
                                 "sessionId": saved_acp_id,
                                 "cwd": ws_path_str,
-                                "mcpServers": active_mcp_servers,
+                                "mcpServers": active_mcp_servers.clone(),
                             });
                             match state.acp_session.send_request_with_response("session/resume", resume_params).await {
                                 Ok(res) => {
@@ -565,7 +824,7 @@ pub async fn send_prompt(
             } else {
                 let mut new_session_map = serde_json::Map::new();
                 new_session_map.insert("cwd".to_string(), serde_json::Value::String(ws_path_str.clone()));
-                new_session_map.insert("mcpServers".to_string(), serde_json::Value::Array(active_mcp_servers));
+                new_session_map.insert("mcpServers".to_string(), serde_json::Value::Array(active_mcp_servers.clone()));
 
                 let parsed_dirs = parse_additional_dirs(additional_dirs.as_deref());
                 if caps.supports_additional_dirs && !parsed_dirs.is_empty() {
@@ -634,6 +893,110 @@ pub async fn send_prompt(
         }
     };
 
+    // Helper closure-style step to apply model & mode, recovering cleanly if upstream reports -32002 (stale session)
+    let acp_mode_opt: Option<&str> = adapter.map_acp_mode(effective_mode);
+    let mut stale_reset_reason: Option<String> = None;
+
+    if sanitized_model != "auto" && !sanitized_model.is_empty() {
+        let set_model_params = serde_json::json!({
+            "sessionId": acp_session_id,
+            "modelId": sanitized_model
+        });
+        if let Err(err) = state.acp_session.send_request_with_response("session/set_model", set_model_params).await {
+            if err.contains("-32002") {
+                stale_reset_reason = Some(err);
+            } else {
+                eprintln!("[ACP] session/set_model warning: {}", err);
+            }
+        }
+    }
+
+    if stale_reset_reason.is_none() {
+        if let Some(acp_mode_id) = acp_mode_opt {
+            let set_mode_params = serde_json::json!({
+                "sessionId": acp_session_id,
+                "modeId": acp_mode_id
+            });
+            if let Err(err) = state.acp_session.send_request_with_response("session/set_mode", set_mode_params).await {
+                if err.contains("-32002") {
+                    stale_reset_reason = Some(err);
+                } else {
+                    eprintln!("[ACP] session/set_mode warning: {}", err);
+                }
+            }
+        }
+    }
+
+    if let Some(stale_reason) = stale_reset_reason {
+        state.acp_session.remove_session(&session_id);
+        let _ = state.db.update_session_acp_binding(&session_id, None, None);
+
+        let mut new_session_map = serde_json::Map::new();
+        new_session_map.insert("cwd".to_string(), serde_json::Value::String(ws_path_str.clone()));
+        new_session_map.insert("mcpServers".to_string(), serde_json::Value::Array(active_mcp_servers));
+        let parsed_dirs = parse_additional_dirs(additional_dirs.as_deref());
+        if caps.supports_additional_dirs && !parsed_dirs.is_empty() {
+            new_session_map.insert(
+                "additionalDirectories".to_string(),
+                serde_json::Value::Array(parsed_dirs.into_iter().map(serde_json::Value::String).collect()),
+            );
+        }
+        if engine_desc.capabilities.supports_system_prompt_append && caps.supports_system_prompt_append {
+            if let Some(ref sys_prompt) = system_prompt_text {
+                new_session_map.insert(
+                    "_meta".to_string(),
+                    serde_json::json!({
+                        "antigravity": {
+                            "systemPrompt": {
+                                "append": sys_prompt
+                            }
+                        }
+                    }),
+                );
+            }
+        }
+
+        let res = state.acp_session.send_request_with_response(
+            "session/new",
+            serde_json::Value::Object(new_session_map),
+        ).await?;
+        let recovered_id = res.get("sessionId")
+            .and_then(|s| s.as_str())
+            .ok_or_else(|| "ACP agent did not return a sessionId from session/new".to_string())?
+            .to_string();
+        state.acp_session.register_session_mapping(&session_id, &recovered_id);
+        let _ = state.db.update_session_acp_binding(&session_id, Some(&recovered_id), Some(&active_engine));
+        acp_session_res_val = Some(res);
+        acp_session_id = recovered_id;
+
+        if resume_fallback_context.is_none() {
+            resume_fallback_context = state
+                .db
+                .list_messages(&session_id)
+                .ok()
+                .and_then(|msgs| build_resume_fallback_context_prefix(&msgs, &final_msg_id, 6000));
+        }
+        let _ = app.emit("acp-session-reset", serde_json::json!({
+            "sessionId": session_id,
+            "reason": stale_reason,
+            "seededHistory": resume_fallback_context.is_some(),
+            "message": "Active CLI trajectory expired (-32002). Recreated a fresh CLI session with prior context.",
+        }));
+
+        if sanitized_model != "auto" && !sanitized_model.is_empty() {
+            let _ = state.acp_session.send_request_with_response("session/set_model", serde_json::json!({
+                "sessionId": acp_session_id,
+                "modelId": sanitized_model
+            })).await;
+        }
+        if let Some(acp_mode_id) = acp_mode_opt {
+            let _ = state.acp_session.send_request_with_response("session/set_mode", serde_json::json!({
+                "sessionId": acp_session_id,
+                "modeId": acp_mode_id
+            })).await;
+        }
+    }
+
     if let Some(ref session_meta) = acp_session_res_val {
         if session_meta.get("models").is_some() || session_meta.get("modes").is_some() {
             let _ = app.emit("acp-session-capabilities", serde_json::json!({
@@ -646,26 +1009,6 @@ pub async fn send_prompt(
 
     state.acp_session.set_active_local_session(&session_id);
 
-    // Explicitly set the active model on this session via ACP session/set_model
-    if sanitized_model != "auto" && !sanitized_model.is_empty() {
-        let set_model_params = serde_json::json!({
-            "sessionId": acp_session_id,
-            "modelId": sanitized_model
-        });
-        let _ = state.acp_session.send_request_with_response("session/set_model", set_model_params).await;
-    }
-
-    // Explicitly set the active policy approval mode on this session via ACP session/set_mode
-    let acp_mode_opt: Option<&str> = adapter.map_acp_mode(effective_mode);
-
-    if let Some(acp_mode_id) = acp_mode_opt {
-        let set_mode_params = serde_json::json!({
-            "sessionId": acp_session_id,
-            "modeId": acp_mode_id
-        });
-        let _ = state.acp_session.send_request_with_response("session/set_mode", set_mode_params).await;
-    }
-
     let base_prompt = resolve_git_context(&prompt, ws_path.as_deref());
     let final_prompt = if let Some(prefix) = resume_fallback_context {
         format!("{}{}", prefix, base_prompt)
@@ -677,36 +1020,10 @@ pub async fn send_prompt(
         "text": final_prompt
     })];
 
-    if caps.supports_image {
-        if let Some(att_list) = attachments.as_ref() {
-            for att in att_list {
-                let att_path = std::path::PathBuf::from(&att.path);
-                let ext = att_path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                let mime = att.mime_type.as_deref().map(|s| s.to_string()).unwrap_or_else(|| {
-                    match ext.as_str() {
-                        "png" => "image/png".to_string(),
-                        "jpg" | "jpeg" => "image/jpeg".to_string(),
-                        "webp" => "image/webp".to_string(),
-                        "gif" => "image/gif".to_string(),
-                        _ => String::new(),
-                    }
-                });
-                if mime.starts_with("image/") {
-                    if let Ok(bytes) = std::fs::read(&att_path) {
-                        if bytes.len() <= 10 * 1024 * 1024 {
-                            let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-                            prompt_blocks.push(serde_json::json!({
-                                "type": "image",
-                                "data": encoded,
-                                "mimeType": mime,
-                            }));
-                        }
-                    }
-                }
+    if let Some(att_list) = attachments.as_ref() {
+        for att in att_list {
+            if let Some(block) = build_attachment_acp_block(att, &caps) {
+                prompt_blocks.push(block);
             }
         }
     }
@@ -1092,11 +1409,7 @@ pub async fn create_continuation_session(
         .map(|m| {
             let trimmed = m.content.trim();
             let first_line = trimmed.lines().next().unwrap_or(trimmed);
-            if first_line.len() > 100 {
-                format!("{}...", &first_line[..97])
-            } else {
-                first_line.to_string()
-            }
+            crate::commands::truncate_utf8_with_ellipsis(first_line, 100)
         })
         .collect();
 
@@ -1514,5 +1827,88 @@ mod tests {
             .expect("expected bounded prefix");
         assert!(bounded.contains("Recent prior question"));
         assert!(!bounded.contains("Old turn that should be dropped"));
+    }
+
+    #[test]
+    fn test_image_dimension_cap_and_multimodal_attachments() {
+        // Valid 100x200 PNG IHDR
+        let mut ok_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        ok_png.extend_from_slice(&100u32.to_be_bytes());
+        ok_png.extend_from_slice(&200u32.to_be_bytes());
+        assert_eq!(check_image_dimensions_within_limit(&ok_png, "image/png", 32_768).unwrap(), (100, 200));
+
+        // Oversized 32,769px PNG must be rejected
+        let mut huge_png = ok_png.clone();
+        huge_png[16..20].copy_from_slice(&32_769u32.to_be_bytes());
+        assert!(check_image_dimensions_within_limit(&huge_png, "image/png", 32_768).is_err());
+
+        // Truncated header rejected
+        assert!(check_image_dimensions_within_limit(&[0x89, b'P', b'N'], "image/png", 32_768).is_err());
+
+        // Valid 64x32 GIF89a header
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&64u16.to_le_bytes());
+        gif.extend_from_slice(&32u16.to_le_bytes());
+        assert_eq!(check_image_dimensions_within_limit(&gif, "image/gif", 32_768).unwrap(), (64, 32));
+
+        // Valid 800x600 JPEG SOF0 header
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x02, 0x58, 0x03, 0x20, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9];
+        assert_eq!(check_image_dimensions_within_limit(&jpeg, "image/jpeg", 32_768).unwrap(), (800, 600));
+
+        // Valid 320x240 WebP VP8X header
+        let mut webp = Vec::new();
+        webp.extend_from_slice(b"RIFF");
+        webp.extend_from_slice(&26u32.to_le_bytes());
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(b"VP8X");
+        webp.extend_from_slice(&10u32.to_le_bytes());
+        webp.extend_from_slice(&[0u8; 4]);
+        let w_m1 = (320u32 - 1).to_le_bytes();
+        let h_m1 = (240u32 - 1).to_le_bytes();
+        webp.extend_from_slice(&w_m1[..3]);
+        webp.extend_from_slice(&h_m1[..3]);
+        assert_eq!(check_image_dimensions_within_limit(&webp, "image/webp", 32_768).unwrap(), (320, 240));
+
+        // CSV, PDF blob, and audio block generation gated by AgentCapabilitiesState
+        let tmp_dir = std::env::temp_dir().join(format!("gemini_desktop_mm_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let csv_path = tmp_dir.join("metrics.csv");
+        let pdf_path = tmp_dir.join("spec.pdf");
+        let mp3_path = tmp_dir.join("voice.mp3");
+        std::fs::write(&csv_path, "col1,col2\n1,2\n").unwrap();
+        std::fs::write(&pdf_path, b"%PDF-1.4\n...").unwrap();
+        std::fs::write(&mp3_path, b"ID3\x03\x00\x00\x00").unwrap();
+
+        let mut caps = crate::acp_client::AgentCapabilitiesState::default();
+        assert!(build_attachment_acp_block(
+            &PromptAttachment { path: mp3_path.to_string_lossy().to_string(), mime_type: None, name: None },
+            &caps,
+        ).is_none());
+
+        caps.supports_embedded_context = true;
+        caps.supports_audio = true;
+        let csv_block = build_attachment_acp_block(
+            &PromptAttachment { path: csv_path.to_string_lossy().to_string(), mime_type: None, name: Some("metrics.csv".to_string()) },
+            &caps,
+        ).expect("expected csv resource block");
+        assert_eq!(csv_block["type"], "resource");
+        assert_eq!(csv_block["resource"]["mimeType"], "text/csv");
+
+        let pdf_block = build_attachment_acp_block(
+            &PromptAttachment { path: pdf_path.to_string_lossy().to_string(), mime_type: None, name: Some("spec.pdf".to_string()) },
+            &caps,
+        ).expect("expected pdf blob resource block");
+        assert_eq!(pdf_block["type"], "resource");
+        assert_eq!(pdf_block["resource"]["mimeType"], "application/pdf");
+        assert!(pdf_block["resource"]["blob"].as_str().is_some());
+
+        let audio_block = build_attachment_acp_block(
+            &PromptAttachment { path: mp3_path.to_string_lossy().to_string(), mime_type: None, name: Some("voice.mp3".to_string()) },
+            &caps,
+        ).expect("expected audio block");
+        assert_eq!(audio_block["type"], "audio");
+        assert_eq!(audio_block["mimeType"], "audio/mpeg");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

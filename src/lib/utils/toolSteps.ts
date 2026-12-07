@@ -684,3 +684,45 @@ export function buildTurnReceiptSummary(
     milestoneDone,
   };
 }
+
+export interface ThinkingTimerState {
+  thinkingStartedAt?: number;
+  activeThinkingSegmentStart?: number;
+  thinkingDurationMs?: number;
+}
+
+/** Marks the start or resumption of an active reasoning segment without overwriting accumulated duration. */
+export function beginThinkingSegment(state: ThinkingTimerState, nowMs: number): ThinkingTimerState {
+  return {
+    thinkingStartedAt: state.thinkingStartedAt ?? nowMs,
+    activeThinkingSegmentStart: state.activeThinkingSegmentStart ?? nowMs,
+    thinkingDurationMs: state.thinkingDurationMs,
+  };
+}
+
+/** Freezes and accumulates elapsed thinking time when tool execution or response text begins (agy 1.5.16+). */
+export function pauseThinkingSegment(state: ThinkingTimerState, nowMs: number): ThinkingTimerState {
+  if (state.activeThinkingSegmentStart === undefined) {
+    return state;
+  }
+  const delta = Math.max(0, nowMs - state.activeThinkingSegmentStart);
+  return {
+    thinkingStartedAt: state.thinkingStartedAt,
+    activeThinkingSegmentStart: undefined,
+    thinkingDurationMs: (state.thinkingDurationMs ?? 0) + delta,
+  };
+}
+
+/** Finalizes total thinking-only duration at turn completion. */
+export function finalizeThinkingDurationMs(state: ThinkingTimerState, nowMs: number): number | undefined {
+  if (state.activeThinkingSegmentStart !== undefined) {
+    return (state.thinkingDurationMs ?? 0) + Math.max(0, nowMs - state.activeThinkingSegmentStart);
+  }
+  if (state.thinkingDurationMs !== undefined) {
+    return state.thinkingDurationMs;
+  }
+  if (state.thinkingStartedAt !== undefined) {
+    return Math.max(0, nowMs - state.thinkingStartedAt);
+  }
+  return undefined;
+}

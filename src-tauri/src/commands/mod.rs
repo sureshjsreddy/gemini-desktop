@@ -38,6 +38,21 @@ pub fn strip_utf8_bom(s: &str) -> &str {
     s.trim_start_matches('\u{feff}')
 }
 
+/// Safely truncates `s` to at most `max_chars` Unicode scalar values, appending `"..."`
+/// when shortened without slicing across multi-byte UTF-8 character boundaries.
+pub fn truncate_utf8_with_ellipsis(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let prefix: String = s.chars().take(keep).collect();
+    if max_chars >= 3 {
+        format!("{}...", prefix)
+    } else {
+        prefix
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct GeminiEnvStatus {
     pub installed: bool,
@@ -100,5 +115,27 @@ pub async fn check_gemini_env(state: tauri::State<'_, AppState>) -> Result<Gemin
             version: None,
             details: format!("{} not found in PATH or standard installation directories.", desc.display_name),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_truncate_utf8_with_ellipsis_edge_cases() {
+        assert_eq!(truncate_utf8_with_ellipsis("abcdef", 10), "abcdef");
+        assert_eq!(truncate_utf8_with_ellipsis("abcdef", 6), "abcdef");
+        assert_eq!(truncate_utf8_with_ellipsis("abcdef", 5), "ab...");
+        assert_eq!(truncate_utf8_with_ellipsis("abcdef", 3), "...");
+        assert_eq!(truncate_utf8_with_ellipsis("abcdef", 2), "");
+        assert_eq!(truncate_utf8_with_ellipsis("abcdef", 0), "");
+
+        // Multi-byte Persian ZWNJ (U+200C) and ZWJ emoji clusters must stay valid UTF-8
+        let persian_zwnj = "می\u{200C}خواهم یک متن طولانی بنویسم";
+        let truncated_fa = truncate_utf8_with_ellipsis(persian_zwnj, 12);
+        assert!(truncated_fa.ends_with("..."));
+        assert_eq!(truncated_fa.chars().count(), 12);
+        assert!(truncated_fa.contains('\u{200C}'));
     }
 }

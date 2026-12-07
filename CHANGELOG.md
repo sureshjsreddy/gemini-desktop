@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.17.0] - 2026-12-07
+
+### Added
+- **Antigravity CLI (`agy`) v1.5.21–v1.5.25 Protocol, Multimodal & UX Alignment (`ARCH-ACP-001`, `PROD-TOOL-001`, `PROD-PLUGIN-001`, `PROD-ATTACH-001`, `PROD-WS-001`, `PROD-SETUP-001`, `DEV-SVELTE-001`, `DEV-TEST-001`)**:
+  - **ACP `session/fork` & Stale `-32002` Recovery (`acp_client.rs`, `commands/db.rs`, `commands/session.rs`)**: Parsed `sessionCapabilities.fork` (`supports_fork`), converted `db::fork_session` to `async` using `should_use_upstream_acp_fork` to branch live upstream ACP trajectories on full-tail forks while keeping SQLite branching + `build_resume_fallback_context_prefix` for partial-history forks, and added `-32002` session recovery across `session/set_model` and `session/set_mode`.
+  - **Actionable Quota, Prepaid & HTTP 403 Error Banner (`acp_client.rs`, `acpErrors.ts`, `ChatView.svelte`, `+page.svelte`, `types.ts`)**: Added `classify_acp_error` and `parseAcpErrorNotice` distinguishing 5-hour rolling usage limits (`Select another model` + `Check Usage`), empty organization prepaid AI credits (`Learn more`), HTTP 403 ToS/suspension appeal URLs (`https://`), and combined reasoning + output token exhaustion in a dismissible UI banner.
+  - **Multimodal ACP Blocks & 32,768px Image Cap (`acp_client.rs`, `commands/session.rs`, `+page.svelte`)**: Parsed `promptCapabilities.audio` (`supports_audio`), added pure-Rust PNG/JPEG/GIF/WebP header inspection (`check_image_dimensions_within_limit`, `32,768px` ceiling) in `build_attachment_acp_block`, and emitted ACP `audio` and `resource` (`embeddedContext`) blocks alongside images.
+  - **Adaptive OS Theme & Hover Live-Preview (`themeResolver.ts`, `theme.svelte.ts`, `ThemeModal.svelte`)**: Added `'adaptive'` mode tracking OS dark/light preference (`prefers-color-scheme`) across configurable dark schemes + **Platinum Light**, plus temporary hover live-preview with `Esc`/close revert via `resolveEffectiveTheme`.
+  - **Thinking-Only Timers, Global Skills & Proxy Note (`toolSteps.ts`, `ChatView.svelte`, `ToolCallNode.svelte`, `workspace.rs`, `WorkspaceModal.svelte`, `cliSetup.ts`)**: Separated thinking-only duration (`beginThinkingSegment` / `pauseThinkingSegment` / `finalizeThinkingDurationMs`) from tool runs and response streaming, added 1s live elapsed counters on active reasoning & tool steps, surfaced `~/.agents/skills` vs `~/.gemini/skills` precedence in workspace probes, and added Windows OS system-proxy fallback diagnostics copy.
+
+### Fixed & Hardened
+- **ACP `autoReview` Escalations & `auto_edit` Sensitive-Path Guard (`acp_client.rs`, `permissionDiffs.ts`, `ToolPermissionCard.svelte`, `+page.svelte`)**: Parsed `agentCapabilities._meta.antigravity.autoReview`, forwarded `auto_review` metadata across `tool_call` and permission prompts, added `should_auto_approve_in_auto_edit` / `shouldAutoApproveInAutoEdit` blocking client-side auto-approval on `.env*`, `.git`, `.vscode`, `.gemini`, `hooks.json`, `mcp_config.json`, `mcp.json`, `config.json`, `Ask`/`force_ask` reasons, and `autoReview` escalations, and surfaced `Auto Review` trigger badges in permission cards.
+- **ACP `fs/*` Path Hardening & Safe UTF-8 Truncation (`acp_client.rs`, `commands/mod.rs`, `commands/session.rs`)**: Added `resolve_safe_acp_fs_path` to block unsafe Windows UNC/device paths and direct writes into `.git/` internals, `hooks.json`, or user credential/config directories, and replaced raw UTF-8 byte-index slicing with char-boundary `truncate_utf8_with_ellipsis` (preserving CJK, emoji, and `U+200C` ZWNJ).
+- **Plugin Validator Schema, Rules Frontmatter & `--force` Import (`commands/plugins.rs`, `commands/setup.rs`, `PluginsModal.svelte`, `CliSetupModal.svelte`)**: Fixed `parse_plugin_validation_output` to ingest `agy plugin validate --json` `findings` (with `file` paths) plus `issues`, `errors`, `warnings`, and `notes`; exposed a `--strict` validate button, 64-character `mcp_<plugin>_<server>_` prefix budget meter, `--force` overwrite options for Claude/Gemini plugin imports, and YAML `description:` frontmatter in generated `rules/AGENTS.md` files (`create_custom_plugin_in_home`, `akbo_rules_markdown`).
+
+### Verification & Knowledge Base
+- Added/updated pure TypeScript unit tests (`permissionDiffs`, `acpErrors`, `themeResolver`, `toolSteps`, `cliSetup`) in `tests/pure-utils.test.mjs` (**15/15** passing), `npm run check` (`svelte-check` `0` errors, `0` warnings), Rust unit tests across `acp_client.rs`, `commands/mod.rs`, `commands/db.rs`, `commands/session.rs`, and `commands/plugins.rs` (**179/179** passing), `akbo validate . -j` (**29/29** units valid), and native Windows `npm run tauri build`.
+- Updated Knowledge Units [`ARCH-ACP-001.yaml`](knowledge/architecture/ARCH-ACP-001.yaml) (v1.20.0), [`PROD-TOOL-001.yaml`](knowledge/product/PROD-TOOL-001.yaml) (v2.2.0), [`PROD-PLUGIN-001.yaml`](knowledge/product/PROD-PLUGIN-001.yaml) (v1.10.0), [`PROD-ATTACH-001.yaml`](knowledge/product/PROD-ATTACH-001.yaml) (v1.2.0), [`PROD-WS-001.yaml`](knowledge/product/PROD-WS-001.yaml) (v1.10.0), [`PROD-SETUP-001.yaml`](knowledge/product/PROD-SETUP-001.yaml) (v1.8.0), [`DEV-SVELTE-001.yaml`](knowledge/development/DEV-SVELTE-001.yaml) (v1.16.0), [`DEV-TEST-001.yaml`](knowledge/development/DEV-TEST-001.yaml) (v1.17.0), [`knowledge/index.yaml`](knowledge/index.yaml), and [`README.md`](README.md).
+
+---
+
 ## [0.16.0] - 2026-12-03
 
 ### Added

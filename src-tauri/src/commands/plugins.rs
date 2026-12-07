@@ -796,6 +796,7 @@ try {
 fn akbo_rules_markdown() -> &'static str {
     r#"---
 trigger: always_on
+description: AKBO Central Knowledge Pool rules for codebase graph lookups, invariants, and out-of-band dreaming.
 ---
 
 # 🧠 AKBO Centralized Knowledge & Memory Rules
@@ -1775,17 +1776,17 @@ pub fn uninstall_agy_plugin_internal(name: &str) -> Result<AgyPluginOpResult, St
     }
 }
 
-pub fn create_custom_plugin_internal(req: &CreateCustomPluginRequest) -> Result<AgyPluginOpResult, String> {
+pub fn create_custom_plugin_in_home(
+    req: &CreateCustomPluginRequest,
+    home_dir: &std::path::Path,
+    enable_via_cli: bool,
+) -> Result<AgyPluginOpResult, String> {
     let clean_name = sanitize_plugin_name(&req.name);
     if clean_name.is_empty() {
         return Err("Plugin name cannot be empty".to_string());
     }
 
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map_err(|_| "Could not determine user home directory".to_string())?;
-
-    let plugin_dir = PathBuf::from(home)
+    let plugin_dir = home_dir
         .join(".gemini")
         .join("config")
         .join("plugins")
@@ -1846,9 +1847,10 @@ pub fn create_custom_plugin_internal(req: &CreateCustomPluginRequest) -> Result<
     if req.include_rules {
         let rules_dir = plugin_dir.join("rules");
         let _ = std::fs::create_dir_all(&rules_dir);
+        let safe_desc = description.replace('\n', " ").trim().to_string();
         let rules_content = format!(
-            "---\ntrigger: always_on\n---\n\n# Directives & Rules for {}\n\n- Adhere to project guidelines and security standards.\n",
-            display_name
+            "---\ntrigger: always_on\ndescription: {}\n---\n\n# Directives & Rules for {}\n\n- Adhere to project guidelines and security standards.\n",
+            safe_desc, display_name
         );
         let _ = std::fs::write(rules_dir.join("AGENTS.md"), rules_content);
     }
@@ -1867,13 +1869,21 @@ pub fn create_custom_plugin_internal(req: &CreateCustomPluginRequest) -> Result<
         let _ = std::fs::write(agents_dir.join(format!("{}.md", clean_agent_id)), agent_content);
     }
 
-    // Enable the newly created plugin
-    let _ = toggle_agy_plugin_internal(&clean_name, true);
+    if enable_via_cli {
+        let _ = toggle_agy_plugin_internal(&clean_name, true);
+    }
 
     Ok(AgyPluginOpResult {
         success: true,
         message: format!("Plugin '{}' created and enabled successfully at {:?}", clean_name, plugin_dir),
     })
+}
+
+pub fn create_custom_plugin_internal(req: &CreateCustomPluginRequest) -> Result<AgyPluginOpResult, String> {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map_err(|_| "Could not determine user home directory".to_string())?;
+    create_custom_plugin_in_home(req, std::path::Path::new(&home), true)
 }
 
 // Tauri IPC Command wrappers
@@ -1885,7 +1895,19 @@ pub struct AgyPluginValidationResult {
     pub target: String,
     pub strict: bool,
     pub issues: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
     pub raw_output: String,
+}
+
+fn push_unique(target: &mut Vec<String>, val: String) {
+    if !target.iter().any(|existing| existing == &val) {
+        target.push(val);
+    }
 }
 
 pub fn parse_plugin_validation_output(
@@ -1900,31 +1922,74 @@ pub fn parse_plugin_validation_output(
 
     if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(trimmed_out) {
         let mut issues = Vec::new();
-        if let Some(arr) = json_val
-            .get("issues")
-            .or_else(|| json_val.get("errors"))
-            .or_else(|| json_val.get("warnings"))
-            .and_then(|v| v.as_array())
-        {
-            for item in arr {
-                if let Some(s) = item.as_str() {
-                    issues.push(s.to_string());
-                } else if let Some(msg) = item.get("message").and_then(|v| v.as_str()) {
-                    let sev = item.get("severity").or_else(|| item.get("level")).and_then(|v| v.as_str()).unwrap_or("issue");
-                    issues.push(format!("[{}] {}", sev, msg));
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        let mut notes = Vec::new();
+
+        for (key, default_sev) in [
+            ("findings", "warning"),
+            ("issues", "issue"),
+            ("errors", "error"),
+            ("warnings", "warning"),
+            ("notes", "note"),
+        ] {
+            if let Some(arr) = json_val.get(key).and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        let s_trim = s.trim();
+                        if !s_trim.is_empty() {
+                            let formatted = format!("[{}] {}", default_sev, s_trim);
+                            push_unique(&mut issues, formatted.clone());
+                            match default_sev {
+                                "error" => push_unique(&mut errors, formatted),
+                                "warning" => push_unique(&mut warnings, formatted),
+                                "note" => push_unique(&mut notes, formatted),
+                                _ => {}
+                            }
+                        }
+                    } else if let Some(msg) = item.get("message").and_then(|v| v.as_str()) {
+                        let sev_raw = item
+                            .get("severity")
+                            .or_else(|| item.get("level"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(default_sev)
+                            .trim()
+                            .to_lowercase();
+                        let file_part = item
+                            .get("file")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|f| !f.is_empty())
+                            .map(|f| format!(" ({})", f))
+                            .unwrap_or_default();
+                        let formatted = format!("[{}]{} {}", sev_raw, file_part, msg.trim());
+                        push_unique(&mut issues, formatted.clone());
+                        match sev_raw.as_str() {
+                            "error" | "fatal" => push_unique(&mut errors, formatted),
+                            "warning" | "warn" => push_unique(&mut warnings, formatted),
+                            "note" | "info" => push_unique(&mut notes, formatted),
+                            _ => {}
+                        }
+                    }
                 }
             }
         }
-        let valid = json_val
+
+        let explicit_valid = json_val
             .get("valid")
             .or_else(|| json_val.get("success"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(exit_success && issues.is_empty());
+            .and_then(|v| v.as_bool());
+        let valid = explicit_valid.unwrap_or_else(|| {
+            exit_success && errors.is_empty() && (!strict || warnings.is_empty())
+        });
         return AgyPluginValidationResult {
             success: valid,
             target: target.to_string(),
             strict,
             issues,
+            errors,
+            warnings,
+            notes,
             raw_output: trimmed_out.to_string(),
         };
     }
@@ -1937,9 +2002,11 @@ pub fn parse_plugin_validation_output(
     };
 
     let mut issues = Vec::new();
+    let mut errors = Vec::new();
     if !exit_success {
         for line in combined.lines().map(str::trim).filter(|l| !l.is_empty()) {
             issues.push(line.to_string());
+            errors.push(line.to_string());
         }
     }
 
@@ -1948,6 +2015,9 @@ pub fn parse_plugin_validation_output(
         target: target.to_string(),
         strict,
         issues,
+        errors,
+        warnings: Vec::new(),
+        notes: Vec::new(),
         raw_output: combined,
     }
 }
@@ -1976,14 +2046,16 @@ pub fn validate_agy_plugin_internal(target: &str, strict: bool) -> Result<AgyPlu
     Ok(parse_plugin_validation_output(trimmed_target, strict, out.status.success(), &stdout, &stderr))
 }
 
-pub fn import_claude_plugins_via_agy_internal() -> Result<AgyPluginOpResult, String> {
+pub fn import_claude_plugins_via_agy_internal(force: bool) -> Result<AgyPluginOpResult, String> {
     let agy_bin = find_agy_bin()?;
-    let out = crate::process_manager::ProcessSupervisor::build_cli_command(
-        &agy_bin,
-        &["plugin", "import", "claude"],
-    )
-    .output()
-    .map_err(|e| format!("Failed to execute agy plugin import claude: {}", e))?;
+    let args: Vec<&str> = if force {
+        vec!["plugin", "import", "claude", "--force"]
+    } else {
+        vec!["plugin", "import", "claude"]
+    };
+    let out = crate::process_manager::ProcessSupervisor::build_cli_command(&agy_bin, &args)
+        .output()
+        .map_err(|e| format!("Failed to execute agy plugin import claude: {}", e))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {
@@ -2047,8 +2119,9 @@ pub async fn validate_agy_plugin(target: String, strict: Option<bool>) -> Result
 }
 
 #[tauri::command]
-pub async fn import_claude_plugins_via_agy() -> Result<AgyPluginOpResult, String> {
-    tokio::task::spawn_blocking(import_claude_plugins_via_agy_internal)
+pub async fn import_claude_plugins_via_agy(force: Option<bool>) -> Result<AgyPluginOpResult, String> {
+    let use_force = force.unwrap_or(false);
+    tokio::task::spawn_blocking(move || import_claude_plugins_via_agy_internal(use_force))
         .await
         .map_err(|e| format!("Task execution error: {}", e))?
 }
@@ -2131,36 +2204,16 @@ mod tests {
             agent_name: Some("analyzer".to_string()),
         };
 
-        let plugin_dir = temp_dir.join("test-plugin");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let op = create_custom_plugin_in_home(&req, &temp_dir, false).unwrap();
+        assert!(op.success);
 
-        // Write plugin.json
-        let manifest = serde_json::json!({
-            "name": req.name,
-            "displayName": req.display_name,
-            "version": "0.1.0",
-            "description": req.description
-        });
-        std::fs::write(plugin_dir.join("plugin.json"), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
-
-        // Write skills
-        let skill_dir = plugin_dir.join("skills").join("data-analysis");
-        std::fs::create_dir_all(&skill_dir).unwrap();
-        std::fs::write(skill_dir.join("SKILL.md"), "---\nname: data-analysis\ndescription: Analysis\n---\n# Analysis\n").unwrap();
-
-        // Write mcp_config.json
-        std::fs::write(plugin_dir.join("mcp_config.json"), r#"{"mcpServers":{}}"#).unwrap();
-
-        // Write rules
-        let rules_dir = plugin_dir.join("rules");
-        std::fs::create_dir_all(&rules_dir).unwrap();
-        std::fs::write(rules_dir.join("AGENTS.md"), "# Rules\n").unwrap();
-
-        // Assert existence
+        let plugin_dir = temp_dir.join(".gemini").join("config").join("plugins").join("test-plugin");
         assert!(plugin_dir.join("plugin.json").exists());
         assert!(plugin_dir.join("skills").join("data-analysis").join("SKILL.md").exists());
         assert!(plugin_dir.join("mcp_config.json").exists());
-        assert!(plugin_dir.join("rules").join("AGENTS.md").exists());
+        assert!(plugin_dir.join("agents").join("analyzer.md").exists());
+        let rules_md = std::fs::read_to_string(plugin_dir.join("rules").join("AGENTS.md")).unwrap();
+        assert!(rules_md.contains("description: A test plugin description"));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -2639,6 +2692,35 @@ process.stdin.on('data', (chunk) => {
         assert!(!bad_res.success);
         assert_eq!(bad_res.issues.len(), 1);
         assert!(bad_res.issues[0].contains("kebab-case"));
+
+        // agy 1.5.25 real `findings` array + multi-array errors & warnings together
+        let findings_json = r#"{
+            "name": "android-cli-plugin",
+            "findings": [
+                { "severity": "warning", "file": "skills/SKILL.md", "message": "body is 24455 bytes" },
+                { "severity": "error", "file": "mcp.json", "message": "mcp_<plugin>_<server>_ prefix exceeds 64 chars" }
+            ]
+        }"#;
+        let findings_res = parse_plugin_validation_output("android-cli-plugin", false, true, findings_json, "");
+        assert!(!findings_res.success);
+        assert_eq!(findings_res.errors.len(), 1);
+        assert_eq!(findings_res.warnings.len(), 1);
+        assert_eq!(findings_res.issues.len(), 2);
+        assert!(findings_res.issues[0].contains("(skills/SKILL.md)"));
+
+        let multi_arr_json = r#"{
+            "errors": [{"message": "Missing manifest name"}],
+            "warnings": [{"message": "MCP prefix leaves only 6 chars for tool names"}]
+        }"#;
+        let multi_res = parse_plugin_validation_output("custom", false, false, multi_arr_json, "");
+        assert_eq!(multi_res.errors.len(), 1);
+        assert_eq!(multi_res.warnings.len(), 1);
+        assert_eq!(multi_res.issues.len(), 2);
+
+        // Warning-only findings pass non-strict, fail --strict
+        let warn_only_json = r#"{"findings": [{"severity": "warning", "message": "unused field"}]}"#;
+        assert!(parse_plugin_validation_output("p", false, true, warn_only_json, "").success);
+        assert!(!parse_plugin_validation_output("p", true, true, warn_only_json, "").success);
     }
 
     #[test]
@@ -2711,6 +2793,7 @@ process.stdin.on('data', (chunk) => {
         assert!(!on_stop_js.contains("akbo-cli@3.3.0"));
 
         let rules_md = std::fs::read_to_string(plugin_dir.join("rules").join("AGENTS.md")).unwrap();
+        assert!(rules_md.contains("description:"));
         assert!(rules_md.contains("Transport Mode (MCP vs. No-MCP CLI Fallback)"));
         assert!(rules_md.contains("akbo_upsert_units"));
         assert!(rules_md.contains("akbo_record_observation"));
