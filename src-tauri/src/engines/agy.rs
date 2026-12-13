@@ -8,6 +8,30 @@ use std::path::PathBuf;
 
 pub struct AgyEngineAdapter;
 
+/// Partitions CLI flags for Antigravity (`agy [root-options] acp [acp-options]`).
+/// Root flags (`--model`, `--mode`, `--effort`) must precede the `acp` subcommand,
+/// whereas session/sandbox flags (`--agent`, `--add-dir`, `--sandbox`,
+/// `--dangerously-skip-permissions`) follow `acp`.
+pub fn partition_cli_args(extra_args: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut root_args = Vec::new();
+    let mut acp_args = Vec::new();
+    let mut i = 0;
+    while i < extra_args.len() {
+        let arg = &extra_args[i];
+        if arg == "--model" || arg == "--mode" || arg == "--effort" {
+            root_args.push(arg.clone());
+            if i + 1 < extra_args.len() {
+                i += 1;
+                root_args.push(extra_args[i].clone());
+            }
+        } else {
+            acp_args.push(arg.clone());
+        }
+        i += 1;
+    }
+    (root_args, acp_args)
+}
+
 impl CliEngineAdapter for AgyEngineAdapter {
     fn id(&self) -> &'static str {
         "agy"
@@ -231,6 +255,51 @@ impl CliEngineAdapter for AgyEngineAdapter {
         args
     }
 
+    fn build_acp_spawn_args(&self, extra_args: &[String]) -> Vec<String> {
+        let (root_args, acp_args) = partition_cli_args(extra_args);
+        let mut spawn_args = Vec::with_capacity(root_args.len() + acp_args.len() + 1);
+        spawn_args.extend(root_args);
+        spawn_args.push("acp".to_string());
+        spawn_args.extend(acp_args);
+        spawn_args
+    }
+
+    fn append_spawn_envs(&self, extra_args: &[String], envs: &mut Vec<(String, String)>) {
+        if let Some(model_arg) = extra_args
+            .windows(2)
+            .find(|w| w[0] == "--model")
+            .map(|w| &w[1])
+        {
+            envs.push(("AGY_MODEL".to_string(), model_arg.clone()));
+        }
+    }
+
+    fn append_db_engine_envs(
+        &self,
+        db: &crate::database::DbManager,
+        envs: &mut Vec<(String, String)>,
+    ) {
+        if let Ok(Some(adc_auth)) = db.get_setting("agy_adc_auth") {
+            if adc_auth.trim().eq_ignore_ascii_case("true") {
+                envs.push(("AGY_ADC_AUTH".to_string(), "true".to_string()));
+            }
+        }
+        if let Ok(Some(compact_override)) = db.get_setting("agy_auto_compact_override") {
+            let trimmed = compact_override.trim();
+            if !trimmed.is_empty() {
+                envs.push(("AGY_CLI_AUTO_COMPACT_OVERRIDE".to_string(), trimmed.to_string()));
+            }
+        }
+        if let Ok(Some(disable_rg)) = db.get_setting("agy_disable_embedded_ripgrep") {
+            if disable_rg.trim() == "true" || disable_rg.trim() == "1" {
+                envs.push((
+                    "ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP".to_string(),
+                    "1".to_string(),
+                ));
+            }
+        }
+    }
+
     fn normalize_approval_mode(&self, mode: &str) -> &'static str {
         match mode {
             "yolo" => "yolo",
@@ -330,5 +399,35 @@ mod tests {
         let desc = adapter.static_descriptor();
         assert!(desc.extra_slash_commands.iter().any(|c| c.id == "plugins"));
         assert!(desc.extra_slash_commands.iter().any(|c| c.id == "usage"));
+
+        let extra = adapter.build_acp_args(
+            "gemini-4-carbon",
+            "auto_edit",
+            Some("high"),
+            Some("reviewer"),
+            true,
+            None,
+        );
+        let spawn_args = adapter.build_acp_spawn_args(&extra);
+        let model_pos = spawn_args.iter().position(|a| a == "--model").unwrap();
+        let mode_pos = spawn_args.iter().position(|a| a == "--mode").unwrap();
+        let acp_pos = spawn_args.iter().position(|a| a == "acp").unwrap();
+        let agent_pos = spawn_args.iter().position(|a| a == "--agent").unwrap();
+        let sandbox_pos = spawn_args.iter().position(|a| a == "--sandbox").unwrap();
+        assert!(model_pos < mode_pos && mode_pos < acp_pos && acp_pos < agent_pos && acp_pos < sandbox_pos);
+
+        let mut envs = Vec::new();
+        adapter.append_spawn_envs(&extra, &mut envs);
+        assert_eq!(envs, vec![("AGY_MODEL".to_string(), "gemini-4-carbon".to_string())]);
+
+        let db = crate::database::DbManager::new_in_memory().unwrap();
+        db.set_setting("agy_adc_auth", "true").unwrap();
+        db.set_setting("agy_auto_compact_override", "0.75").unwrap();
+        db.set_setting("agy_disable_embedded_ripgrep", "1").unwrap();
+        let mut db_envs = Vec::new();
+        adapter.append_db_engine_envs(&db, &mut db_envs);
+        assert!(db_envs.contains(&("AGY_ADC_AUTH".to_string(), "true".to_string())));
+        assert!(db_envs.contains(&("AGY_CLI_AUTO_COMPACT_OVERRIDE".to_string(), "0.75".to_string())));
+        assert!(db_envs.contains(&("ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP".to_string(), "1".to_string())));
     }
 }

@@ -1,6 +1,54 @@
 import { marked } from "marked";
-import hljs from "highlight.js";
+import hljs from "highlight.js/lib/core";
+import plaintext from "highlight.js/lib/languages/plaintext";
+import javascript from "highlight.js/lib/languages/javascript";
+import typescript from "highlight.js/lib/languages/typescript";
+import rust from "highlight.js/lib/languages/rust";
+import python from "highlight.js/lib/languages/python";
+import bash from "highlight.js/lib/languages/bash";
+import shell from "highlight.js/lib/languages/shell";
+import powershell from "highlight.js/lib/languages/powershell";
+import json from "highlight.js/lib/languages/json";
+import xml from "highlight.js/lib/languages/xml";
+import css from "highlight.js/lib/languages/css";
+import scss from "highlight.js/lib/languages/scss";
+import sql from "highlight.js/lib/languages/sql";
+import yaml from "highlight.js/lib/languages/yaml";
+import markdownLang from "highlight.js/lib/languages/markdown";
+import diff from "highlight.js/lib/languages/diff";
+import csharp from "highlight.js/lib/languages/csharp";
+import go from "highlight.js/lib/languages/go";
+import java from "highlight.js/lib/languages/java";
+import cpp from "highlight.js/lib/languages/cpp";
+import c from "highlight.js/lib/languages/c";
+import ini from "highlight.js/lib/languages/ini";
+import dockerfile from "highlight.js/lib/languages/dockerfile";
 import DOMPurify from "dompurify";
+
+hljs.registerLanguage("plaintext", plaintext);
+hljs.registerLanguage("javascript", javascript);
+hljs.registerLanguage("typescript", typescript);
+hljs.registerLanguage("rust", rust);
+hljs.registerLanguage("python", python);
+hljs.registerLanguage("bash", bash);
+hljs.registerLanguage("shell", shell);
+hljs.registerLanguage("powershell", powershell);
+hljs.registerLanguage("json", json);
+hljs.registerLanguage("xml", xml);
+hljs.registerLanguage("svelte", xml);
+hljs.registerLanguage("css", css);
+hljs.registerLanguage("scss", scss);
+hljs.registerLanguage("sql", sql);
+hljs.registerLanguage("yaml", yaml);
+hljs.registerLanguage("markdown", markdownLang);
+hljs.registerLanguage("diff", diff);
+hljs.registerLanguage("csharp", csharp);
+hljs.registerLanguage("go", go);
+hljs.registerLanguage("java", java);
+hljs.registerLanguage("cpp", cpp);
+hljs.registerLanguage("c", c);
+hljs.registerLanguage("ini", ini);
+hljs.registerLanguage("dockerfile", dockerfile);
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import {
@@ -8,6 +56,7 @@ import {
   classifyMarkdownLink,
   transformMathSegments,
 } from "$lib/utils/markdownMath";
+import { findSafeStreamingSplitIndex } from "$lib/utils/streamingMarkdown";
 
 function escapeHtmlAttr(value: string): string {
   return value
@@ -50,10 +99,12 @@ renderer.link = function ({ href, title, text }) {
 };
 
 renderer.code = function ({ text, lang }) {
-  const validLang = lang && hljs.getLanguage(lang) ? lang : "plaintext";
+  const normLang = (lang || "").trim().toLowerCase();
+  const hljsLang = normLang && hljs.getLanguage(normLang) ? normLang : "plaintext";
+  const displayLang = normLang ? escapeHtmlAttr(normLang) : "plaintext";
   let highlighted = "";
   try {
-    highlighted = hljs.highlight(text, { language: validLang }).value;
+    highlighted = hljs.highlight(text, { language: hljsLang }).value;
   } catch {
     highlighted = text;
   }
@@ -63,7 +114,7 @@ renderer.code = function ({ text, lang }) {
   return `
     <div class="code-block my-3 rounded-xl overflow-hidden border border-subtle bg-code shadow-xs font-mono text-xs">
       <div class="flex items-center justify-between px-3.5 py-1.5 bg-code-header border-b border-subtle text-secondary-theme select-none">
-        <span class="text-[11px] uppercase font-mono font-bold tracking-wider text-accent-theme">${validLang}</span>
+        <span class="text-[11px] uppercase font-mono font-bold tracking-wider text-accent-theme">${displayLang}</span>
         <button 
           type="button"
           class="copy-code-btn px-2.5 py-0.5 rounded text-[11px] bg-surface hover:bg-surface-hover text-secondary-theme hover:text-primary-theme border border-theme-default transition-colors cursor-pointer"
@@ -114,19 +165,19 @@ function renderKatexSegments(input: string): { processed: string; mathMap: Map<s
 
 const MAX_MARKDOWN_CACHE = 300;
 const markdownCache = new Map<string, string>();
+let lastStreamPrefix = "";
+let lastStreamPrefixHtml = "";
 
-export function renderMarkdown(content: string): string {
-  if (!content) return "";
+function normalizeMarkdownInput(content: string): string {
   // Strip any internal CLI control tags like [MODE_UPDATE] autoEdit
   let sanitized = content.replace(/\[MODE_UPDATE\]\s*[a-zA-Z0-9_]*/g, "").trim();
   // Autolink standalone file references like "📄 filename.ext:line" if not already wrapped in markdown link
   sanitized = sanitized.replace(/(^|[\s\n])📄\s+([a-zA-Z0-9_\-\.\/\\]+\.[a-zA-Z0-9_]+(?::\d+(?::\d+)?)?)(?!\))/g, "$1[$2]($2)");
+  return sanitized;
+}
 
-  const cached = markdownCache.get(sanitized);
-  if (cached !== undefined) {
-    return cached;
-  }
-
+function parseAndSanitizeMarkdown(sanitized: string): string {
+  if (!sanitized) return "";
   const { processed, mathMap } = renderKatexSegments(sanitized);
 
   try {
@@ -152,20 +203,62 @@ export function renderMarkdown(content: string): string {
           })
         : rawHtml;
 
-    const finalHtml =
-      mathMap.size === 0
-        ? cleaned
-        : cleaned.replace(/@@GD_MATH_\d+@@/g, (token) => mathMap.get(token) ?? token);
-
-    if (markdownCache.size >= MAX_MARKDOWN_CACHE) {
-      const oldestKey = markdownCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        markdownCache.delete(oldestKey);
-      }
-    }
-    markdownCache.set(sanitized, finalHtml);
-    return finalHtml;
+    return mathMap.size === 0
+      ? cleaned
+      : cleaned.replace(/@@GD_MATH_\d+@@/g, (token) => mathMap.get(token) ?? token);
   } catch {
     return sanitized;
   }
+}
+
+export function renderMarkdown(content: string): string {
+  if (!content) return "";
+  const sanitized = normalizeMarkdownInput(content);
+
+  const cached = markdownCache.get(sanitized);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const finalHtml = parseAndSanitizeMarkdown(sanitized);
+  if (markdownCache.size >= MAX_MARKDOWN_CACHE) {
+    const oldestKey = markdownCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      markdownCache.delete(oldestKey);
+    }
+  }
+  markdownCache.set(sanitized, finalHtml);
+  return finalHtml;
+}
+
+/**
+ * Renders actively streaming markdown without polluting `markdownCache`, incrementally
+ * reusing already-finished leading blocks when safe block boundaries are crossed.
+ */
+export function renderStreamingMarkdown(content: string): string {
+  if (!content) {
+    lastStreamPrefix = "";
+    lastStreamPrefixHtml = "";
+    return "";
+  }
+  const sanitized = normalizeMarkdownInput(content);
+  const splitIdx = findSafeStreamingSplitIndex(sanitized);
+  if (splitIdx <= 0) {
+    return parseAndSanitizeMarkdown(sanitized);
+  }
+
+  const prefix = sanitized.slice(0, splitIdx);
+  const suffix = sanitized.slice(splitIdx);
+
+  if (prefix !== lastStreamPrefix) {
+    if (lastStreamPrefix && prefix.startsWith(lastStreamPrefix)) {
+      const deltaPrefix = prefix.slice(lastStreamPrefix.length);
+      lastStreamPrefixHtml += parseAndSanitizeMarkdown(deltaPrefix);
+    } else {
+      lastStreamPrefixHtml = parseAndSanitizeMarkdown(prefix);
+    }
+    lastStreamPrefix = prefix;
+  }
+
+  return lastStreamPrefixHtml + parseAndSanitizeMarkdown(suffix);
 }

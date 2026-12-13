@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { SearchResult } from "$lib/types";
   import { Search, X, MessageSquare } from "lucide-svelte";
+  import ModalShell from "$lib/components/ModalShell.svelte";
 
   let {
     isOpen = false,
@@ -38,26 +39,15 @@
       setTimeout(() => searchInputEl?.focus(), 50);
     }
   });
-
-  function handleKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      onClose();
-    }
-  }
 </script>
 
-{#if isOpen}
-  <div
-    class="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-start justify-center pt-24 p-4"
-    onclick={onClose}
-    onkeydown={handleKeyDown}
-    role="presentation"
-  >
-    <!-- Modal Window -->
-    <div
-      class="w-full max-w-xl bg-surface border border-theme-default rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[70vh]"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
+<ModalShell
+  {isOpen}
+  {onClose}
+  ariaLabel="Search conversation history"
+  backdropClass="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-start justify-center pt-24 p-4"
+  panelClass="w-full max-w-xl bg-surface border border-theme-default rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[70vh]"
+>
       role="dialog"
       aria-modal="true"
       tabindex="-1"
@@ -111,6 +101,4 @@
           {/each}
         {/if}
       </div>
-    </div>
-  </div>
-{/if}
+</ModalShell>

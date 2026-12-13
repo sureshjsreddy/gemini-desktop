@@ -1,6 +1,6 @@
 {
   "name": "gemini-desktop",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "description": "",
   "type": "module",
   "scripts": {
@@ -17,7 +17,6 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@lucide/svelte": "^1.43.0",
     "@tauri-apps/api": "^2.12.1",
     "@tauri-apps/plugin-notification": "^2.7.0",
     "@tauri-apps/plugin-opener": "^2.7.0",

@@ -210,6 +210,35 @@ impl CliEngineAdapter for GeminiEngineAdapter {
         args
     }
 
+    fn build_acp_spawn_args(&self, extra_args: &[String]) -> Vec<String> {
+        let mut spawn_args = Vec::with_capacity(extra_args.len() + 2);
+        spawn_args.push("--skip-trust".to_string());
+        spawn_args.push("--acp".to_string());
+        spawn_args.extend(extra_args.iter().cloned());
+        spawn_args
+    }
+
+    fn prepare_workspace_trust(&self, working_dir: &std::path::Path) {
+        crate::process_manager::ensure_folder_trusted(working_dir);
+    }
+
+    fn append_spawn_envs(&self, extra_args: &[String], envs: &mut Vec<(String, String)>) {
+        if let Some(model_arg) = extra_args
+            .windows(2)
+            .find(|w| w[0] == "--model")
+            .map(|w| &w[1])
+        {
+            envs.push(("GEMINI_MODEL".to_string(), model_arg.clone()));
+        }
+        if let Some(mode_arg) = extra_args
+            .windows(2)
+            .find(|w| w[0] == "--approval-mode")
+            .map(|w| &w[1])
+        {
+            envs.push(("GEMINI_APPROVAL_MODE".to_string(), mode_arg.clone()));
+        }
+    }
+
     fn normalize_approval_mode(&self, mode: &str) -> &'static str {
         match mode {
             "yolo" => "yolo",
@@ -298,5 +327,21 @@ mod tests {
 
         let ws_mcp = adapter.resolve_mcp_config_path(Some("C:\\Work\\Proj")).unwrap();
         assert!(ws_mcp.ends_with(".gemini\\settings.json") || ws_mcp.ends_with(".gemini/settings.json"));
+
+        let spawn_args = adapter.build_acp_spawn_args(&[
+            "--model".to_string(),
+            "gemini-2.5-pro".to_string(),
+            "--approval-mode".to_string(),
+            "auto_edit".to_string(),
+        ]);
+        assert_eq!(
+            spawn_args,
+            vec!["--skip-trust", "--acp", "--model", "gemini-2.5-pro", "--approval-mode", "auto_edit"]
+        );
+
+        let mut envs = Vec::new();
+        adapter.append_spawn_envs(&spawn_args, &mut envs);
+        assert!(envs.contains(&("GEMINI_MODEL".to_string(), "gemini-2.5-pro".to_string())));
+        assert!(envs.contains(&("GEMINI_APPROVAL_MODE".to_string(), "auto_edit".to_string())));
     }
 }

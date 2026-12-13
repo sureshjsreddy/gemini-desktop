@@ -14,9 +14,11 @@
     FileText,
     Eye,
     Copy,
-    Info,
   } from "lucide-svelte";
+  import DiffViewer from "$lib/components/DiffViewer.svelte";
+  import ModalShell from "$lib/components/ModalShell.svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
+  import { resolveWorkspaceFilePath } from "$lib/utils/diffViewer";
   import { invoke } from "@tauri-apps/api/core";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
@@ -69,10 +71,7 @@
   let totalDeletions = $derived(changes.reduce((acc, c) => acc + c.deletions, 0));
 
   function resolveFullPath(relPath: string): string {
-    if (!workspacePath) return relPath;
-    const base = workspacePath.replace(/[/\\]+$/, "");
-    const cleanRel = relPath.replace(/^[/\\]+/, "");
-    return `${base}\\${cleanRel}`.replace(/\//g, "\\");
+    return resolveWorkspaceFilePath(relPath, workspacePath);
   }
 
   async function handleOpenFile(relPath: string, options?: { forceNotepad?: boolean }) {
@@ -120,87 +119,6 @@
     contextMenu = { x, y, filePath: relPath };
   }
 
-  // Parse unified diff into structured lines with line numbers
-  interface DiffLine {
-    type: "add" | "delete" | "context" | "header";
-    content: string;
-    oldLine?: number;
-    newLine?: number;
-  }
-
-  let parsedLines = $derived.by<DiffLine[]>(() => {
-    if (!selectedChange || !selectedChange.diff_text) return [];
-
-    // If diff is purely informational (e.g. whitespace or line ending differences only)
-    if (selectedChange.diff_text.startsWith("No substantive")) {
-      return [];
-    }
-
-    const rawLines = selectedChange.diff_text.split("\n");
-    const result: DiffLine[] = [];
-
-    let oldLineNum = 0;
-    let newLineNum = 0;
-
-    for (const line of rawLines) {
-      if (
-        line.startsWith("diff --git") ||
-        line.startsWith("index ") ||
-        line.startsWith("new file mode") ||
-        line.startsWith("deleted file mode") ||
-        line.startsWith("similarity index") ||
-        line.startsWith("rename from") ||
-        line.startsWith("rename to") ||
-        line.startsWith("---") ||
-        line.startsWith("+++") ||
-        line.startsWith("\\ No newline at end of file")
-      ) {
-        continue;
-      }
-
-      if (line.startsWith("@@")) {
-        const match = line.match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-        if (match) {
-          oldLineNum = parseInt(match[1], 10);
-          newLineNum = parseInt(match[2], 10);
-        }
-        result.push({
-          type: "header",
-          content: line,
-        });
-        continue;
-      }
-
-      if (line.startsWith("+")) {
-        result.push({
-          type: "add",
-          content: line.slice(1),
-          newLine: newLineNum++,
-        });
-      } else if (line.startsWith("-")) {
-        result.push({
-          type: "delete",
-          content: line.slice(1),
-          oldLine: oldLineNum++,
-        });
-      } else if (line.startsWith(" ")) {
-        result.push({
-          type: "context",
-          content: line.slice(1),
-          oldLine: oldLineNum++,
-          newLine: newLineNum++,
-        });
-      } else if (line.length > 0) {
-        result.push({
-          type: "context",
-          content: line,
-        });
-      }
-    }
-
-    return result;
-  });
-
   async function handleRevertSingle(filePath: string) {
     if (isReverting || !onRevertFile) return;
     isReverting = filePath;
@@ -225,37 +143,28 @@
     }
   }
 
-  function handleKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      if (contextMenu) {
-        contextMenu = null;
-      } else if (confirmRevertAll) {
-        confirmRevertAll = false;
-      } else {
-        onClose();
-      }
+  function handleEscapeAttempt() {
+    if (contextMenu) {
+      contextMenu = null;
+    } else if (confirmRevertAll) {
+      confirmRevertAll = false;
+    } else {
+      onClose();
     }
   }
 </script>
 
-<svelte:window onkeydown={handleKeyDown} onclick={() => (contextMenu = null)} />
+<svelte:window onclick={() => (contextMenu = null)} />
 
-{#if isOpen}
-  <!-- Backdrop -->
-  <div
-    class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6"
-    role="presentation"
-  >
-    <!-- Modal Container -->
-    <div
-      class="w-full max-w-5xl h-[85vh] bg-surface-elevated border border-theme-default rounded-2xl shadow-2xl flex flex-col overflow-hidden relative"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
-      role="dialog"
-      tabindex="-1"
-      aria-modal="true"
-      aria-labelledby="session-diff-title"
-    >
+<ModalShell
+  {isOpen}
+  {onClose}
+  closeOnBackdrop={false}
+  onEscapeAttempt={handleEscapeAttempt}
+  ariaLabelledby="session-diff-title"
+  backdropClass="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6"
+  panelClass="w-full max-w-5xl h-[85vh] bg-surface-elevated border border-theme-default rounded-2xl shadow-2xl flex flex-col overflow-hidden relative"
+>
       <!-- Modal Header -->
       <div class="h-14 px-6 border-b border-subtle flex items-center justify-between gap-4 bg-surface/50 shrink-0">
         <div class="flex items-center gap-3 min-w-0">
@@ -506,56 +415,12 @@
               </div>
 
               <!-- Diff Content Scroll Area -->
-              <div class="flex-1 overflow-auto font-mono text-xs p-2 select-text">
-                {#if parsedLines.length === 0}
-                  <div class="p-8 text-center text-muted-theme flex flex-col items-center justify-center gap-3">
-                    <Info size={24} class="text-sky-400 opacity-80" />
-                    <p class="max-w-md text-xs leading-relaxed text-slate-300 font-sans whitespace-pre-line">
-                      {selectedChange.diff_text || "No line changes detected."}
-                    </p>
-                  </div>
-                {:else}
-                  <div class="min-w-full inline-block">
-                    {#each parsedLines as line}
-                      {#if line.type === "header"}
-                        <div class="px-3 py-1 bg-sky-950/30 text-sky-400 border-y border-sky-900/30 font-semibold my-1 select-none">
-                          {line.content}
-                        </div>
-                      {:else}
-                        <div
-                          class="flex items-start px-2 py-0.5 hover:bg-white/5 transition-colors {line.type === 'add'
-                            ? 'bg-emerald-950/20 text-emerald-200'
-                            : line.type === 'delete'
-                            ? 'bg-rose-950/20 text-rose-200'
-                            : 'text-secondary-theme'}"
-                        >
-                          <!-- Old Line Number -->
-                          <span class="w-10 text-right pr-2 select-none text-[11px] text-muted-theme shrink-0 opacity-60">
-                            {line.oldLine ?? ""}
-                          </span>
-                          <!-- New Line Number -->
-                          <span class="w-10 text-right pr-3 select-none text-[11px] text-muted-theme shrink-0 opacity-60">
-                            {line.newLine ?? ""}
-                          </span>
-                          <!-- Change Indicator (+ / -) -->
-                          <span class="w-4 select-none shrink-0 font-bold {line.type === 'add' ? 'text-emerald-400' : line.type === 'delete' ? 'text-rose-400' : 'text-transparent'}">
-                            {line.type === "add" ? "+" : line.type === "delete" ? "-" : " "}
-                          </span>
-                          <!-- Code Content -->
-                          <span class="flex-1 whitespace-pre-wrap break-all pl-1">{line.content}</span>
-                        </div>
-                      {/if}
-                    {/each}
-                  </div>
-                {/if}
-              </div>
+              <DiffViewer diffText={selectedChange.diff_text} emptyFallback="No line changes detected." />
             {/if}
           </div>
         {/if}
       </div>
-    </div>
-  </div>
-{/if}
+</ModalShell>
 
 <!-- Right-Click Context Menu (Matching Workspace Explorer) -->
 {#if contextMenu}

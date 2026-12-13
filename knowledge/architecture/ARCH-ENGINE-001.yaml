@@ -3,7 +3,7 @@ type: architecture_standard
 title: "Dual Engine Runtime Architecture: Gemini CLI and Antigravity CLI (agy)"
 domain: architecture
 status: approved
-version: 2.2.0
+version: 2.3.0
 authority:
   level: official
   confidence: high
@@ -24,7 +24,7 @@ rule:
 
 do:
   - "Persist app-level active engine in SQLite `app_settings` (`active_cli_engine`: `'gemini'` | `'agy'`), defaulting to `'gemini'`."
-  - "Implement per-engine behavior in `src-tauri/src/engines/` (`GeminiEngineAdapter`, `AgyEngineAdapter`) and expose live metadata via `get_engines_catalog` and `engineStore.svelte.ts`."
+  - "Implement per-engine behavior cleanly behind `CliEngineAdapter` in `src-tauri/src/engines/` (`GeminiEngineAdapter`, `AgyEngineAdapter` — including `build_acp_spawn_args`, `prepare_workspace_trust`, `append_spawn_envs`, and `append_db_engine_envs`) with zero `is_agy` branching in `ProcessSupervisor::spawn_agent` or `session.rs`, exposing live catalogs via `get_engines_catalog` and `engineStore.svelte.ts` (single model catalog source across modals)."
   - "Build CLI commands via `ProcessSupervisor::build_cli_command` and resolve binaries dynamically (`find_cli_executable`: `%LOCALAPPDATA%\\agy\\bin\\agy.exe`, `%USERPROFILE%\\.antigravity\\bin\\agy.exe`, PATH)."
   - "Map approval modes per engine: `yolo` -> `--dangerously-skip-permissions`; `auto_edit` -> `--mode accept-edits` (`agy`) or `--mode auto_edit` (`gemini`); `plan` -> `--mode plan`."
   - "Respect `agy` CLI arg ordering: root options (`--model`, `--mode`, `--effort`) MUST precede `acp`, while ACP flags (`--dangerously-skip-permissions`, `--sandbox`) follow `acp`."

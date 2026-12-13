@@ -3,7 +3,7 @@ type: architecture_standard
 title: Local-First SQLite Database, Migrations & FTS5 Search Index
 domain: architecture
 status: approved
-version: 1.2.0
+version: 1.3.0
 authority:
   level: official
   confidence: high
@@ -21,8 +21,8 @@ rule:
   "All persistent workspaces, sessions, messages, settings, and prompt templates reside in local SQLite (`%LOCALAPPDATA%/GeminiDesktop/gemini_desktop.db`) with FTS5 full-text indexing."
 
 do:
-  - "Enforce `ON DELETE CASCADE` across workspaces -> sessions -> messages and guard shared access with `Mutex<Connection>`."
-  - "Keep `messages_fts` FTS5 virtual table synchronized via `AFTER INSERT` and `AFTER DELETE` triggers."
+  - "Enable SQLite `WAL` mode (`PRAGMA journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 5000`), composite indexes (`idx_sessions_workspace_updated`, `idx_messages_session_created`), poison-safe `lock_conn()`, idempotent column checks, and transactional `fork_session`/`delete_messages_from`."
+  - "Provide `DbManager::get_workspace` for single-row lookups, enforce `ON DELETE CASCADE` across workspaces -> sessions -> messages, and keep `messages_fts` synchronized via triggers."
   - "Seed the default `Personal` workspace once on empty DB initialization and auto-title sessions on the first user message in `save_message` when still default/empty."
 
 dont:

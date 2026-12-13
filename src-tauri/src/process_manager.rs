@@ -101,38 +101,38 @@ pub fn find_binary_by_name(name: &str) -> Option<PathBuf> {
             }
         }
 
-        // 3. Scan system PATH in memory without spawning where.exe (0 subprocesses)
+        // 3. Scan system PATH in a single pass without spawning where.exe (0 subprocesses)
         if let Some(path_var) = std::env::var_os("PATH") {
-            let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+            let mut first_cmd: Option<PathBuf> = None;
+            let mut first_bat: Option<PathBuf> = None;
 
-            // Pass 1: Prioritize .exe binaries
-            for dir in &dirs {
-                let p = dir.join(format!("{}.exe", name));
-                if p.is_file() {
-                    let res = Some(p);
+            for dir in std::env::split_paths(&path_var) {
+                let exe_path = dir.join(format!("{}.exe", name));
+                if exe_path.is_file() {
+                    let res = Some(exe_path);
                     cache_binary_result(name, &res);
                     return res;
+                }
+
+                if first_cmd.is_none() {
+                    let cmd_path = dir.join(format!("{}.cmd", name));
+                    if cmd_path.is_file() {
+                        first_cmd = Some(cmd_path);
+                    }
+                }
+
+                if first_bat.is_none() {
+                    let bat_path = dir.join(format!("{}.bat", name));
+                    if bat_path.is_file() {
+                        first_bat = Some(bat_path);
+                    }
                 }
             }
 
-            // Pass 2: Prioritize .cmd scripts (standard npm/pnpm wrapper on Windows)
-            for dir in &dirs {
-                let p = dir.join(format!("{}.cmd", name));
-                if p.is_file() {
-                    let res = Some(p);
-                    cache_binary_result(name, &res);
-                    return res;
-                }
-            }
-
-            // Pass 3: Prioritize .bat scripts
-            for dir in &dirs {
-                let p = dir.join(format!("{}.bat", name));
-                if p.is_file() {
-                    let res = Some(p);
-                    cache_binary_result(name, &res);
-                    return res;
-                }
+            if let Some(fallback) = first_cmd.or(first_bat) {
+                let res = Some(fallback);
+                cache_binary_result(name, &res);
+                return res;
             }
         }
     }
@@ -167,13 +167,9 @@ pub fn find_agy_executable() -> Option<PathBuf> {
 }
 
 /// Locates the appropriate CLI executable for the given engine ("agy" | "gemini").
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn find_cli_executable(engine: &str) -> Option<PathBuf> {
-    if engine.trim().eq_ignore_ascii_case("agy") {
-        find_agy_executable()
-    } else {
-        find_gemini_executable()
-    }
+    crate::engines::get_adapter(engine).find_executable()
 }
 
 pub struct ProcessSupervisor {
@@ -185,6 +181,45 @@ pub struct ProcessSupervisor {
 unsafe impl Send for ProcessSupervisor {}
 #[cfg(target_os = "windows")]
 unsafe impl Sync for ProcessSupervisor {}
+
+/// Suppresses the console window flash for child processes on Windows.
+pub fn hide_window(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Suppresses the console window flash for async Tokio child processes on Windows.
+pub fn hide_tokio_window(cmd: &mut tokio::process::Command) {
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Resolves the persistent GeminiDesktop application data directory (`%LOCALAPPDATA%\GeminiDesktop`,
+/// falling back to `~/.geminidesktop` or `./data`).
+pub fn resolve_app_data_dir() -> PathBuf {
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let trimmed = local_app.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("GeminiDesktop");
+        }
+    }
+    if let Ok(home) = crate::engines::resolve_home_dir() {
+        return home.join(".geminidesktop");
+    }
+    PathBuf::from(".").join("data")
+}
 
 impl ProcessSupervisor {
     pub fn new() -> Self {
@@ -221,18 +256,15 @@ impl ProcessSupervisor {
 
     /// Resolves a safe working directory complying with enterprise EDR standards.
     pub fn fallback_safe_dir() -> PathBuf {
-        if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-            let p = PathBuf::from(home);
+        if let Ok(p) = crate::engines::resolve_home_dir() {
             if p.is_dir() {
                 return p;
             }
         }
-        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-            let p = PathBuf::from(local_app).join("GeminiDesktop");
-            let _ = std::fs::create_dir_all(&p);
-            if p.is_dir() {
-                return p;
-            }
+        let app_dir = resolve_app_data_dir();
+        let _ = std::fs::create_dir_all(&app_dir);
+        if app_dir.is_dir() {
+            return app_dir;
         }
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     }
@@ -254,10 +286,11 @@ impl ProcessSupervisor {
                 if let Some((k, v)) = line_str.split_once('=') {
                     let key = k.trim().to_string();
                     let mut val = v.trim().to_string();
-                    if (val.starts_with('"') && val.ends_with('"')) || (val.starts_with('\'') && val.ends_with('\'')) {
-                        if val.len() >= 2 {
-                            val = val[1..val.len() - 1].to_string();
-                        }
+                    if ((val.starts_with('"') && val.ends_with('"'))
+                        || (val.starts_with('\'') && val.ends_with('\'')))
+                        && val.len() >= 2
+                    {
+                        val = val[1..val.len() - 1].to_string();
                     }
                     if !key.is_empty() {
                         map.insert(key, val);
@@ -266,30 +299,6 @@ impl ProcessSupervisor {
             }
         }
         map
-    }
-
-    /// Partitions CLI flags for Antigravity (`agy [root-options] acp [acp-options]`).
-    /// Root flags (`--model`, `--mode`, `--effort`) must precede the `acp` subcommand,
-    /// whereas session/sandbox flags (`--agent`, `--add-dir`, `--sandbox`,
-    /// `--dangerously-skip-permissions`) follow `acp`.
-    pub fn partition_agy_cli_args(extra_args: &[String]) -> (Vec<String>, Vec<String>) {
-        let mut root_args = Vec::new();
-        let mut acp_args = Vec::new();
-        let mut i = 0;
-        while i < extra_args.len() {
-            let arg = &extra_args[i];
-            if arg == "--model" || arg == "--mode" || arg == "--effort" {
-                root_args.push(arg.clone());
-                if i + 1 < extra_args.len() {
-                    i += 1;
-                    root_args.push(extra_args[i].clone());
-                }
-            } else {
-                acp_args.push(arg.clone());
-            }
-            i += 1;
-        }
-        (root_args, acp_args)
     }
 
     /// Builds a `std::process::Command` for invoking a CLI executable across platforms.
@@ -325,10 +334,7 @@ impl ProcessSupervisor {
             c
         };
 
-        #[cfg(target_os = "windows")]
-        {
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
+        hide_window(&mut cmd);
 
         cmd
     }
@@ -341,36 +347,22 @@ impl ProcessSupervisor {
         extra_args: &[String],
         extra_envs: &[(String, String)],
     ) -> Result<Child, String> {
-        let is_agy = engine.trim().eq_ignore_ascii_case("agy");
+        let adapter = crate::engines::get_adapter(engine);
         let path_str = binary.to_string_lossy().to_string();
-
-        let mut spawn_args: Vec<String> = Vec::new();
-        if is_agy {
-            // Antigravity CLI ACP server signature: `agy [root-options] acp [acp-options]`
-            // Root options (--model, --mode, --effort) must precede the `acp` subcommand.
-            let (root_args, acp_args) = Self::partition_agy_cli_args(extra_args);
-            spawn_args.extend(root_args);
-            spawn_args.push("acp".to_string());
-            spawn_args.extend(acp_args);
-        } else {
-            // Gemini CLI ACP signature: `gemini --skip-trust --acp [options]`
-            spawn_args.push("--skip-trust".to_string());
-            spawn_args.push("--acp".to_string());
-            spawn_args.extend(extra_args.iter().cloned());
-        }
+        let spawn_args = adapter.build_acp_spawn_args(extra_args);
 
         let mut cmd = Self::build_cli_command(binary, &spawn_args);
 
-        // Inject global credentials and extra environment variables
-        for (k, v) in extra_envs {
+        // Inject global credentials and engine-specific environment variables
+        let mut resolved_envs = extra_envs.to_vec();
+        adapter.append_spawn_envs(extra_args, &mut resolved_envs);
+        for (k, v) in &resolved_envs {
             cmd.env(k, v);
         }
 
         let safe_cwd = if let Some(dir) = working_dir {
             if dir.exists() {
-                if !is_agy {
-                    ensure_folder_trusted(&dir);
-                }
+                adapter.prepare_workspace_trust(&dir);
 
                 // Auto-inject workspace .env and .env.local into CLI agent and its child tools
                 let dot_env = dir.join(".env");
@@ -392,22 +384,6 @@ impl ProcessSupervisor {
         };
         cmd.current_dir(&safe_cwd);
 
-        // Ensure model environment variable matches CLI --model argument if provided
-        if let Some(model_arg) = extra_args.windows(2).find(|w| w[0] == "--model").map(|w| &w[1]) {
-            if is_agy {
-                cmd.env("AGY_MODEL", model_arg);
-            } else {
-                cmd.env("GEMINI_MODEL", model_arg);
-            }
-        }
-
-        // Ensure GEMINI_APPROVAL_MODE environment variable matches CLI --approval-mode argument if provided
-        if !is_agy {
-            if let Some(mode_arg) = extra_args.windows(2).find(|w| w[0] == "--approval-mode").map(|w| &w[1]) {
-                cmd.env("GEMINI_APPROVAL_MODE", mode_arg);
-            }
-        }
-
         // Enforce non-interactive pagers and CI environment to prevent blocking child tools in autonomous mode
         cmd.env("CI", "true");
         cmd.env("PAGER", "cat");
@@ -417,15 +393,11 @@ impl ProcessSupervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        #[cfg(target_os = "windows")]
-        {
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
+        hide_window(&mut cmd);
 
-        let engine_name = if is_agy { "agy" } else { "gemini" };
         let child = cmd
             .spawn()
-            .map_err(|e| format!("Failed to spawn {} CLI ({}): {}", engine_name, path_str, e))?;
+            .map_err(|e| format!("Failed to spawn {} CLI ({}): {}", adapter.id(), path_str, e))?;
 
         #[cfg(target_os = "windows")]
         {
@@ -440,34 +412,24 @@ impl ProcessSupervisor {
         Ok(child)
     }
 
-    #[allow(dead_code)]
-    pub fn spawn_gemini(
-        &self,
-        gemini_binary: &Path,
-        working_dir: Option<PathBuf>,
-        extra_args: &[String],
-        extra_envs: &[(String, String)],
-    ) -> Result<Child, String> {
-        self.spawn_agent("gemini", gemini_binary, working_dir, extra_args, extra_envs)
-    }
-
     /// Gracefully kills a child process and its child processes on Windows or Unix without hanging the runtime.
     pub fn terminate_child(mut child: Child) {
         let pid = child.id();
-        #[cfg(target_os = "windows")]
-        {
-            // On Windows, child processes spawned via cmd.exe /c need taskkill /F /T to terminate the entire process tree.
-            let _ = Command::new("taskkill")
-                .arg("/F")
-                .arg("/T")
-                .arg("/PID")
-                .arg(pid.to_string())
-                .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                .output();
-        }
-        let _ = child.kill();
-        // Wait in a separate thread so it never blocks the async Tokio runtime if IO pipes are draining
+        // Run taskkill + child.wait() off the caller thread so async Tokio workers never block
         std::thread::spawn(move || {
+            #[cfg(target_os = "windows")]
+            {
+                // On Windows, child processes spawned via cmd.exe /c need taskkill /F /T to terminate the entire process tree.
+                let mut kill_cmd = Command::new("taskkill");
+                kill_cmd
+                    .arg("/F")
+                    .arg("/T")
+                    .arg("/PID")
+                    .arg(pid.to_string());
+                hide_window(&mut kill_cmd);
+                let _ = kill_cmd.output();
+            }
+            let _ = child.kill();
             let _ = child.wait();
         });
     }
@@ -475,9 +437,8 @@ impl ProcessSupervisor {
 
 /// Adds a workspace directory to ~/.gemini/trustedFolders.json so Gemini CLI treats it as trusted.
 pub fn ensure_folder_trusted(path: &Path) {
-    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok();
-    if let Some(h) = home {
-        let gemini_dir = PathBuf::from(h).join(".gemini");
+    if let Ok(h) = crate::engines::resolve_home_dir() {
+        let gemini_dir = h.join(".gemini");
         let tf_path = gemini_dir.join("trustedFolders.json");
         let mut map: serde_json::Map<String, serde_json::Value> = if tf_path.is_file() {
             std::fs::read_to_string(&tf_path)
@@ -607,7 +568,7 @@ DEBUG='true'
             "--add-dir".to_string(),
             "C:\\Shared".to_string(),
         ];
-        let (root_args, acp_args) = ProcessSupervisor::partition_agy_cli_args(&input);
+        let (root_args, acp_args) = crate::engines::agy::partition_cli_args(&input);
         assert_eq!(
             root_args,
             vec![

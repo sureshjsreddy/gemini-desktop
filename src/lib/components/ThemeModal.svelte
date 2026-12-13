@@ -1,6 +1,7 @@
 <script lang="ts">
   import { THEMES, themeManager, type ConcreteThemeId } from "$lib/theme.svelte";
   import { X, Check, Palette, Eye, Type, Sparkles, Monitor } from "lucide-svelte";
+  import ModalShell from "$lib/components/ModalShell.svelte";
 
   let {
     isOpen = false,
@@ -16,34 +17,15 @@
     themeManager.previewTheme(null);
     onClose();
   }
-
-  function handleKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape" && isOpen) {
-      closeWithRevert();
-    }
-  }
 </script>
 
-<svelte:window onkeydown={handleKeyDown} />
-
-{#if isOpen}
-  <!-- Backdrop -->
-  <div
-    role="presentation"
-    class="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4 select-none"
-    onclick={closeWithRevert}
-    onkeydown={handleKeyDown}
-  >
-    <!-- Modal Card -->
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="theme-modal-title"
-      tabindex="-1"
-      class="w-full max-w-lg bg-surface border border-theme-default rounded-xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
-    >
+<ModalShell
+  {isOpen}
+  onClose={closeWithRevert}
+  ariaLabelledby="theme-modal-title"
+  backdropClass="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4 select-none"
+  panelClass="w-full max-w-lg bg-surface border border-theme-default rounded-xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150"
+>
       <!-- Header -->
       <div class="px-5 py-4 border-b border-subtle flex items-center justify-between">
         <div class="flex items-center gap-2.5">
@@ -244,6 +226,4 @@
           Done
         </button>
       </div>
-    </div>
-  </div>
-{/if}
+</ModalShell>

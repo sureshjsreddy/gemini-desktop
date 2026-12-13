@@ -90,8 +90,38 @@ impl DbManager {
         Ok(manager)
     }
 
+    fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
+        self.conn
+            .lock()
+            .map_err(|e| format!("Database mutex poisoned: {}", e))
+    }
+
+    fn ensure_column_exists(
+        conn: &Connection,
+        table: &str,
+        column: &str,
+        col_def: &str,
+    ) -> Result<()> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
+        let exists = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .any(|name| name.eq_ignore_ascii_case(column));
+        if !exists {
+            conn.execute(
+                &format!("ALTER TABLE {} ADD COLUMN {} {}", table, column, col_def),
+                [],
+            )?;
+        }
+        Ok(())
+    }
+
     fn init_tables(&self) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
 
         conn.execute_batch(
             "
@@ -159,23 +189,31 @@ impl DbManager {
             "
         )?;
 
-        // Migration: add approval_mode to workspaces table if upgrading from older schema
-        let _ = conn.execute("ALTER TABLE workspaces ADD COLUMN approval_mode TEXT DEFAULT 'default'", []);
-        let _ = conn.execute("ALTER TABLE workspaces ADD COLUMN track_file_changes INTEGER DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE workspaces ADD COLUMN reasoning_effort TEXT", []);
-        let _ = conn.execute("ALTER TABLE workspaces ADD COLUMN sandbox_enabled INTEGER DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE workspaces ADD COLUMN agent_name TEXT", []);
-        let _ = conn.execute("ALTER TABLE workspaces ADD COLUMN additional_dirs TEXT", []);
+        // Migration: add newer workspace & session columns only when absent, propagating genuine SQL errors
+        Self::ensure_column_exists(&conn, "workspaces", "approval_mode", "TEXT DEFAULT 'default'")?;
+        Self::ensure_column_exists(&conn, "workspaces", "track_file_changes", "INTEGER DEFAULT 0")?;
+        Self::ensure_column_exists(&conn, "workspaces", "reasoning_effort", "TEXT")?;
+        Self::ensure_column_exists(&conn, "workspaces", "sandbox_enabled", "INTEGER DEFAULT 0")?;
+        Self::ensure_column_exists(&conn, "workspaces", "agent_name", "TEXT")?;
+        Self::ensure_column_exists(&conn, "workspaces", "additional_dirs", "TEXT")?;
 
         // Migration: add ACP session binding columns to sessions table for native session/resume
-        let _ = conn.execute("ALTER TABLE sessions ADD COLUMN acp_session_id TEXT", []);
-        let _ = conn.execute("ALTER TABLE sessions ADD COLUMN acp_engine TEXT", []);
+        Self::ensure_column_exists(&conn, "sessions", "acp_session_id", "TEXT")?;
+        Self::ensure_column_exists(&conn, "sessions", "acp_engine", "TEXT")?;
+
+        // Performance indexes for workspace session listing and session message history
+        conn.execute_batch(
+            "
+            CREATE INDEX IF NOT EXISTS idx_sessions_workspace_updated ON sessions(workspace_id, updated_at);
+            CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages(session_id, created_at);
+            ",
+        )?;
 
         Ok(())
     }
 
     fn seed_defaults(&self) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
 
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM workspaces", [], |r| r.get(0))?;
         if count == 0 {
@@ -222,7 +260,7 @@ impl DbManager {
     }
 
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT id, name, path, model, system_prompt, approval_mode, track_file_changes, reasoning_effort, sandbox_enabled, agent_name, additional_dirs, created_at FROM workspaces ORDER BY name ASC")
             .map_err(|e| e.to_string())?;
 
@@ -252,8 +290,39 @@ impl DbManager {
         Ok(list)
     }
 
+    pub fn get_workspace(&self, id: &str) -> Result<Option<Workspace>, String> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT id, name, path, model, system_prompt, approval_mode, track_file_changes, reasoning_effort, sandbox_enabled, agent_name, additional_dirs, created_at FROM workspaces WHERE id = ?1")
+            .map_err(|e| e.to_string())?;
+
+        let mut rows = stmt.query_map(params![id], |row| {
+            let track_int: Option<i64> = row.get(6)?;
+            let sandbox_int: Option<i64> = row.get(8)?;
+            Ok(Workspace {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                path: row.get(2)?,
+                model: row.get(3)?,
+                system_prompt: row.get(4)?,
+                approval_mode: row.get(5)?,
+                track_file_changes: track_int.map(|v| v != 0),
+                reasoning_effort: row.get(7)?,
+                sandbox_enabled: sandbox_int.map(|v| v != 0),
+                agent_name: row.get(9)?,
+                additional_dirs: row.get(10)?,
+                created_at: row.get(11)?,
+            })
+        }).map_err(|e| e.to_string())?;
+
+        if let Some(r) = rows.next() {
+            Ok(Some(r.map_err(|e| e.to_string())?))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn save_workspace(&self, ws: Workspace) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO workspaces (id, name, path, model, system_prompt, approval_mode, track_file_changes, reasoning_effort, sandbox_enabled, agent_name, additional_dirs, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
@@ -287,13 +356,13 @@ impl DbManager {
     }
 
     pub fn delete_workspace(&self, id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         conn.execute("DELETE FROM workspaces WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn get_session(&self, session_id: &str) -> Result<Option<Session>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT id, workspace_id, title, acp_session_id, acp_engine, created_at, updated_at FROM sessions WHERE id = ?1")
             .map_err(|e| e.to_string())?;
 
@@ -317,7 +386,7 @@ impl DbManager {
     }
 
     pub fn list_sessions(&self, workspace_id: &str) -> Result<Vec<Session>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT id, workspace_id, title, acp_session_id, acp_engine, created_at, updated_at FROM sessions WHERE workspace_id = ?1 ORDER BY updated_at DESC")
             .map_err(|e| e.to_string())?;
 
@@ -341,7 +410,7 @@ impl DbManager {
     }
 
     pub fn create_session(&self, workspace_id: &str, title: &str) -> Result<Session, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let id = format!("session-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
 
@@ -362,7 +431,7 @@ impl DbManager {
     }
 
     pub fn rename_session(&self, session_id: &str, title: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
@@ -378,7 +447,7 @@ impl DbManager {
         acp_session_id: Option<&str>,
         acp_engine: Option<&str>,
     ) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         conn.execute(
             "UPDATE sessions SET acp_session_id = ?1, acp_engine = ?2 WHERE id = ?3",
             params![acp_session_id, acp_engine, session_id],
@@ -392,43 +461,47 @@ impl DbManager {
         up_to_message_id: Option<&str>,
         custom_title: Option<&str>,
     ) -> Result<Session, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
         // 1. Get original session
-        let mut session_stmt = conn.prepare("SELECT workspace_id, title FROM sessions WHERE id = ?1")
-            .map_err(|e| e.to_string())?;
-        let orig: Option<(String, String)> = session_stmt.query_row(params![session_id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        }).ok();
-
-        let (workspace_id, orig_title) = orig.ok_or_else(|| "Original session not found".to_string())?;
+        let (workspace_id, orig_title) = {
+            let mut session_stmt = tx.prepare("SELECT workspace_id, title FROM sessions WHERE id = ?1")
+                .map_err(|e| e.to_string())?;
+            let orig: Option<(String, String)> = session_stmt.query_row(params![session_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            }).ok();
+            orig.ok_or_else(|| "Original session not found".to_string())?
+        };
 
         // 2. Load all messages for the session ordered by created_at
-        let mut msg_stmt = conn.prepare(
-            "SELECT id, role, content, tool_calls_json, token_count, created_at FROM messages WHERE session_id = ?1 ORDER BY created_at ASC"
-        ).map_err(|e| e.to_string())?;
-
-        let rows = msg_stmt.query_map(params![session_id], |row| {
-            Ok(Message {
-                id: row.get(0)?,
-                session_id: session_id.to_string(),
-                role: row.get(1)?,
-                content: row.get(2)?,
-                tool_calls_json: row.get(3)?,
-                token_count: row.get(4)?,
-                created_at: row.get(5)?,
-            })
-        }).map_err(|e| e.to_string())?;
-
         let mut msgs_to_copy = Vec::new();
         let mut found_target = false;
-        for r in rows {
-            let m = r.map_err(|e| e.to_string())?;
-            let is_target = up_to_message_id.map(|t| t == m.id).unwrap_or(false);
-            msgs_to_copy.push(m);
-            if is_target {
-                found_target = true;
-                break;
+        {
+            let mut msg_stmt = tx.prepare(
+                "SELECT id, role, content, tool_calls_json, token_count, created_at FROM messages WHERE session_id = ?1 ORDER BY created_at ASC"
+            ).map_err(|e| e.to_string())?;
+
+            let rows = msg_stmt.query_map(params![session_id], |row| {
+                Ok(Message {
+                    id: row.get(0)?,
+                    session_id: session_id.to_string(),
+                    role: row.get(1)?,
+                    content: row.get(2)?,
+                    tool_calls_json: row.get(3)?,
+                    token_count: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            }).map_err(|e| e.to_string())?;
+
+            for r in rows {
+                let m = r.map_err(|e| e.to_string())?;
+                let is_target = up_to_message_id.map(|t| t == m.id).unwrap_or(false);
+                msgs_to_copy.push(m);
+                if is_target {
+                    found_target = true;
+                    break;
+                }
             }
         }
 
@@ -445,7 +518,7 @@ impl DbManager {
             .unwrap_or_else(|| format!("{} (Fork)", orig_title));
         let now = Utc::now().to_rfc3339();
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO sessions (id, workspace_id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![new_id, workspace_id, new_title, now, now],
         ).map_err(|e| e.to_string())?;
@@ -453,12 +526,14 @@ impl DbManager {
         // 4. Copy messages with new IDs
         for m in msgs_to_copy {
             let new_msg_id = format!("msg-{}", Uuid::new_v4());
-            conn.execute(
+            tx.execute(
                 "INSERT INTO messages (id, session_id, role, content, tool_calls_json, token_count, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![new_msg_id, new_id, m.role, m.content, m.tool_calls_json, m.token_count, m.created_at],
             ).map_err(|e| e.to_string())?;
         }
+
+        tx.commit().map_err(|e| e.to_string())?;
 
         Ok(Session {
             id: new_id,
@@ -471,13 +546,11 @@ impl DbManager {
         })
     }
 
-    pub fn get_messages_from(
-        &self,
+    fn collect_messages_from(
+        conn: &Connection,
         session_id: &str,
         target_message_id: &str,
     ) -> Result<(usize, Option<String>, Vec<Message>), String> {
-        let conn = self.conn.lock().unwrap();
-
         let mut stmt = conn.prepare(
             "SELECT id, session_id, role, content, tool_calls_json, token_count, created_at FROM messages WHERE session_id = ?1 ORDER BY created_at ASC"
         ).map_err(|e| e.to_string())?;
@@ -519,35 +592,47 @@ impl DbManager {
         Ok((messages_from_target.len(), prev_prompt, messages_from_target))
     }
 
+    pub fn get_messages_from(
+        &self,
+        session_id: &str,
+        target_message_id: &str,
+    ) -> Result<(usize, Option<String>, Vec<Message>), String> {
+        let conn = self.lock_conn()?;
+        Self::collect_messages_from(&conn, session_id, target_message_id)
+    }
+
     pub fn delete_messages_from(
         &self,
         session_id: &str,
         target_message_id: &str,
     ) -> Result<(usize, Option<String>, Vec<Message>), String> {
-        let (count, prev_prompt, messages_to_delete) = self.get_messages_from(session_id, target_message_id)?;
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let (count, prev_prompt, messages_to_delete) =
+            Self::collect_messages_from(&tx, session_id, target_message_id)?;
 
         if !messages_to_delete.is_empty() {
-            let conn = self.conn.lock().unwrap();
             for m in &messages_to_delete {
-                conn.execute(
+                tx.execute(
                     "DELETE FROM messages WHERE session_id = ?1 AND id = ?2",
                     params![session_id, m.id],
                 ).map_err(|e| e.to_string())?;
             }
         }
+        tx.commit().map_err(|e| e.to_string())?;
 
         Ok((count, prev_prompt, messages_to_delete))
     }
 
     pub fn delete_session(&self, session_id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         conn.execute("DELETE FROM messages WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn list_messages(&self, session_id: &str) -> Result<Vec<Message>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT id, session_id, role, content, tool_calls_json, token_count, created_at FROM messages WHERE session_id = ?1 ORDER BY created_at ASC")
             .map_err(|e| e.to_string())?;
 
@@ -571,7 +656,7 @@ impl DbManager {
     }
 
     pub fn save_message(&self, msg: Message) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO messages (id, session_id, role, content, tool_calls_json, token_count, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -602,7 +687,7 @@ impl DbManager {
     }
 
     pub fn search_fts(&self, query: &str) -> Result<Vec<SearchResult>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let sanitized = query.replace('"', "\"\"").trim().to_string();
         if sanitized.is_empty() {
             return Ok(Vec::new());
@@ -638,7 +723,7 @@ impl DbManager {
     }
 
     pub fn list_prompts(&self) -> Result<Vec<PromptTemplate>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT id, title, category, content FROM prompts ORDER BY category, title")
             .map_err(|e| e.to_string())?;
 
@@ -659,7 +744,7 @@ impl DbManager {
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT value FROM app_settings WHERE key = ?1").map_err(|e| e.to_string())?;
         let mut rows = stmt.query(params![key]).map_err(|e| e.to_string())?;
         if let Some(row) = rows.next().map_err(|e| e.to_string())? {
@@ -670,7 +755,7 @@ impl DbManager {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         conn.execute(
             "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?1, ?2)",
             params![key, value],
@@ -691,13 +776,7 @@ impl DbManager {
 }
 
 fn dirs_fallback() -> std::io::Result<PathBuf> {
-    if let Ok(app_data) = std::env::var("LOCALAPPDATA") {
-        Ok(PathBuf::from(app_data).join("GeminiDesktop"))
-    } else if let Ok(home) = std::env::var("USERPROFILE") {
-        Ok(PathBuf::from(home).join(".geminidesktop"))
-    } else {
-        Ok(PathBuf::from(".").join("data"))
-    }
+    Ok(crate::process_manager::resolve_app_data_dir())
 }
 
 #[cfg(test)]
@@ -1136,5 +1215,23 @@ mod tests {
         let cleared = db.get_session(&session.id).unwrap().unwrap();
         assert!(cleared.acp_session_id.is_none());
         assert!(cleared.acp_engine.is_none());
+
+        assert!(db.get_workspace("ws-ext").unwrap().is_some());
+        assert!(db.get_workspace("ws-does-not-exist").unwrap().is_none());
+
+        // Verify performance indexes and pragmas were applied
+        let conn = db.lock_conn().unwrap();
+        let idx_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('idx_sessions_workspace_updated', 'idx_messages_session_created')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_count, 2);
+        let busy_timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy_timeout, 5000);
     }
 }

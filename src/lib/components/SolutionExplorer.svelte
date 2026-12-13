@@ -10,7 +10,6 @@
   import ExplorerContextMenu from "$lib/components/ExplorerContextMenu.svelte";
   import ExplorerTreeRow from "$lib/components/ExplorerTreeRow.svelte";
   import GitChangesWindow from "$lib/components/GitChangesWindow.svelte";
-  import SessionChangesModal from "$lib/components/SessionChangesModal.svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -272,28 +271,27 @@
     nodes: TreeNode[],
     expandedSet: Set<string>
   ): Promise<TreeNode[]> {
-    const updated: TreeNode[] = [];
-    for (const node of nodes) {
-      if (node.isDir && expandedSet.has(node.path)) {
-        try {
-          const entries = await invoke<WorkspaceFileEntry[]>("read_workspace_dir", {
-            workspaceId: wsId,
-            relativePath: node.path,
-          });
-          const children = await hydrateExpandedSubtrees(
-            wsId,
-            mapEntriesToNodes(entries),
-            expandedSet
-          );
-          updated.push({ ...node, children, isLoaded: true, isLoading: false });
-        } catch {
-          updated.push(node);
+    return Promise.all(
+      nodes.map(async (node) => {
+        if (node.isDir && expandedSet.has(node.path)) {
+          try {
+            const entries = await invoke<WorkspaceFileEntry[]>("read_workspace_dir", {
+              workspaceId: wsId,
+              relativePath: node.path,
+            });
+            const children = await hydrateExpandedSubtrees(
+              wsId,
+              mapEntriesToNodes(entries),
+              expandedSet
+            );
+            return { ...node, children, isLoaded: true, isLoading: false };
+          } catch {
+            return node;
+          }
         }
-      } else {
-        updated.push(node);
-      }
-    }
-    return updated;
+        return node;
+      })
+    );
   }
 
   /**
@@ -1140,18 +1138,22 @@
   </aside>
 {/if}
 
-<!-- Git Changes Visual Line Diff Modal -->
-<SessionChangesModal
-  isOpen={isGitDiffModalOpen}
-  changes={gitDiffChanges}
-  workspacePath={gitStatus.repo_root || workspace?.path}
-  title="Git Working Tree Diff"
-  description="Inspect unified line-by-line differences against HEAD or unmodified baseline • Right-click any file for native Windows open options"
-  canRevertAll={false}
-  revertButtonLabel="Undo Changes"
-  onClose={() => (isGitDiffModalOpen = false)}
-  onRevertFile={handleRevertGitDiffFile}
-/>
+<!-- Git Changes Visual Line Diff Modal (lazy-loaded) -->
+{#if isGitDiffModalOpen}
+  {#await import("$lib/components/SessionChangesModal.svelte") then { default: SessionChangesModal }}
+    <SessionChangesModal
+      isOpen={isGitDiffModalOpen}
+      changes={gitDiffChanges}
+      workspacePath={gitStatus.repo_root || workspace?.path}
+      title="Git Working Tree Diff"
+      description="Inspect unified line-by-line differences against HEAD or unmodified baseline • Right-click any file for native Windows open options"
+      canRevertAll={false}
+      revertButtonLabel="Undo Changes"
+      onClose={() => (isGitDiffModalOpen = false)}
+      onRevertFile={handleRevertGitDiffFile}
+    />
+  {/await}
+{/if}
 
 <!-- Context Menu Popup -->
 <ExplorerContextMenu

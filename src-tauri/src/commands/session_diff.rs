@@ -4,7 +4,43 @@ use similar::{ChangeTag, TextDiff};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::State;
+
+static SESSION_SNAPSHOT_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn normalize_lock_key(session_dir: &Path) -> String {
+    let raw = session_dir.to_string_lossy().replace('\\', "/");
+    #[cfg(target_os = "windows")]
+    {
+        raw.to_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        raw
+    }
+}
+
+/// Serializes manifest read-modify-write and file copy/revert operations per session snapshot directory.
+fn with_session_snapshot_lock<T>(
+    session_dir: &Path,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let registry = SESSION_SNAPSHOT_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = normalize_lock_key(session_dir);
+    let session_mutex = {
+        let mut map = registry
+            .lock()
+            .map_err(|e| format!("Snapshot lock registry poisoned: {}", e))?;
+        map.entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    };
+    let _guard = session_mutex
+        .lock()
+        .map_err(|e| format!("Session snapshot mutex poisoned: {}", e))?;
+    f()
+}
 
 const MAX_SNAPSHOT_FILE_SIZE: u64 = 10 * 1024 * 1024; // 10 MB maximum snapshot limit
 
@@ -33,13 +69,7 @@ pub struct SnapshotManifest {
 }
 
 pub fn get_snapshots_base_dir() -> PathBuf {
-    if let Ok(app_data) = std::env::var("LOCALAPPDATA") {
-        PathBuf::from(app_data).join("GeminiDesktop").join("snapshots")
-    } else if let Ok(home) = std::env::var("USERPROFILE") {
-        PathBuf::from(home).join(".geminidesktop").join("snapshots")
-    } else {
-        PathBuf::from(".").join("data").join("snapshots")
-    }
+    crate::process_manager::resolve_app_data_dir().join("snapshots")
 }
 
 pub fn get_session_snapshots_dir(session_id: &str) -> PathBuf {
@@ -76,8 +106,8 @@ pub fn normalize_file_uri_or_path(raw: &str) -> Option<String> {
     if lower.starts_with("file://") {
         let after_scheme = &trimmed["file://".len()..];
         let after_scheme_lower = after_scheme.to_lowercase();
-        let rest = if after_scheme.starts_with('/') {
-            &after_scheme[1..]
+        let rest = if let Some(stripped) = after_scheme.strip_prefix('/') {
+            stripped
         } else if after_scheme_lower.starts_with("localhost/") {
             &after_scheme["localhost/".len()..]
         } else {
@@ -179,37 +209,12 @@ pub fn is_mutating_tool(tool_name: Option<&str>, title: Option<&str>) -> bool {
 
 /// Reads committed baseline of a file from Git HEAD if available.
 pub fn get_git_head_content(ws_path: &Path, rel_path: &str) -> Option<Vec<u8>> {
-    let mut cmd = std::process::Command::new("git");
+    let repo_root = crate::commands::git::resolve_git_workdir(ws_path);
     let git_target = format!("HEAD:{}", rel_path.replace('\\', "/"));
-    cmd.args(&["show", &git_target])
-        .current_dir(ws_path)
-        .stderr(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    if let Ok(output) = cmd.output() {
-        if output.status.success() {
-            return Some(output.stdout);
-        }
-    }
-    None
-}
-
-/// Checks if a file is tracked in Git.
-pub fn is_file_tracked_by_git(ws_path: &Path, rel_path: &str) -> bool {
-    let mut cmd = std::process::Command::new("git");
-    let git_target = rel_path.replace('\\', "/");
-    cmd.args(&["ls-files", "--error-unmatch", &git_target])
-        .current_dir(ws_path)
-        .stderr(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    cmd.status().map(|s| s.success()).unwrap_or(false)
+    crate::commands::git::run_git_command(&repo_root, &["show", &git_target])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| out.stdout)
 }
 
 pub fn load_manifest(session_dir: &Path) -> SnapshotManifest {
@@ -222,9 +227,17 @@ pub fn load_manifest(session_dir: &Path) -> SnapshotManifest {
 }
 
 pub fn save_manifest(session_dir: &Path, manifest: &SnapshotManifest) -> Result<(), String> {
+    fs::create_dir_all(session_dir)
+        .map_err(|e| format!("Failed to create snapshot directory: {}", e))?;
     let manifest_path = session_dir.join("manifest.json");
+    let temp_path = session_dir.join(format!("manifest.{}.tmp", uuid::Uuid::new_v4()));
     let json = serde_json::to_string_pretty(manifest).map_err(|e| e.to_string())?;
-    fs::write(manifest_path, json).map_err(|e| format!("Failed to write snapshot manifest: {}", e))
+    fs::write(&temp_path, json).map_err(|e| format!("Failed to write temp snapshot manifest: {}", e))?;
+    if let Err(rename_err) = fs::rename(&temp_path, &manifest_path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("Failed to commit snapshot manifest: {}", rename_err));
+    }
+    Ok(())
 }
 
 pub fn is_binary_content(data: &[u8]) -> bool {
@@ -296,6 +309,16 @@ pub fn extract_files_from_session_messages(
 /// If already snapshotted during this session, the original baseline is strictly preserved.
 /// Files exceeding MAX_SNAPSHOT_FILE_SIZE (10 MB) are tracked without heavy byte copying to prevent disk exhaustion.
 pub fn snapshot_file_before_edit_internal(
+    session_snapshots_dir: &Path,
+    ws_path: &Path,
+    raw_path: &str,
+) -> Result<Option<String>, String> {
+    with_session_snapshot_lock(session_snapshots_dir, || {
+        snapshot_file_before_edit_unlocked(session_snapshots_dir, ws_path, raw_path)
+    })
+}
+
+fn snapshot_file_before_edit_unlocked(
     session_snapshots_dir: &Path,
     ws_path: &Path,
     raw_path: &str,
@@ -388,9 +411,20 @@ pub fn snapshot_file_before_edit(
     snapshot_file_before_edit_internal(&session_dir, ws_path, raw_path)
 }
 
+#[cfg(test)]
 pub fn compute_file_changes_internal(
     session_snapshots_dir: &Path,
     ws_path: &Path,
+) -> Result<Vec<FileChangeSummary>, String> {
+    with_session_snapshot_lock(session_snapshots_dir, || {
+        compute_file_changes_unlocked(session_snapshots_dir, ws_path, true)
+    })
+}
+
+fn compute_file_changes_unlocked(
+    session_snapshots_dir: &Path,
+    ws_path: &Path,
+    include_diffs: bool,
 ) -> Result<Vec<FileChangeSummary>, String> {
     let manifest = load_manifest(session_snapshots_dir);
     let files_dir = session_snapshots_dir.join("files");
@@ -466,7 +500,9 @@ pub fn compute_file_changes_internal(
                     }
                 }
 
-                let diff_text = if current_content.is_empty() {
+                let diff_text = if !include_diffs {
+                    String::new()
+                } else if current_content.is_empty() {
                     format!("--- /dev/null\n+++ b/{}\n@@ -0,0 +0,0 @@\n [Empty file created]\n", rel_path)
                 } else {
                     diff
@@ -483,7 +519,7 @@ pub fn compute_file_changes_internal(
                     deletions: 0,
                     diff_text,
                     original_content: String::new(),
-                    current_content,
+                    current_content: if include_diffs { current_content } else { String::new() },
                 });
             }
         } else {
@@ -492,10 +528,8 @@ pub fn compute_file_changes_internal(
             let has_snapshot = snapshot_file.exists();
             let original_bytes = if has_snapshot {
                 fs::read(&snapshot_file).unwrap_or_default()
-            } else if let Some(git_bytes) = get_git_head_content(ws_path, &rel_path) {
-                git_bytes
             } else {
-                Vec::new()
+                get_git_head_content(ws_path, &rel_path).unwrap_or_default()
             };
 
             if current_disk_path.exists() && current_disk_path.is_file() {
@@ -552,11 +586,15 @@ pub fn compute_file_changes_internal(
                         }
                     }
 
-                    let diff_text = diff
-                        .unified_diff()
-                        .context_radius(3)
-                        .header(&format!("a/{}", rel_path), &format!("b/{}", rel_path))
-                        .to_string();
+                    let diff_text = if include_diffs {
+                        diff
+                            .unified_diff()
+                            .context_radius(3)
+                            .header(&format!("a/{}", rel_path), &format!("b/{}", rel_path))
+                            .to_string()
+                    } else {
+                        String::new()
+                    };
 
                     changes.push(FileChangeSummary {
                         file_path: rel_path,
@@ -564,8 +602,8 @@ pub fn compute_file_changes_internal(
                         additions,
                         deletions,
                         diff_text,
-                        original_content: orig_norm,
-                        current_content: curr_norm,
+                        original_content: if include_diffs { orig_norm } else { String::new() },
+                        current_content: if include_diffs { curr_norm } else { String::new() },
                     });
                 }
             } else {
@@ -583,11 +621,15 @@ pub fn compute_file_changes_internal(
                     }
                 }
 
-                let diff_text = diff
-                    .unified_diff()
-                    .context_radius(3)
-                    .header(&format!("a/{}", rel_path), &format!("b/{}", rel_path))
-                    .to_string();
+                let diff_text = if include_diffs {
+                    diff
+                        .unified_diff()
+                        .context_radius(3)
+                        .header(&format!("a/{}", rel_path), &format!("b/{}", rel_path))
+                        .to_string()
+                } else {
+                    String::new()
+                };
 
                 changes.push(FileChangeSummary {
                     file_path: rel_path,
@@ -595,7 +637,7 @@ pub fn compute_file_changes_internal(
                     additions: 0,
                     deletions,
                     diff_text,
-                    original_content,
+                    original_content: if include_diffs { original_content } else { String::new() },
                     current_content: String::new(),
                 });
             }
@@ -607,35 +649,71 @@ pub fn compute_file_changes_internal(
 }
 
 #[tauri::command]
-pub fn get_session_file_changes(
-    state: State<AppState>,
+pub async fn get_session_file_changes(
+    state: State<'_, AppState>,
     session_id: String,
     workspace_path: String,
+    include_diffs: Option<bool>,
 ) -> Result<Vec<FileChangeSummary>, String> {
     let session_dir = get_session_snapshots_dir(&session_id);
     let ws_path = PathBuf::from(&workspace_path);
-    if !ws_path.exists() {
-        return Ok(Vec::new());
-    }
-    let _ = fs::create_dir_all(&session_dir);
-    let files_dir = session_dir.join("files");
+    let include_full_diffs = include_diffs.unwrap_or(true);
+    let messages_opt = state.db.list_messages(&session_id).ok();
 
-    // Sync only files specifically touched by mutating tools in this session's conversation messages.
-    // This strictly scopes file changes to the current conversation and excludes external files
-    // created or edited by other apps or outside the chat.
-    if let Ok(messages) = state.db.list_messages(&session_id) {
-        let touched_files = extract_files_from_session_messages(&messages, &ws_path);
-        let mut manifest = load_manifest(&session_dir);
-        let mut updated = false;
-        let now = chrono::Utc::now().to_rfc3339();
+    tokio::task::spawn_blocking(move || {
+        if !ws_path.exists() {
+            return Ok(Vec::new());
+        }
 
-        // 1. Audit existing manifest entries to repair false "did_not_exist" classifications
-        let current_keys: Vec<String> = manifest.files.keys().cloned().collect();
-        for f in current_keys {
-            if let Some(entry) = manifest.files.get(&f).cloned() {
-                if entry.status_at_snapshot == "did_not_exist" {
-                    if let Some(git_bytes) = get_git_head_content(&ws_path, &f) {
-                        let snap = files_dir.join(&f);
+        with_session_snapshot_lock(&session_dir, || {
+        let _ = fs::create_dir_all(&session_dir);
+        let files_dir = session_dir.join("files");
+
+        // Sync only files specifically touched by mutating tools in this session's conversation messages.
+        // This strictly scopes file changes to the current conversation and excludes external files
+        // created or edited by other apps or outside the chat.
+        if let Some(ref messages) = messages_opt {
+            let touched_files = extract_files_from_session_messages(messages, &ws_path);
+            let mut manifest = load_manifest(&session_dir);
+            let mut updated = false;
+            let now = chrono::Utc::now().to_rfc3339();
+
+            // 1. Audit existing manifest entries to repair false "did_not_exist" classifications
+            let current_keys: Vec<String> = manifest.files.keys().cloned().collect();
+            for f in current_keys {
+                if let Some(entry) = manifest.files.get(&f).cloned() {
+                    if entry.status_at_snapshot == "did_not_exist" {
+                        if let Some(git_bytes) = get_git_head_content(&ws_path, &f) {
+                            let snap = files_dir.join(&f);
+                            if let Some(parent) = snap.parent() {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                            let _ = fs::write(&snap, &git_bytes);
+                            manifest.files.insert(
+                                f.clone(),
+                                SnapshotEntry {
+                                    status_at_snapshot: "existed".to_string(),
+                                    timestamp: entry.timestamp,
+                                },
+                            );
+                            updated = true;
+                        }
+                    }
+                }
+            }
+
+            // 2. Add files touched by mutating tools that are not yet in manifest
+            for f in &touched_files {
+                // Never re-add or resurrect files that the user explicitly reverted in this session!
+                if manifest.reverted_files.contains(f) {
+                    continue;
+                }
+
+                if !manifest.files.contains_key(f) {
+                    let current_file = ws_path.join(f);
+                    let snap = files_dir.join(f);
+
+                    if let Some(git_bytes) = get_git_head_content(&ws_path, f) {
                         if let Some(parent) = snap.parent() {
                             let _ = fs::create_dir_all(parent);
                         }
@@ -644,124 +722,92 @@ pub fn get_session_file_changes(
                             f.clone(),
                             SnapshotEntry {
                                 status_at_snapshot: "existed".to_string(),
-                                timestamp: entry.timestamp,
+                                timestamp: now.clone(),
+                            },
+                        );
+                        updated = true;
+                    } else if snap.exists()
+                        || (current_file.exists() && crate::commands::git::is_file_tracked_by_git(&ws_path, f))
+                    {
+                        manifest.files.insert(
+                            f.clone(),
+                            SnapshotEntry {
+                                status_at_snapshot: "existed".to_string(),
+                                timestamp: now.clone(),
+                            },
+                        );
+                        updated = true;
+                    } else if current_file.exists() {
+                        manifest.files.insert(
+                            f.clone(),
+                            SnapshotEntry {
+                                status_at_snapshot: "did_not_exist".to_string(),
+                                timestamp: now.clone(),
                             },
                         );
                         updated = true;
                     }
+                    // If the file does not exist on disk, has no snapshot, and is not in Git HEAD,
+                    // do NOT insert an entry claiming it existed. There is nothing to diff or restore.
                 }
             }
-        }
 
-        // 2. Add files touched by mutating tools that are not yet in manifest
-        for f in &touched_files {
-            // Never re-add or resurrect files that the user explicitly reverted in this session!
-            if manifest.reverted_files.contains(f) {
-                continue;
-            }
+            // 3. Purge manifest entries for files that were NOT touched by mutating tools
+            // AND are clean/unmodified (e.g. from previous bugs where read tools or assistant
+            // messages inserted entries into manifest.json).
+            let manifest_keys_after: Vec<String> = manifest.files.keys().cloned().collect();
+            for f in manifest_keys_after {
+                if !touched_files.contains(&f) {
+                    let snap = files_dir.join(&f);
+                    let current_file = ws_path.join(&f);
 
-            if !manifest.files.contains_key(f) {
-                let current_file = ws_path.join(f);
-                let snap = files_dir.join(f);
-
-                if let Some(git_bytes) = get_git_head_content(&ws_path, f) {
-                    if let Some(parent) = snap.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    let _ = fs::write(&snap, &git_bytes);
-                    manifest.files.insert(
-                        f.clone(),
-                        SnapshotEntry {
-                            status_at_snapshot: "existed".to_string(),
-                            timestamp: now.clone(),
-                        },
-                    );
-                    updated = true;
-                } else if snap.exists() {
-                    manifest.files.insert(
-                        f.clone(),
-                        SnapshotEntry {
-                            status_at_snapshot: "existed".to_string(),
-                            timestamp: now.clone(),
-                        },
-                    );
-                    updated = true;
-                } else if current_file.exists() && is_file_tracked_by_git(&ws_path, f) {
-                    manifest.files.insert(
-                        f.clone(),
-                        SnapshotEntry {
-                            status_at_snapshot: "existed".to_string(),
-                            timestamp: now.clone(),
-                        },
-                    );
-                    updated = true;
-                } else if current_file.exists() {
-                    manifest.files.insert(
-                        f.clone(),
-                        SnapshotEntry {
-                            status_at_snapshot: "did_not_exist".to_string(),
-                            timestamp: now.clone(),
-                        },
-                    );
-                    updated = true;
-                }
-                // If the file does not exist on disk, has no snapshot, and is not in Git HEAD,
-                // do NOT insert an entry claiming it existed. There is nothing to diff or restore.
-            }
-        }
-
-        // 3. Purge manifest entries for files that were NOT touched by mutating tools
-        // AND are clean/unmodified (e.g. from previous bugs where read tools or assistant
-        // messages inserted entries into manifest.json).
-        let manifest_keys_after: Vec<String> = manifest.files.keys().cloned().collect();
-        for f in manifest_keys_after {
-            if !touched_files.contains(&f) {
-                let snap = files_dir.join(&f);
-                let current_file = ws_path.join(&f);
-
-                let is_clean = if let Some(git_bytes) = get_git_head_content(&ws_path, &f) {
-                    if current_file.exists() {
+                    let is_clean = if let Some(git_bytes) = get_git_head_content(&ws_path, &f) {
+                        if current_file.exists() {
+                            let cur_bytes = fs::read(&current_file).unwrap_or_default();
+                            if cur_bytes == git_bytes {
+                                true
+                            } else {
+                                let git_norm = String::from_utf8_lossy(&git_bytes).replace("\r\n", "\n").replace('\r', "\n");
+                                let cur_norm = String::from_utf8_lossy(&cur_bytes).replace("\r\n", "\n").replace('\r', "\n");
+                                git_norm.lines().map(|l| l.trim_end()).collect::<Vec<_>>() == cur_norm.lines().map(|l| l.trim_end()).collect::<Vec<_>>()
+                            }
+                        } else {
+                            false
+                        }
+                    } else if snap.exists() && current_file.exists() {
+                        let snap_bytes = fs::read(&snap).unwrap_or_default();
                         let cur_bytes = fs::read(&current_file).unwrap_or_default();
-                        if cur_bytes == git_bytes {
+                        if snap_bytes == cur_bytes {
                             true
                         } else {
-                            let git_norm = String::from_utf8_lossy(&git_bytes).replace("\r\n", "\n").replace('\r', "\n");
+                            let snap_norm = String::from_utf8_lossy(&snap_bytes).replace("\r\n", "\n").replace('\r', "\n");
                             let cur_norm = String::from_utf8_lossy(&cur_bytes).replace("\r\n", "\n").replace('\r', "\n");
-                            git_norm.lines().map(|l| l.trim_end()).collect::<Vec<_>>() == cur_norm.lines().map(|l| l.trim_end()).collect::<Vec<_>>()
+                            snap_norm.lines().map(|l| l.trim_end()).collect::<Vec<_>>() == cur_norm.lines().map(|l| l.trim_end()).collect::<Vec<_>>()
                         }
                     } else {
                         false
-                    }
-                } else if snap.exists() && current_file.exists() {
-                    let snap_bytes = fs::read(&snap).unwrap_or_default();
-                    let cur_bytes = fs::read(&current_file).unwrap_or_default();
-                    if snap_bytes == cur_bytes {
-                        true
-                    } else {
-                        let snap_norm = String::from_utf8_lossy(&snap_bytes).replace("\r\n", "\n").replace('\r', "\n");
-                        let cur_norm = String::from_utf8_lossy(&cur_bytes).replace("\r\n", "\n").replace('\r', "\n");
-                        snap_norm.lines().map(|l| l.trim_end()).collect::<Vec<_>>() == cur_norm.lines().map(|l| l.trim_end()).collect::<Vec<_>>()
-                    }
-                } else {
-                    false
-                };
+                    };
 
-                if is_clean {
-                    manifest.files.remove(&f);
-                    if snap.exists() {
-                        let _ = fs::remove_file(&snap);
+                    if is_clean {
+                        manifest.files.remove(&f);
+                        if snap.exists() {
+                            let _ = fs::remove_file(&snap);
+                        }
+                        updated = true;
                     }
-                    updated = true;
                 }
+            }
+
+            if updated {
+                let _ = save_manifest(&session_dir, &manifest);
             }
         }
 
-        if updated {
-            let _ = save_manifest(&session_dir, &manifest);
-        }
-    }
-
-    compute_file_changes_internal(&session_dir, &ws_path)
+        compute_file_changes_unlocked(&session_dir, &ws_path, include_full_diffs)
+    })
+    })
+    .await
+    .map_err(|e| format!("Session diff task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -784,6 +830,16 @@ pub fn revert_session_file_internal(
     ws_path: &Path,
     file_path: &str,
 ) -> Result<(), String> {
+    with_session_snapshot_lock(session_dir, || {
+        revert_session_file_unlocked(session_dir, ws_path, file_path)
+    })
+}
+
+fn revert_session_file_unlocked(
+    session_dir: &Path,
+    ws_path: &Path,
+    file_path: &str,
+) -> Result<(), String> {
     let mut manifest = load_manifest(session_dir);
     let entry = manifest
         .files
@@ -794,7 +850,7 @@ pub fn revert_session_file_internal(
     let current_disk_path = ws_path.join(file_path);
 
     // Safeguard: Check Git before deleting any file! Never remove tracked Git files.
-    let git_tracked = is_file_tracked_by_git(ws_path, file_path)
+    let git_tracked = crate::commands::git::is_file_tracked_by_git(ws_path, file_path)
         || get_git_head_content(ws_path, file_path).is_some();
 
     if entry.status_at_snapshot == "did_not_exist" && !git_tracked {
@@ -820,16 +876,9 @@ pub fn revert_session_file_internal(
             fs::write(&current_disk_path, git_bytes)
                 .map_err(|e| format!("Failed to restore file from Git HEAD {}: {}", file_path, e))?;
             // Also checkout from HEAD via Git to ensure Git's index and working tree are clean
+            let repo_root = crate::commands::git::resolve_git_workdir(ws_path);
             let norm = file_path.replace('\\', "/");
-            let mut cmd = std::process::Command::new("git");
-            cmd.args(&["checkout", "HEAD", "--", &norm])
-                .current_dir(ws_path);
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x08000000);
-            }
-            let _ = cmd.status();
+            let _ = crate::commands::git::run_git_command(&repo_root, &["checkout", "HEAD", "--", &norm]);
         }
     }
 
@@ -853,32 +902,36 @@ pub fn revert_all_session_files(
         return Ok(0);
     }
 
-    let manifest = load_manifest(&session_dir);
-    let mut count = 0;
+    with_session_snapshot_lock(&session_dir, || {
+        let manifest = load_manifest(&session_dir);
+        let mut count = 0;
 
-    for (file_path, _) in manifest.files.clone() {
-        if revert_session_file_internal(&session_dir, &ws_path, &file_path).is_ok() {
-            count += 1;
+        for file_path in manifest.files.keys() {
+            if revert_session_file_unlocked(&session_dir, &ws_path, file_path).is_ok() {
+                count += 1;
+            }
         }
-    }
 
-    // Clean up snapshot files directory while preserving manifest.json
-    // so that reverted_files is remembered and get_session_file_changes does not resurrect them!
-    let files_dir = session_dir.join("files");
-    if files_dir.exists() {
-        let _ = fs::remove_dir_all(&files_dir);
-    }
+        // Clean up snapshot files directory while preserving manifest.json
+        // so that reverted_files is remembered and get_session_file_changes does not resurrect them!
+        let files_dir = session_dir.join("files");
+        if files_dir.exists() {
+            let _ = fs::remove_dir_all(&files_dir);
+        }
 
-    Ok(count)
+        Ok(count)
+    })
 }
 
 #[tauri::command]
 pub fn clear_session_snapshots(session_id: String) -> Result<(), String> {
     let session_dir = get_session_snapshots_dir(&session_id);
-    if session_dir.exists() {
-        let _ = fs::remove_dir_all(&session_dir);
-    }
-    Ok(())
+    with_session_snapshot_lock(&session_dir, || {
+        if session_dir.exists() {
+            let _ = fs::remove_dir_all(&session_dir);
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -911,7 +964,20 @@ mod tests {
         assert_eq!(res2, Some("file2.txt".to_string()));
         fs::write(&new_file, "new line A\nnew line B\n").unwrap();
 
-        // 3. Compute diff
+        // 3. Summary-only mode returns counts/status without diff or full file strings
+        let summary = with_session_snapshot_lock(&session_dir, || {
+            compute_file_changes_unlocked(&session_dir, &ws_dir, false)
+        })
+        .unwrap();
+        assert_eq!(summary.len(), 2);
+        let summary_file1 = summary.iter().find(|c| c.file_path == "file1.txt").unwrap();
+        assert_eq!(summary_file1.status, "modified");
+        assert!(summary_file1.additions >= 1);
+        assert!(summary_file1.diff_text.is_empty());
+        assert!(summary_file1.original_content.is_empty());
+        assert!(summary_file1.current_content.is_empty());
+
+        // 4. Compute full diff
         let changes = compute_file_changes_internal(&session_dir, &ws_dir).unwrap();
         assert_eq!(changes.len(), 2);
 
@@ -1292,5 +1358,35 @@ mod tests {
 
         let files = extract_files_from_session_messages(&messages, Path::new("C:\\repo"));
         assert_eq!(files, vec!["src/App.svelte".to_string()]);
+    }
+
+    #[test]
+    fn test_concurrent_snapshots_preserve_all_manifest_entries() {
+        let temp_dir = std::env::temp_dir().join(format!("gemini_diff_concurrent_{}", uuid::Uuid::new_v4()));
+        let ws_dir = temp_dir.join("ws");
+        let session_dir = temp_dir.join("snapshots");
+        fs::create_dir_all(&ws_dir).unwrap();
+        fs::create_dir_all(&session_dir).unwrap();
+
+        let file_count = 12;
+        for i in 0..file_count {
+            fs::write(ws_dir.join(format!("file_{}.txt", i)), format!("content {}", i)).unwrap();
+        }
+
+        let mut handles = Vec::new();
+        for i in 0..file_count {
+            let sd = session_dir.clone();
+            let wd = ws_dir.clone();
+            handles.push(std::thread::spawn(move || {
+                snapshot_file_before_edit_internal(&sd, &wd, &format!("file_{}.txt", i)).unwrap();
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let manifest = load_manifest(&session_dir);
+        assert_eq!(manifest.files.len(), file_count);
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

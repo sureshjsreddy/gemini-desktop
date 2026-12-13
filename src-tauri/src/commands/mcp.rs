@@ -656,11 +656,15 @@ pub async fn diagnose_mcp_runtime(
     workspace_path: Option<String>,
     engine: Option<String>,
 ) -> Result<McpRuntimeDiagnostics, String> {
-    let effective_engine = engine.or_else(|| {
-        state.db.get_setting("active_cli_engine").ok().flatten()
-    }).unwrap_or_else(|| "gemini".to_string());
+    let effective_engine = engine
+        .or_else(|| state.db.get_setting("active_cli_engine").ok().flatten())
+        .unwrap_or_else(|| "gemini".to_string());
 
-    Ok(diagnose_mcp_runtime_internal(workspace_path.as_deref(), &effective_engine))
+    tokio::task::spawn_blocking(move || {
+        diagnose_mcp_runtime_internal(workspace_path.as_deref(), &effective_engine)
+    })
+    .await
+    .map_err(|e| format!("MCP runtime diagnostics task failed: {}", e))
 }
 
 #[cfg(test)]

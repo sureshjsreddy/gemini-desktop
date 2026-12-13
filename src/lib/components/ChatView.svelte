@@ -20,7 +20,6 @@
   } from "$lib/types";
   import { invoke } from "@tauri-apps/api/core";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import SessionChangesModal from "$lib/components/SessionChangesModal.svelte";
   import ToolCallGroup from "$lib/components/ToolCallGroup.svelte";
   import { parseToolSteps, cleanMessageContent, formatDuration } from "$lib/utils/toolSteps";
   import ToolPermissionCard from "$lib/components/ToolPermissionCard.svelte";
@@ -31,9 +30,8 @@
   import { engineStore } from "$lib/stores/engineStore.svelte";
   import { getEffectiveModel } from "$lib/utils/engineModels";
   import { formatTokenCount, estimateSessionFallbackTokens } from "$lib/utils/contextUsage";
-  import TerminalDrawer from "$lib/components/TerminalDrawer.svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
-  import { renderMarkdown } from "$lib/markdown";
+  import { renderMarkdown, renderStreamingMarkdown } from "$lib/markdown";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { dialogManager } from "$lib/dialog.svelte";
   import { getModeConfig } from "$lib/utils/approvalModes";
@@ -226,6 +224,23 @@
 
   let sessionChanges = $state<SessionFileChange[]>([]);
   let isChangesModalOpen = $state(false);
+  let hasFullDiffs = false;
+  let hasOpenedTerminal = $state(false);
+
+  $effect(() => {
+    if (showTerminalDrawer) {
+      hasOpenedTerminal = true;
+    }
+  });
+
+  let lastAssistantMessageId = $derived.by(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "assistant") {
+        return messages[i].id;
+      }
+    }
+    return null;
+  });
 
   let totalAdditions = $derived(sessionChanges.reduce((acc, c) => acc + c.additions, 0));
   let totalDeletions = $derived(sessionChanges.reduce((acc, c) => acc + c.deletions, 0));
@@ -246,16 +261,19 @@
   );
   let isNearContextCeiling = $derived(contextUsageRatio >= 0.75);
 
-  async function loadSessionChanges() {
+  async function loadSessionChanges(includeDiffs = isChangesModalOpen) {
     if (!workspace?.track_file_changes || !currentSessionId || !workspace?.path) {
       sessionChanges = [];
+      hasFullDiffs = false;
       return;
     }
     try {
       const res = await invoke<SessionFileChange[]>("get_session_file_changes", {
         sessionId: currentSessionId,
         workspacePath: workspace.path,
+        includeDiffs,
       });
+      hasFullDiffs = includeDiffs;
       sessionChanges = res || [];
     } catch (e) {
       console.warn("Failed to load session file changes", e);
@@ -266,9 +284,22 @@
     const _len = messages.length;
     const _streaming = isStreaming;
     if (workspace?.track_file_changes && currentSessionId && workspace?.path) {
-      loadSessionChanges();
+      loadSessionChanges(isChangesModalOpen);
     } else {
       sessionChanges = [];
+      hasFullDiffs = false;
+    }
+  });
+
+  $effect(() => {
+    if (
+      isChangesModalOpen &&
+      !hasFullDiffs &&
+      workspace?.track_file_changes &&
+      currentSessionId &&
+      workspace?.path
+    ) {
+      loadSessionChanges(true);
     }
   });
 
@@ -317,6 +348,10 @@
     document.removeEventListener("click", handleDocClick);
     if (unlistenFileUpdates) {
       unlistenFileUpdates();
+    }
+    if (streamRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(streamRafId);
+      streamRafId = null;
     }
   });
 
@@ -442,9 +477,46 @@
     }
   }
 
+  let renderedStreamingText = $state("");
+  let streamRafId: number | null = null;
+  let lastStreamRenderAt = 0;
+
   $effect(() => {
-    // React to new tokens, messages, or streaming state changes
-    const _txt = streamingText;
+    const raw = streamingText;
+    const active = isStreaming;
+    if (!active || !raw) {
+      if (streamRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(streamRafId);
+        streamRafId = null;
+      }
+      renderedStreamingText = raw;
+      lastStreamRenderAt = typeof performance !== "undefined" ? performance.now() : 0;
+      return;
+    }
+
+    if (typeof requestAnimationFrame !== "function") {
+      renderedStreamingText = raw;
+      return;
+    }
+
+    if (streamRafId === null) {
+      const flush = () => {
+        const now = typeof performance !== "undefined" ? performance.now() : 0;
+        if (now - lastStreamRenderAt < 32 && isStreaming) {
+          streamRafId = requestAnimationFrame(flush);
+          return;
+        }
+        streamRafId = null;
+        lastStreamRenderAt = now;
+        renderedStreamingText = streamingText;
+      };
+      streamRafId = requestAnimationFrame(flush);
+    }
+  });
+
+  $effect(() => {
+    // React to painted tokens, messages, or streaming state changes
+    const _txt = renderedStreamingText;
     const _count = messages.length;
     const _stream = isStreaming;
 
@@ -1159,7 +1231,7 @@
                   </button>
                 </Tooltip>
 
-                {#if !messages.slice(absIdx + 1).some(m => m.role === 'assistant') && !isStreaming}
+                {#if msg.id === lastAssistantMessageId && !isStreaming}
                   <Tooltip text="Regenerate this response" position="top">
                     <button
                       type="button"
@@ -1254,9 +1326,9 @@
             </div>
           {/if}
 
-          {#if streamingText}
+          {#if renderedStreamingText}
             <div class="markdown-body">
-              {@html renderMarkdown(streamingText)}
+              {@html renderStreamingMarkdown(renderedStreamingText)}
             </div>
           {:else if (!streamingToolCalls || streamingToolCalls.length === 0) && (!streamingPlanSteps || streamingPlanSteps.length === 0) && !streamingThoughtText}
             <div class="flex items-center gap-2 text-muted-theme italic">
@@ -1416,16 +1488,24 @@
     }}
   />
 
-  <!-- Terminal Drawer -->
-  <TerminalDrawer bind:isOpen={showTerminalDrawer} {workspace} {activeEngine} />
+  <!-- Terminal Drawer (lazy-loaded on first open) -->
+  {#if hasOpenedTerminal || showTerminalDrawer}
+    {#await import("$lib/components/TerminalDrawer.svelte") then { default: TerminalDrawer }}
+      <TerminalDrawer bind:isOpen={showTerminalDrawer} {workspace} {activeEngine} />
+    {/await}
+  {/if}
 
-  <!-- Session Changes & Visual Diff Modal -->
-  <SessionChangesModal
-    isOpen={isChangesModalOpen}
-    changes={sessionChanges}
-    workspacePath={workspace?.path}
-    onClose={() => (isChangesModalOpen = false)}
-    onRevertFile={handleRevertFile}
-    onRevertAll={handleRevertAll}
-  />
+  <!-- Session Changes & Visual Diff Modal (lazy-loaded on open) -->
+  {#if isChangesModalOpen}
+    {#await import("$lib/components/SessionChangesModal.svelte") then { default: SessionChangesModal }}
+      <SessionChangesModal
+        isOpen={isChangesModalOpen}
+        changes={sessionChanges}
+        workspacePath={workspace?.path}
+        onClose={() => (isChangesModalOpen = false)}
+        onRevertFile={handleRevertFile}
+        onRevertAll={handleRevertAll}
+      />
+    {/await}
+  {/if}
 </div>

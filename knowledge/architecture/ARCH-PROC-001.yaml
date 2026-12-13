@@ -3,7 +3,7 @@ type: architecture_standard
 title: Windows Job Objects Process Supervision & Cleanup Standard
 domain: architecture
 status: approved
-version: 1.5.0
+version: 1.6.0
 authority:
   level: official
   confidence: high
@@ -26,6 +26,7 @@ do:
   - "Inject `CI=true`, `PAGER=cat`, `GIT_PAGER=cat`, plus workspace `.env`/`.env.local` vars (`parse_dotenv_file`), `GEMINI_MODEL`, and `GEMINI_APPROVAL_MODE` into spawned CLI processes."
   - "Kill active process trees on workspace/mode switches via `ProcessSupervisor::terminate_child` (`taskkill /F /T /PID`) and reap `child.wait()` on a background thread."
   - "Pass `--skip-trust` on CLI spawns and register trusted folders in `~/.gemini/trustedFolders.json` (`ensure_folder_trusted`)."
+  - "Use shared `hide_window` / `hide_tokio_window` (`CREATE_NO_WINDOW`) and `resolve_app_data_dir()` helpers in `process_manager.rs`, perform single-pass `PATH` extension lookup in `find_binary_by_name`, and attach ACP `terminal/create` processes to the Job Object with kill-on-timeout."
   - "Enforce CWD hierarchy (`fallback_safe_dir()`): 1) Active Workspace, 2) `%USERPROFILE%`, 3) `%LOCALAPPDATA%\\GeminiDesktop`; stage updater artifacts in `%LOCALAPPDATA%\\GeminiDesktop\\updates\\`."
 
 dont:

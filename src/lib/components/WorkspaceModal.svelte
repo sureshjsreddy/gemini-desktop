@@ -35,6 +35,7 @@
     notifyBackgroundTaskComplete,
   } from "$lib/utils/notifications";
   import { dialogManager } from "$lib/dialog.svelte";
+  import ModalShell from "$lib/components/ModalShell.svelte";
   import { engineStore } from "$lib/stores/engineStore.svelte";
   import {
     formatContextLimitLabel,
@@ -51,11 +52,6 @@
   } from "$lib/utils/workspaceDraft";
   import { invoke } from "@tauri-apps/api/core";
 
-  interface ModelOptionGroup {
-    group: string;
-    options: { value: string; label: string }[];
-  }
-
   function isDeprecatedModel(model: string): boolean {
     const m = (model || "").trim().toLowerCase();
     return (
@@ -71,87 +67,6 @@
     const m = (model || "").trim().toLowerCase();
     return m === "gemini-2.5-flash-lite";
   }
-
-  const MODEL_GROUPS: ModelOptionGroup[] = [
-    {
-      group: "Auto (Recommended by Gemini CLI)",
-      options: [
-        { value: "auto", label: "Auto — Let Gemini CLI decide the best model (Recommended)" },
-        { value: "auto-gemini-2.5", label: "Auto (Gemini 2.5) — Auto-selects 2.5 Pro / 2.5 Flash" },
-      ],
-    },
-    {
-      group: "Gemini 3 / 3.5 / 3.8 (Recommended & Latest)",
-      options: [
-        { value: "gemini-3.8-flash", label: "gemini-3.8-flash (Latest Preview — Ultra-responsive next-gen Flash)" },
-        { value: "gemini-3.5-flash", label: "gemini-3.5-flash (Fast & powerful default in CLI 0.59+)" },
-        { value: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (Ultra-fast & lightweight 3.5 — Upgrade target)" },
-        { value: "gemini-3.1-pro-preview", label: "gemini-3.1-pro-preview (Deep reasoning, complex coding)" },
-        { value: "gemini-3.1-flash-lite", label: "gemini-3.1-flash-lite (Ultra-fast & cost-effective)" },
-        { value: "gemini-3-pro-preview", label: "gemini-3-pro-preview (Preview reasoning & coding)" },
-        { value: "gemini-3-flash-preview", label: "gemini-3-flash-preview (High speed, fast results)" },
-      ],
-    },
-    {
-      group: "Gemini 2.5",
-      options: [
-        { value: "gemini-2.5-pro", label: "gemini-2.5-pro (Complex tasks, coding & architecture)" },
-        { value: "gemini-2.5-flash", label: "gemini-2.5-flash (Balanced speed & performance)" },
-        { value: "gemini-2.5-flash-lite", label: "gemini-2.5-flash-lite (Active on AI Studio; Vertex retiring late 2026)" },
-      ],
-    },
-    {
-      group: "Gemini 1.5 (Deprecated / Retired Upstream)",
-      options: [
-        { value: "gemini-1.5-pro", label: "gemini-1.5-pro (Deprecated / Retired by Google)" },
-        { value: "gemini-1.5-flash", label: "gemini-1.5-flash (Deprecated / Retired by Google)" },
-        { value: "gemini-1.5-flash-8b", label: "gemini-1.5-flash-8b (Deprecated / Retired by Google)" },
-      ],
-    },
-  ];
-
-  const AGY_MODEL_GROUPS: ModelOptionGroup[] = [
-    {
-      group: "Antigravity Default & Orchestrator",
-      options: [
-        { value: "auto", label: "Auto — Default Antigravity model" },
-        { value: "orchestrator", label: "orchestrator — Multi-Model Coordinator (Planner + Executor)" },
-      ],
-    },
-    {
-      group: "Gemini 4 Frontier (Hydrogen / Carbon / Neon)",
-      options: [
-        { value: "gemini-4-hydrogen-high", label: "gemini-4-hydrogen-high (Gemini 4 Hydrogen High)" },
-        { value: "gemini-4-hydrogen-xhigh", label: "gemini-4-hydrogen-xhigh (Gemini 4 Hydrogen Extra High)" },
-        { value: "gemini-4-hydrogen-medium", label: "gemini-4-hydrogen-medium (Gemini 4 Hydrogen Medium)" },
-        { value: "gemini-4-hydrogen-low", label: "gemini-4-hydrogen-low (Gemini 4 Hydrogen Low)" },
-        { value: "gemini-4-carbon", label: "gemini-4-carbon (Gemini 4 Carbon — Fast Frontier)" },
-        { value: "gemini-4-neon", label: "gemini-4-neon (Gemini 4 Neon — Balanced Frontier)" },
-        { value: "gemini-4-argon", label: "gemini-4-argon (Gemini 4 Argon — Legacy Frontier)" },
-      ],
-    },
-    {
-      group: "Gemini 3.8 Flash (Reasoning & Speed)",
-      options: [
-        { value: "gemini-3.8-flash-high", label: "gemini-3.8-flash-high (Gemini 3.8 Flash High Reasoning)" },
-        { value: "gemini-3.8-flash-medium", label: "gemini-3.8-flash-medium (Gemini 3.8 Flash Medium Reasoning)" },
-        { value: "gemini-3.8-flash-low", label: "gemini-3.8-flash-low (Gemini 3.8 Flash Low Reasoning)" },
-      ],
-    },
-    {
-      group: "Anthropic Claude (Extended Thinking)",
-      options: [
-        { value: "claude-sonnet-4-6", label: "claude-sonnet-4-6 (Claude Sonnet 4.6 Thinking)" },
-        { value: "claude-opus-4-6-thinking", label: "claude-opus-4-6-thinking (Claude Opus 4.6 Thinking)" },
-      ],
-    },
-    {
-      group: "Open Models",
-      options: [
-        { value: "gpt-oss-120b-medium", label: "gpt-oss-120b-medium (GPT-OSS 120B Medium Reasoning)" },
-      ],
-    },
-  ];
 
   function loadCachedDiscoveredModels(engine: string): CliModelInfo[] {
     if (typeof window === "undefined") return [];
@@ -196,13 +111,13 @@
   let pathInputEl = $state<HTMLInputElement | null>(null);
 
   let activeDescriptor = $derived(engineStore.getDescriptor(activeEngine));
-  let effectiveModelGroups = $derived(
-    activeDescriptor.modelGroups && activeDescriptor.modelGroups.length > 0
-      ? activeDescriptor.modelGroups
-      : activeEngine === "agy"
-        ? AGY_MODEL_GROUPS
-        : MODEL_GROUPS
-  );
+  let effectiveModelGroups = $derived(activeDescriptor.modelGroups || []);
+
+  $effect(() => {
+    if (isOpen && (!activeDescriptor.modelGroups || activeDescriptor.modelGroups.length === 0)) {
+      engineStore.refresh().catch(() => {});
+    }
+  });
 
   let editingWorkspace: Workspace = $state(normalizeWorkspaceDraft({}));
   let baselineWorkspace: Workspace | null = $state(null);
@@ -765,23 +680,16 @@
   }
 </script>
 
-{#if isOpen}
-  <div
-    class="fixed inset-0 bg-black/60 backdrop-blur-xs z-40 flex items-center justify-center p-4"
-    onmousedown={handleBackdropMouseDown}
-    onclick={handleBackdropClick}
-    onkeydown={(e) => e.key === "Escape" && handleAttemptClose()}
-    role="presentation"
-  >
-    <div
-      class="w-full max-w-4xl h-[84vh] max-h-[760px] bg-surface border border-theme-default rounded-2xl shadow-2xl overflow-hidden flex flex-col"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Workspace Management"
-      tabindex="-1"
-    >
+<ModalShell
+  {isOpen}
+  onClose={handleAttemptClose}
+  onEscapeAttempt={handleAttemptClose}
+  onBackdropMouseDown={handleBackdropMouseDown}
+  onBackdropClick={handleBackdropClick}
+  ariaLabel="Workspace Management"
+  backdropClass="fixed inset-0 bg-black/60 backdrop-blur-xs z-40 flex items-center justify-center p-4"
+  panelClass="w-full max-w-4xl h-[84vh] max-h-[760px] bg-surface border border-theme-default rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+>
       <!-- Sticky Top Header -->
       <div class="px-5 py-3.5 border-b border-subtle flex items-center justify-between bg-surface-elevated/50 shrink-0">
         <div class="flex items-center gap-3 min-w-0">
@@ -1597,6 +1505,4 @@
           </div>
         </div>
       </div>
-    </div>
-  </div>
-{/if}
+</ModalShell>

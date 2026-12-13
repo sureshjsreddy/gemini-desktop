@@ -123,7 +123,7 @@ pub async fn get_global_cli_settings(
         .flatten()
         .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
 
-    if !file_path.exists() {
+    if !tokio::fs::try_exists(&file_path).await.unwrap_or(false) {
         let default_raw = crate::engines::get_adapter(&engine)
             .default_global_settings_json()
             .to_string();
@@ -143,8 +143,13 @@ pub async fn get_global_cli_settings(
         });
     }
 
-    let content = std::fs::read_to_string(&file_path)
-        .map_err(|e| format!("Failed to read settings file {}: {}", path_str, e))?;
+    let path_str_clone = path_str.clone();
+    let content = tokio::task::spawn_blocking(move || {
+        std::fs::read_to_string(&file_path)
+            .map_err(|e| format!("Failed to read settings file {}: {}", path_str_clone, e))
+    })
+    .await
+    .map_err(|e| format!("Settings read task failed: {}", e))??;
 
     let parsed: serde_json::Value = serde_json::from_str(crate::commands::strip_utf8_bom(&content))
         .unwrap_or_else(|_| serde_json::json!({}));
@@ -402,11 +407,11 @@ pub async fn set_active_cli_engine(
         .map_err(|e| e.to_string())?;
 
     // Terminate any currently running CLI process and reset ACP state so subsequent turns launch the newly active engine
+    let mut ws_guard = state.active_process_workspace.lock().await;
     let mut child_guard = state.active_child.lock().await;
     if let Some(old_child) = child_guard.take() {
         crate::process_manager::ProcessSupervisor::terminate_child(old_child);
     }
-    let mut ws_guard = state.active_process_workspace.lock().await;
     *ws_guard = None;
     state.acp_session.clear_sessions();
     crate::process_manager::invalidate_cli_path_cache();

@@ -29,6 +29,7 @@
   import Tooltip from "$lib/components/Tooltip.svelte";
   import EngineSwitcher from "$lib/components/EngineSwitcher.svelte";
   import CliPathStatusBanner from "$lib/components/CliPathStatusBanner.svelte";
+  import ModalShell from "$lib/components/ModalShell.svelte";
   import { engineStore } from "$lib/stores/engineStore.svelte";
 
   let {
@@ -322,26 +323,13 @@
   }
 </script>
 
-{#if isOpen}
-  <!-- Backdrop -->
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200"
-    onclick={onClose}
-    onkeydown={(e) => {
-      if (e.key === "Escape") onClose();
-    }}
-    role="presentation"
-  >
-    <!-- Modal Dialog Card -->
-    <div
-      class="bg-surface-elevated border border-theme-default rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="cli-settings-title"
-      tabindex="-1"
-    >
+<ModalShell
+  {isOpen}
+  {onClose}
+  ariaLabelledby="cli-settings-title"
+  backdropClass="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200"
+  panelClass="bg-surface-elevated border border-theme-default rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
+>
       <!-- Header -->
       <div class="flex items-center justify-between px-5 py-4 border-b border-subtle bg-surface/50">
         <div class="flex items-center gap-3">
@@ -1022,6 +1010,4 @@
           {/if}
         </div>
       </div>
-    </div>
-  </div>
-{/if}
+</ModalShell>

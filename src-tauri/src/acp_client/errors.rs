@@ -1,0 +1,190 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Structured error classification surfaced to the UI for quota, prepaid balance, 403 appeals, and token limits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpErrorClassification {
+    pub category: String,
+    pub headline: String,
+    pub details: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_label: Option<String>,
+    pub can_select_another_model: bool,
+}
+
+fn extract_safe_https_url(text: &str, err_val: Option<&Value>) -> Option<String> {
+    if let Some(val) = err_val {
+        for ptr in [
+            "/data/appealUrl",
+            "/data/appeal_url",
+            "/data/learnMoreUrl",
+            "/data/learn_more_url",
+            "/data/docsUrl",
+            "/data/url",
+        ] {
+            if let Some(u) = val.pointer(ptr).and_then(|v| v.as_str()).map(str::trim) {
+                if u.starts_with("https://") && u.len() > "https://".len() {
+                    return Some(u.to_string());
+                }
+            }
+        }
+    }
+    for token in text.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | ',' | '.' | ';'));
+        if cleaned.starts_with("https://") && cleaned.len() > "https://".len() {
+            return Some(cleaned.to_string());
+        }
+    }
+    None
+}
+
+/// Classifies an ACP JSON-RPC error payload into structured category, headline, action link, and model-switch hint.
+pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
+    let raw_msg = err_val
+        .get("message")
+        .or_else(|| err_val.pointer("/data/message"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("Unknown ACP error")
+        .trim();
+    let details = err_val
+        .pointer("/data/details")
+        .or_else(|| err_val.get("data"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+
+    let combined = if !details.is_empty() && details != raw_msg {
+        format!("{} ({})", raw_msg, details)
+    } else {
+        raw_msg.to_string()
+    };
+
+    let lower = combined.to_lowercase();
+    let action_url = extract_safe_https_url(&combined, Some(err_val));
+
+    if lower.contains("407") || lower.contains("proxy authentication") || lower.contains("proxy_auth") {
+        AcpErrorClassification {
+            category: "proxy_auth".to_string(),
+            headline: "Corporate proxy authentication required (HTTP 407)".to_string(),
+            details: format!(
+                "{}. Configure HTTPS_PROXY credentials or corporate proxy trust.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: false,
+        }
+    } else if lower.contains("unauthenticated") || lower.contains("401") || lower.contains("invalid api key") {
+        AcpErrorClassification {
+            category: "auth_required".to_string(),
+            headline: "Authentication required".to_string(),
+            details: format!(
+                "{}. Sign in via CLI Setup or configure your API key.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: false,
+        }
+    } else if lower.contains("403")
+        || lower.contains("forbidden")
+        || lower.contains("suspended")
+        || lower.contains("terms of service")
+    {
+        AcpErrorClassification {
+            category: "forbidden_tos".to_string(),
+            headline: "Access forbidden or account suspended (HTTP 403)".to_string(),
+            details: format!(
+                "{}. Verify your account standing, license, or permissions.",
+                combined
+            ),
+            action_label: action_url.as_ref().map(|_| "Open Appeal / Account Link".to_string()),
+            action_url,
+            can_select_another_model: false,
+        }
+    } else if lower.contains("prepaid")
+        && (lower.contains("empty")
+            || lower.contains("insufficient")
+            || lower.contains("exhausted")
+            || lower.contains("wallet")
+            || lower.contains("balance")
+            || lower.contains("credit")
+            || lower.contains("402"))
+    {
+        AcpErrorClassification {
+            category: "prepaid_empty".to_string(),
+            headline: "Organization prepaid AI credits are empty".to_string(),
+            details: combined,
+            action_label: action_url.as_ref().map(|_| "Learn more".to_string()),
+            action_url,
+            can_select_another_model: true,
+        }
+    } else if lower.contains("5-hour")
+        || lower.contains("5 hour")
+        || lower.contains("5h ")
+        || lower.contains("rolling usage")
+        || lower.contains("usage limit")
+    {
+        AcpErrorClassification {
+            category: "rolling_quota".to_string(),
+            headline: "5-hour usage limit reached".to_string(),
+            details: combined,
+            action_url,
+            action_label: None,
+            can_select_another_model: true,
+        }
+    } else if (lower.contains("reasoning") && lower.contains("output"))
+        || (lower.contains("thinking") && lower.contains("output token"))
+        || lower.contains("max_output_tokens")
+    {
+        AcpErrorClassification {
+            category: "reasoning_output_limit".to_string(),
+            headline: "Reasoning and output token limit reached".to_string(),
+            details: format!(
+                "{}. Combined internal reasoning and response tokens hit the model output cap; reduce Reasoning Effort or split the prompt.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: true,
+        }
+    } else if lower.contains("prepaid") || lower.contains("402") || lower.contains("quota") || lower.contains("billing") {
+        AcpErrorClassification {
+            category: "quota".to_string(),
+            headline: "Quota or billing limit reached".to_string(),
+            details: format!(
+                "{}. Check your account balance or switch models.",
+                combined
+            ),
+            action_label: action_url.as_ref().map(|_| "Learn more".to_string()),
+            action_url,
+            can_select_another_model: true,
+        }
+    } else {
+        AcpErrorClassification {
+            category: "generic".to_string(),
+            headline: combined,
+            details: String::new(),
+            action_url,
+            action_label: None,
+            can_select_another_model: false,
+        }
+    }
+}
+
+/// Extracts a concise human-readable error message from a JSON-RPC `error` payload,
+/// translating common Antigravity / Gemini auth, billing, and quota codes into guidance.
+pub fn format_acp_error_message(err_val: &Value) -> String {
+    let classified = classify_acp_error(err_val);
+    if classified.category == "generic" || classified.details.is_empty() {
+        classified.headline
+    } else if classified.details.contains(&classified.headline) {
+        classified.details
+    } else {
+        format!("{}: {}", classified.headline, classified.details)
+    }
+}
+

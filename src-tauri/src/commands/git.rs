@@ -38,11 +38,7 @@ fn configure_git_cmd(cmd: &mut Command, ws_path: &Path) {
         .env("LC_MESSAGES", "C")
         .env("LANGUAGE", "en");
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
+    crate::process_manager::hide_window(cmd);
 }
 
 fn windows_git_fallback_candidates() -> Vec<PathBuf> {
@@ -69,9 +65,16 @@ fn windows_git_fallback_candidates() -> Vec<PathBuf> {
     }
 }
 
-pub fn run_git_command(ws_path: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+pub fn run_git_command_with_envs(
+    ws_path: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("git");
     cmd.args(args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
     configure_git_cmd(&mut cmd, ws_path);
 
     match cmd.output() {
@@ -81,6 +84,9 @@ pub fn run_git_command(ws_path: &Path, args: &[&str]) -> Result<std::process::Ou
                 if candidate.is_file() {
                     let mut fallback = Command::new(&candidate);
                     fallback.args(args);
+                    for (k, v) in envs {
+                        fallback.env(k, v);
+                    }
                     configure_git_cmd(&mut fallback, ws_path);
                     if let Ok(out) = fallback.output() {
                         return Ok(out);
@@ -91,6 +97,10 @@ pub fn run_git_command(ws_path: &Path, args: &[&str]) -> Result<std::process::Ou
         }
         Err(e) => Err(format!("Failed to execute git command {:?}: {}", args, e)),
     }
+}
+
+pub fn run_git_command(ws_path: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    run_git_command_with_envs(ws_path, args, &[])
 }
 
 /// Normalizes `git rev-parse --show-toplevel` paths (including MSYS2 `/c/repo` paths on Windows).
@@ -139,6 +149,18 @@ enum GitRepoProbe {
     Error(String),
 }
 
+fn parse_git_repo_error(output: &std::process::Output) -> GitRepoProbe {
+    let err_str = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let err_lower = err_str.to_lowercase();
+    if err_lower.contains("dubious ownership") || err_lower.contains("safe.directory") {
+        return GitRepoProbe::DubiousOwnership(err_str);
+    }
+    if err_lower.contains("not a git repository") || err_str.is_empty() {
+        return GitRepoProbe::NotARepo;
+    }
+    GitRepoProbe::Error(err_str)
+}
+
 fn probe_git_repo_state(ws_path: &Path) -> GitRepoProbe {
     match run_git_command(ws_path, &["rev-parse", "--is-inside-work-tree"]) {
         Ok(output) => {
@@ -149,19 +171,7 @@ fn probe_git_repo_state(ws_path: &Path) -> GitRepoProbe {
                 }
                 return GitRepoProbe::NotARepo;
             }
-            let err_str = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            let err_lower = err_str.to_lowercase();
-            if err_lower.contains("dubious ownership") || err_lower.contains("safe.directory") {
-                return GitRepoProbe::DubiousOwnership(err_str);
-            }
-            if err_lower.contains("not a git repository") {
-                return GitRepoProbe::NotARepo;
-            }
-            if err_str.is_empty() {
-                GitRepoProbe::NotARepo
-            } else {
-                GitRepoProbe::Error(err_str)
-            }
+            parse_git_repo_error(&output)
         }
         Err(err_msg) => {
             if err_msg.to_lowercase().contains("not found") {
@@ -171,6 +181,77 @@ fn probe_git_repo_state(ws_path: &Path) -> GitRepoProbe {
             }
         }
     }
+}
+
+/// Probes whether `ws_path` is inside a Git worktree and resolves `--show-toplevel` in a single spawn.
+fn probe_and_resolve_repo(ws_path: &Path) -> (GitRepoProbe, Option<PathBuf>) {
+    match run_git_command(ws_path, &["rev-parse", "--is-inside-work-tree", "--show-toplevel"]) {
+        Ok(output) => {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let mut lines = stdout.lines();
+                let is_inside = lines.next().map(|l| l.trim() == "true").unwrap_or(false);
+                if !is_inside {
+                    return (GitRepoProbe::NotARepo, None);
+                }
+                let root = lines
+                    .next()
+                    .map(normalize_git_toplevel_path)
+                    .filter(|p| p.is_dir())
+                    .unwrap_or_else(|| ws_path.to_path_buf());
+                (GitRepoProbe::InsideRepo, Some(root))
+            } else {
+                (parse_git_repo_error(&output), None)
+            }
+        }
+        Err(err_msg) => {
+            let probe = if err_msg.to_lowercase().contains("not found") {
+                GitRepoProbe::GitNotFound(err_msg)
+            } else {
+                GitRepoProbe::Error(err_msg)
+            };
+            (probe, None)
+        }
+    }
+}
+
+/// Parses a `git status --porcelain --branch` header line (`## ...`).
+/// Returns `(Some(branch_name), ahead, behind)`, or `(None, 0, 0)` for detached HEAD so callers can resolve short SHA.
+pub fn parse_porcelain_branch_line(line: &str) -> Option<(Option<String>, usize, usize)> {
+    let trimmed = line.trim();
+    let rest = trimmed.strip_prefix("## ")?.trim();
+
+    if rest.starts_with("HEAD (no branch)") || rest.starts_with("HEAD (") {
+        return Some((None, 0, 0));
+    }
+    if let Some(branch) = rest.strip_prefix("No commits yet on ") {
+        let name = branch.trim();
+        return Some(((!name.is_empty()).then(|| name.to_string()), 0, 0));
+    }
+    if let Some(branch) = rest.strip_prefix("Initial commit on ") {
+        let name = branch.trim();
+        return Some(((!name.is_empty()).then(|| name.to_string()), 0, 0));
+    }
+
+    if let Some((local, tracking_rest)) = rest.split_once("...") {
+        let branch = local.trim();
+        let mut ahead = 0usize;
+        let mut behind = 0usize;
+        if let Some(open_idx) = tracking_rest.rfind(" [") {
+            let inside = tracking_rest[open_idx + 2..].trim_end_matches(']');
+            for part in inside.split(',') {
+                let p = part.trim();
+                if let Some(n_str) = p.strip_prefix("ahead ") {
+                    ahead = n_str.trim().parse::<usize>().unwrap_or(0);
+                } else if let Some(n_str) = p.strip_prefix("behind ") {
+                    behind = n_str.trim().parse::<usize>().unwrap_or(0);
+                }
+            }
+        }
+        return Some(((!branch.is_empty()).then(|| branch.to_string()), ahead, behind));
+    }
+
+    Some(((!rest.is_empty()).then(|| rest.to_string()), 0, 0))
 }
 
 /// Checks if directory is inside a git working tree
@@ -231,31 +312,12 @@ pub fn get_git_active_branch(ws_path: &Path) -> String {
     "HEAD".to_string()
 }
 
-/// Retrieves ahead/behind count against upstream tracking branch if configured
-pub fn get_git_ahead_behind(ws_path: &Path) -> (usize, usize) {
-    if !has_git_head(ws_path) {
-        return (0, 0);
-    }
-    if let Ok(output) = run_git_command(ws_path, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]) {
-        if output.status.success() {
-            let out_str = String::from_utf8_lossy(&output.stdout);
-            let parts: Vec<&str> = out_str.trim().split_whitespace().collect();
-            if parts.len() == 2 {
-                let ahead = parts[0].parse::<usize>().unwrap_or(0);
-                let behind = parts[1].parse::<usize>().unwrap_or(0);
-                return (ahead, behind);
-            }
-        }
-    }
-    (0, 0)
-}
-
 /// Checks if a file path is present in Git HEAD
 pub fn is_file_in_git_head(ws_path: &Path, rel_path: &str) -> bool {
     let norm = rel_path.replace('\\', "/");
     let target = format!("HEAD:{}", norm);
     let mut cmd = Command::new("git");
-    cmd.args(&["cat-file", "-e", &target])
+    cmd.args(["cat-file", "-e", &target])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     configure_git_cmd(&mut cmd, ws_path);
@@ -275,7 +337,7 @@ pub fn is_file_in_git_head(ws_path: &Path, rel_path: &str) -> bool {
 pub fn is_file_tracked_by_git(ws_path: &Path, rel_path: &str) -> bool {
     let norm = rel_path.replace('\\', "/");
     let mut cmd = Command::new("git");
-    cmd.args(&["ls-files", "--error-unmatch", "--", &norm])
+    cmd.args(["ls-files", "--error-unmatch", "--", &norm])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     configure_git_cmd(&mut cmd, ws_path);
@@ -476,7 +538,8 @@ pub async fn git_get_status(workspace_dir: String) -> Result<GitStatusResult, St
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "Workspace".to_string());
 
-        match probe_git_repo_state(&ws_path) {
+        let (probe, probed_root) = probe_and_resolve_repo(&ws_path);
+        match probe {
             GitRepoProbe::InsideRepo => {}
             GitRepoProbe::NotARepo => {
                 return Ok(GitStatusResult {
@@ -536,22 +599,26 @@ pub async fn git_get_status(workspace_dir: String) -> Result<GitStatusResult, St
             }
         }
 
-        let repo_root = resolve_git_workdir(&ws_path);
+        let repo_root = probed_root.unwrap_or_else(|| ws_path.clone());
         let repo_name = repo_root
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or(fallback_name);
-        let active_branch = get_git_active_branch(&repo_root);
-        let (ahead, behind) = get_git_ahead_behind(&repo_root);
 
-        // Use `--porcelain` (without `=v1`) + `-uall` so it works across ALL Git versions (1.7 through 2.54+).
-        // Prefer `-c core.quotepath=false` to keep Unicode paths unescaped; fallback cleanly on ultra-old Git.
+        // Fetch branch header + ahead/behind + full file statuses in one `git status --porcelain --branch -uall` call.
+        // Fall back gracefully on ultra-old Git versions without `-c core.quotepath=false` or `=v1`.
         let output = match run_git_command(
             &repo_root,
-            &["-c", "core.quotepath=false", "status", "--porcelain", "-uall"],
+            &["-c", "core.quotepath=false", "status", "--porcelain=v1", "--branch", "-uall"],
         ) {
             Ok(out) if out.status.success() => out,
-            _ => run_git_command(&repo_root, &["status", "--porcelain", "-uall"])?,
+            _ => match run_git_command(
+                &repo_root,
+                &["-c", "core.quotepath=false", "status", "--porcelain", "--branch", "-uall"],
+            ) {
+                Ok(out) if out.status.success() => out,
+                _ => run_git_command(&repo_root, &["status", "--porcelain", "--branch", "-uall"])?,
+            },
         };
         if !output.status.success() {
             let err_msg = String::from_utf8_lossy(&output.stderr);
@@ -559,6 +626,13 @@ pub async fn git_get_status(workspace_dir: String) -> Result<GitStatusResult, St
         }
 
         let stdout_str = String::from_utf8_lossy(&output.stdout);
+        let first_line = stdout_str.lines().next().unwrap_or("");
+        let (parsed_branch, ahead, behind) = parse_porcelain_branch_line(first_line)
+            .unwrap_or((None, 0, 0));
+        let active_branch = match parsed_branch {
+            Some(branch) => branch,
+            None => get_git_active_branch(&repo_root),
+        };
         let (staged, unstaged) = parse_porcelain_v1(&stdout_str);
 
         Ok(GitStatusResult {
@@ -721,6 +795,20 @@ pub async fn git_unstage_all(workspace_dir: String) -> Result<(), String> {
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
+fn validate_repo_relative_path(raw: &str) -> Result<String, String> {
+    let normalized = raw.trim().replace('\\', "/");
+    let p = Path::new(&normalized);
+    if normalized.is_empty()
+        || p.is_absolute()
+        || !p
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!("Invalid repository-relative path: {}", raw));
+    }
+    Ok(normalized)
+}
+
 #[tauri::command]
 pub async fn git_undo_change(
     workspace_dir: String,
@@ -730,7 +818,7 @@ pub async fn git_undo_change(
     tokio::task::spawn_blocking(move || {
         let ws_path = PathBuf::from(&workspace_dir);
         let repo_root = resolve_git_workdir(&ws_path);
-        let normalized = path.replace('\\', "/");
+        let normalized = validate_repo_relative_path(&path)?;
 
         let in_head = is_file_in_git_head(&repo_root, &normalized);
 
@@ -844,27 +932,7 @@ pub async fn git_commit(
 }
 
 pub fn run_git_remote_command(ws_path: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new("git");
-    cmd.args(args).env("GIT_TERMINAL_PROMPT", "0");
-    configure_git_cmd(&mut cmd, ws_path);
-
-    match cmd.output() {
-        Ok(out) => Ok(out),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            for candidate in windows_git_fallback_candidates() {
-                if candidate.is_file() {
-                    let mut fallback = Command::new(&candidate);
-                    fallback.args(args).env("GIT_TERMINAL_PROMPT", "0");
-                    configure_git_cmd(&mut fallback, ws_path);
-                    if let Ok(out) = fallback.output() {
-                        return Ok(out);
-                    }
-                }
-            }
-            Err(format!("Git executable not found on PATH: {}", err))
-        }
-        Err(e) => Err(format!("Failed to execute git command {:?}: {}", args, e)),
-    }
+    run_git_command_with_envs(ws_path, args, &[("GIT_TERMINAL_PROMPT", "0")])
 }
 
 fn resolve_default_remote(repo_root: &Path) -> String {
@@ -1326,7 +1394,7 @@ pub fn extract_commit_context(hint: &str) -> (Option<String>, Option<String>, Op
     }
 
     // If clean_line contains punctuation (. / ! / ?), take up to first sentence
-    if let Some(period_idx) = clean_line.find(|c: char| c == '.' || c == '!' || c == '?') {
+    if let Some(period_idx) = clean_line.find(['.', '!', '?']) {
         clean_line = clean_line[..period_idx].trim().to_string();
     }
 
@@ -1552,11 +1620,7 @@ Git Diff:\n{}",
                 "--output-format",
                 "text",
             ]);
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                c.creation_flags(0x08000000);
-            }
+            crate::process_manager::hide_window(&mut c);
             c
         } else {
             let args = adapter.build_headless_prompt_args(
@@ -1849,8 +1913,8 @@ pub async fn git_generate_commit_message(
                 if status_out.status.success() {
                     let status_str = String::from_utf8_lossy(&status_out.stdout);
                     for line in status_str.lines() {
-                        if line.starts_with("?? ") {
-                            let rel_path = unescape_git_path(&line[3..]);
+                        if let Some(raw_path) = line.strip_prefix("?? ") {
+                            let rel_path = unescape_git_path(raw_path);
                             if !rel_path.is_empty() {
                                 let disk_path = repo_root.join(&rel_path);
                                 if disk_path.is_file() {
@@ -2318,5 +2382,52 @@ mod tests {
         let long_args = build_agy_commit_print_args(&unicode_prompt);
         assert!(long_args[1].ends_with("\n... [diff truncated]"));
         assert!(long_args[1].len() < 6050);
+    }
+
+    #[tokio::test]
+    async fn test_git_undo_change_rejects_path_traversal() {
+        let temp_dir = std::env::temp_dir().join(format!("gemini_git_undo_guard_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let res = git_undo_change(
+            temp_dir.to_string_lossy().to_string(),
+            "../outside.txt".to_string(),
+            true,
+        )
+        .await;
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("Invalid repository-relative path"));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_parse_porcelain_branch_line_variants() {
+        assert_eq!(
+            parse_porcelain_branch_line("## main"),
+            Some((Some("main".to_string()), 0, 0))
+        );
+        assert_eq!(
+            parse_porcelain_branch_line("## No commits yet on master"),
+            Some((Some("master".to_string()), 0, 0))
+        );
+        assert_eq!(
+            parse_porcelain_branch_line("## Initial commit on main"),
+            Some((Some("main".to_string()), 0, 0))
+        );
+        assert_eq!(
+            parse_porcelain_branch_line("## feat/perf...origin/feat/perf [ahead 2, behind 3]"),
+            Some((Some("feat/perf".to_string()), 2, 3))
+        );
+        assert_eq!(
+            parse_porcelain_branch_line("## main...origin/main [ahead 4]"),
+            Some((Some("main".to_string()), 4, 0))
+        );
+        assert_eq!(
+            parse_porcelain_branch_line("## main...origin/main [gone]"),
+            Some((Some("main".to_string()), 0, 0))
+        );
+        assert_eq!(
+            parse_porcelain_branch_line("## HEAD (no branch)"),
+            Some((None, 0, 0))
+        );
     }
 }

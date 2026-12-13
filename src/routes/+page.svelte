@@ -1,72 +1,45 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { shouldAutoApproveInAutoEdit } from "$lib/utils/permissionDiffs";
-  import { parseAcpErrorNotice } from "$lib/utils/acpErrors";
   import type {
     Workspace,
     Session,
     Message,
     PromptTemplate,
     SearchResult,
-    ToolPermissionPayload,
     GeminiEnvStatus,
     WorkspaceFileEntry,
     UpdateInfo,
     ApprovalMode,
     SessionStreamState,
-    ParsedDebugError,
-    FileSnippetResult,
-    ToolCallPayload,
-    ContinuationResult,
     CliEngine,
     AttachmentItem,
     DynamicAcpCommand,
     ContextUsageStats,
-    TurnUsageStats,
     QueuedPromptItem,
     TurnMilestoneStep,
+    AcpErrorNotice,
   } from "$lib/types";
-  import { mergeContextUsage, mergeTurnUsage } from "$lib/utils/contextUsage";
-  import {
-    normalizeAcpPlanEntries,
-    beginThinkingSegment,
-    pauseThinkingSegment,
-    finalizeThinkingDurationMs,
-  } from "$lib/utils/toolSteps";
-  import { parseDebugError } from "$lib/utils/debugParser";
+  import { finalizeThinkingDurationMs } from "$lib/utils/toolSteps";
   import { notifyBackgroundTaskComplete, setupNotificationActionListener } from "$lib/utils/notifications";
+  import { pruneSessionRecords, clearLocalSessionMilestones } from "$lib/utils/sessionCleanup";
   import Sidebar from "$lib/components/Sidebar.svelte";
   import ChatView from "$lib/components/ChatView.svelte";
   import SolutionExplorer from "$lib/components/SolutionExplorer.svelte";
-  import SearchModal from "$lib/components/SearchModal.svelte";
-  import WorkspaceModal from "$lib/components/WorkspaceModal.svelte";
-  import TemplatesModal from "$lib/components/TemplatesModal.svelte";
-  import ThemeModal from "$lib/components/ThemeModal.svelte";
-  import McpModal from "$lib/components/McpModal.svelte";
-  import PluginsModal from "$lib/components/PluginsModal.svelte";
-  import CliSetupModal from "$lib/components/CliSetupModal.svelte";
-  import CliSettingsModal from "$lib/components/CliSettingsModal.svelte";
-  import RewindModal from "$lib/components/RewindModal.svelte";
-  import CommandPaletteModal from "$lib/components/CommandPaletteModal.svelte";
   import UpdateNotificationBanner from "$lib/components/UpdateNotificationBanner.svelte";
   import { themeManager } from "$lib/theme.svelte";
   import { dialogManager } from "$lib/dialog.svelte";
   import { modalManager } from "$lib/modal.svelte";
   import { engineStore } from "$lib/stores/engineStore.svelte";
+  import { debugDoctorStore } from "$lib/stores/debugDoctorStore.svelte";
+  import { createAcpEventBridge } from "$lib/stores/acpBridge";
   import { getAppVersion, APP_VERSION_FALLBACK } from "$lib/version";
 
   const LAST_WORKSPACE_KEY = "gemini_desktop_last_workspace_id";
-  const ACTIVE_ENGINE_STORAGE_KEY = "gemini_desktop_active_engine";
 
   // Reactive State (Svelte 5 Runes)
   let appVersion = $state(APP_VERSION_FALLBACK);
-  let activeEngine = $state<CliEngine>(
-    typeof window !== "undefined"
-      ? (localStorage.getItem(ACTIVE_ENGINE_STORAGE_KEY) as CliEngine) || "gemini"
-      : "gemini"
-  );
+  let activeEngine = $derived<CliEngine>(engineStore.activeEngine);
   let workspaces = $state<Workspace[]>([]);
   let activeWorkspace = $state<Workspace | null>(null);
   let sessions = $state<Session[]>([]);
@@ -181,37 +154,56 @@
   let chatViewRef = $state<ReturnType<typeof ChatView> | null>(null);
   let solutionExplorerRef = $state<ReturnType<typeof SolutionExplorer> | null>(null);
 
-  let unlistenChunk: UnlistenFn | null = null;
-  let unlistenLimitReached: UnlistenFn | null = null;
-  let unlistenTool: UnlistenFn | null = null;
-  let unlistenToolCall: UnlistenFn | null = null;
-  let unlistenError: UnlistenFn | null = null;
-  let unlistenModeUpdate: UnlistenFn | null = null;
-  let unlistenStderr: UnlistenFn | null = null;
-  let unlistenDebugDoctor: UnlistenFn | null = null;
-  let unlistenSteer: UnlistenFn | null = null;
-  let unlistenRewind: UnlistenFn | null = null;
-  let unlistenAvailableCommands: UnlistenFn | null = null;
-  let unlistenThought: UnlistenFn | null = null;
-  let unlistenUsage: UnlistenFn | null = null;
-  let unlistenTurnUsage: UnlistenFn | null = null;
-  let unlistenSessionInfo: UnlistenFn | null = null;
-  let unlistenPlanUpdate: UnlistenFn | null = null;
-  let unlistenSessionReset: UnlistenFn | null = null;
-  let unlistenRetryNotice: UnlistenFn | null = null;
   let sessionResetNotices = $state<Record<string, string>>({});
-  let sessionErrorNotices = $state<Record<string, import("$lib/types").AcpErrorNotice>>({});
-
-  // Instant Debug Doctor State
-  let activeDebugError = $state<ParsedDebugError | null>(null);
-  let activeFileSnippet = $state<FileSnippetResult | null>(null);
-  let dismissedErrorSignature = $state<string | null>(null);
+  let sessionErrorNotices = $state<Record<string, AcpErrorNotice>>({});
   let rewindTargetMessageId = $state<string | null>(null);
+
+  const acpBridge = createAcpEventBridge({
+    getStreamStates: () => streamStates,
+    syncStreamStates: () => {
+      streamStates = { ...streamStates };
+    },
+    getSessions: () => sessions,
+    getWorkspaces: () => workspaces,
+    getActiveWorkspace: () => activeWorkspace,
+    setActiveWorkspace: (ws) => {
+      activeWorkspace = ws;
+    },
+    getActiveSessionId: () => activeSessionId,
+    getApprovalMode: () => approvalMode,
+    getSessionContextUsage: (sid) => sessionContextUsage[sid],
+    setSessionContextUsage: (sid, stats) => {
+      sessionContextUsage[sid] = stats;
+      sessionContextUsage = { ...sessionContextUsage };
+    },
+    setDynamicCommands: (cmds) => {
+      dynamicCommands = cmds;
+    },
+    setSessionErrorNotice: (sid, notice) => {
+      sessionErrorNotices = { ...sessionErrorNotices, [sid]: notice };
+    },
+    setSessionResetNotice: (sid, msg) => {
+      sessionResetNotices = { ...sessionResetNotices, [sid]: msg };
+    },
+    updateSessionTitle: (sid, title) => {
+      sessions = sessions.map((s) => (s.id === sid ? { ...s, title } : s));
+    },
+    onStreamFinished: (sid) => finishStreamingForSession(sid),
+    onWorkspaceMutated: () => {
+      solutionExplorerRef?.refreshGitStatus();
+      solutionExplorerRef?.refreshTree(true);
+    },
+    onContinuationSession: (res) => {
+      sessions = [res.newSession, ...sessions];
+      activeSessionId = res.newSession.id;
+      messages = [res.continuationMessage];
+    },
+    onDebugDoctorHotkey: () => debugDoctorStore.checkClipboard(true, activeWorkspace?.path),
+  });
 
   async function refreshActiveEngine() {
     try {
       await engineStore.refresh();
-      activeEngine = engineStore.activeEngine;
       if (engineStore.envStatus) {
         envStatus = engineStore.envStatus;
       }
@@ -222,8 +214,7 @@
 
   async function handleSwitchEngine(eng: CliEngine) {
     try {
-      const updated = await engineStore.switchEngine(eng);
-      activeEngine = updated;
+      await engineStore.switchEngine(eng);
       if (engineStore.envStatus) {
         envStatus = engineStore.envStatus;
       }
@@ -233,22 +224,19 @@
   }
 
   onMount(async () => {
-    // 0. Initialize theme & dynamic app version
+    // 0. Initialize theme & dynamic app version, and kick off engine/prompts concurrently
     themeManager.init();
     setupNotificationActionListener();
     getAppVersion().then((ver) => {
       if (ver) appVersion = ver;
     });
-    refreshActiveEngine();
+    const engineReady = refreshActiveEngine();
+    const promptsPromise = invoke<PromptTemplate[]>("get_prompts").catch((e) => {
+      console.error("Failed to load prompt templates:", e);
+      return [] as PromptTemplate[];
+    });
 
-    // 1. Check Gemini environment status
-    try {
-      envStatus = await invoke<GeminiEnvStatus>("check_gemini_env");
-    } catch (e) {
-      console.warn("Could not check gemini environment:", e);
-    }
-
-    // 2. Load Workspaces
+    // 1. Load Workspaces (without blocking first workspace paint on CLI env probes)
     try {
       workspaces = await invoke<Workspace[]>("get_workspaces");
       if (workspaces.length > 0) {
@@ -268,480 +256,11 @@
       console.error("Failed to load workspaces:", e);
     }
 
-    // 3. Load Templates
-    try {
-      promptTemplates = await invoke<PromptTemplate[]>("get_prompts");
-    } catch (e) {
-      console.error("Failed to load prompt templates:", e);
-    }
+    const [, loadedPrompts] = await Promise.all([engineReady, promptsPromise]);
+    promptTemplates = loadedPrompts;
 
-    // 4. Listen to Tauri backend ACP events
-    unlistenChunk = await listen<{ session_id: string; delta: string; is_done: boolean; reset?: boolean }>(
-      "acp-chunk",
-      (event) => {
-        const { session_id, delta, is_done, reset } = event.payload;
-        if (!session_id) return;
-
-        if (!streamStates[session_id]) {
-          streamStates[session_id] = {
-            streamingText: "",
-            isStreaming: true,
-            toolPermission: null,
-          };
-        }
-
-        // When a turn is canceled due to mid-flight steering, ignore ONLY the cancellation completion event
-        if (streamStates[session_id].isSteering && is_done) {
-          const isCancellation = (delta || "").includes("*(Prompt cancelled)*") || (streamStates[session_id]?.streamingText || "").includes("*(Prompt cancelled)*");
-          if (isCancellation) {
-            streamStates[session_id].isSteering = false;
-            streamStates[session_id].isStreaming = true;
-            return;
-          }
-          // Genuine completion of the steering turn
-          streamStates[session_id].isSteering = false;
-        }
-
-        let cleanDelta = delta || "";
-        if (cleanDelta.includes("*(Prompt cancelled)*") && (streamStates[session_id]?.steeringHints?.length || streamStates[session_id]?.isSteering)) {
-          cleanDelta = "";
-        }
-        if (cleanDelta.includes("[MODE_UPDATE]")) {
-          cleanDelta = cleanDelta.replace(/\[MODE_UPDATE\]\s*[a-zA-Z0-9_]*/g, "");
-        }
-
-        if (reset) {
-          Object.assign(streamStates[session_id], pauseThinkingSegment(streamStates[session_id], Date.now()));
-          streamStates[session_id].streamingText = cleanDelta;
-          streamStates[session_id].retryNotice = undefined;
-        } else if (cleanDelta) {
-          Object.assign(streamStates[session_id], pauseThinkingSegment(streamStates[session_id], Date.now()));
-          streamStates[session_id].retryNotice = undefined;
-          const current = streamStates[session_id].streamingText;
-          if (!current) {
-            streamStates[session_id].streamingText = cleanDelta;
-          } else if (cleanDelta.startsWith(current)) {
-            // Full replacement if cleanDelta is the full accumulated response
-            streamStates[session_id].streamingText = cleanDelta;
-          } else if (!current.endsWith(cleanDelta)) {
-            streamStates[session_id].streamingText += cleanDelta;
-          }
-        }
-        streamStates[session_id].isStreaming = !is_done;
-
-        if (is_done) {
-          finishStreamingForSession(session_id);
-        }
-      }
-    );
-
-    unlistenModeUpdate = await listen<{ sessionId?: string; mode?: string }>(
-      "acp-mode-update",
-      (event) => {
-        const mode = event.payload?.mode;
-        if (mode && activeWorkspace) {
-          const normalizedMode: ApprovalMode =
-            mode === "autoEdit" || mode === "accept-edits" ? "auto_edit" :
-            mode === "auto" ? "auto" :
-            mode === "yolo" ? "yolo" :
-            mode === "plan" ? "plan" : "default";
-          if (activeWorkspace.approval_mode !== normalizedMode) {
-            activeWorkspace = { ...activeWorkspace, approval_mode: normalizedMode };
-          }
-        }
-      }
-    );
-
-    unlistenTool = await listen<ToolPermissionPayload>(
-      "acp-tool-permission",
-      async (event) => {
-        const payload = event.payload;
-        const sessionId = payload.session_id;
-        const toolNameLower = (payload.tool_name || "").toLowerCase();
-        const isAskQuestion =
-          toolNameLower.includes("askquestion") ||
-          toolNameLower.includes("ask_question") ||
-          (Array.isArray(payload.questions) && payload.questions.length > 0);
-
-        // Resolve effective approval mode specifically for the target session's workspace
-        const targetSession = sessions.find((s) => s.id === sessionId);
-        const targetWorkspace = targetSession
-          ? workspaces.find((w) => w.id === targetSession.workspace_id)
-          : activeWorkspace;
-        const targetApprovalMode: ApprovalMode = targetWorkspace?.approval_mode || approvalMode || "default";
-
-        // 1. YOLO Mode: Auto-approve all tools immediately without showing permission prompt (except AskQuestion)
-        if (targetApprovalMode === "yolo" && !isAskQuestion) {
-          try {
-            await invoke("respond_tool_permission", {
-              requestId: payload.request_id,
-              allowed: true,
-            });
-          } catch (e) {
-            console.error("Failed to auto-approve tool in YOLO mode:", e);
-          }
-          return;
-        }
-
-        // 2. Auto-Edit Mode: Auto-approve safe workspace inspection and normal edits,
-        // respecting ACP autoReview escalations, Ask/force_ask reasons, and sensitive config paths.
-        if (targetApprovalMode === "auto_edit" && shouldAutoApproveInAutoEdit(payload)) {
-          try {
-            await invoke("respond_tool_permission", {
-              requestId: payload.request_id,
-              allowed: true,
-            });
-          } catch (e) {
-            console.error("Failed to auto-approve safe tool in auto_edit mode:", e);
-          }
-          return;
-        }
-
-        // 3. Ask Mode (default), Sandboxed Auto escalations, AskQuestion, or unsafe command: queue interactive UI prompt
-        if (sessionId) {
-          if (!streamStates[sessionId]) {
-            streamStates[sessionId] = {
-              streamingText: "",
-              isStreaming: true,
-              toolPermission: null,
-              toolPermissionQueue: [],
-            };
-          }
-          const existingQueue =
-            streamStates[sessionId].toolPermissionQueue ||
-            (streamStates[sessionId].toolPermission ? [streamStates[sessionId].toolPermission!] : []);
-          const nextQueue = [...existingQueue, payload];
-          streamStates[sessionId].toolPermissionQueue = nextQueue;
-          streamStates[sessionId].toolPermission = nextQueue[0];
-          streamStates = { ...streamStates };
-          notifyBackgroundTaskComplete(
-            isAskQuestion ? "Agent Question" : "Action Required",
-            isAskQuestion
-              ? `Agent has a question: ${payload.title || payload.tool_name}`
-              : `Agent is requesting permission for: ${payload.tool_name || "Tool execution"}`
-          );
-        }
-      }
-    );
-
-    unlistenToolCall = await listen<ToolCallPayload>(
-      "acp-tool-call",
-      (event) => {
-        const payload = event.payload;
-        const sessionId = payload.session_id;
-        if (!sessionId) return;
-
-        if (!streamStates[sessionId]) {
-          streamStates[sessionId] = {
-            streamingText: "",
-            isStreaming: true,
-            toolPermission: null,
-            toolCalls: [],
-          };
-        }
-
-        if (!streamStates[sessionId].toolCalls) {
-          streamStates[sessionId].toolCalls = [];
-        }
-
-        const list = streamStates[sessionId].toolCalls!;
-        let existingIdx = -1;
-        if (payload.tool_call_id && payload.tool_call_id !== "tool") {
-          existingIdx = list.findIndex((t) => t.id === payload.tool_call_id);
-        }
-        // Fallback: If tool_call_id is generic or not found by exact ID,
-        // and this update is an outcome (completed or failed), match the most recent in-progress step!
-        if (existingIdx < 0 && (payload.status === "completed" || payload.status === "failed")) {
-          existingIdx = list.findLastIndex((t) => t.status === "in_progress" || t.status === "pending");
-        }
-        if (existingIdx < 0 && payload.tool_call_id === "tool") {
-          existingIdx = list.findIndex((t) => t.id === "tool");
-        }
-
-        const now = Date.now();
-        if (existingIdx >= 0) {
-          const prev = list[existingIdx];
-          const duration = prev.created_at ? now - new Date(prev.created_at).getTime() : undefined;
-          list[existingIdx] = {
-            ...prev,
-            status: payload.status as any,
-            title: payload.title || prev.title,
-            tool_name: payload.tool_name || prev.tool_name,
-            summary: payload.summary || prev.summary,
-            error: payload.error || prev.error,
-            raw_output: payload.raw_output || prev.raw_output,
-            parameters: payload.parameters || prev.parameters,
-            duration_ms: duration ?? prev.duration_ms,
-            auto_review: payload.auto_review ?? prev.auto_review,
-          };
-        } else {
-          list.push({
-            id: payload.tool_call_id || `tool-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-            title: payload.title || payload.tool_name || "Task Step",
-            tool_name: payload.tool_name || payload.title || "tool",
-            summary: payload.summary,
-            status: payload.status as any,
-            error: payload.error,
-            raw_output: payload.raw_output,
-            parameters: payload.parameters,
-            created_at: new Date(now).toISOString(),
-            auto_review: payload.auto_review,
-          });
-        }
-        streamStates[sessionId].toolCalls = [...list];
-        Object.assign(streamStates[sessionId], pauseThinkingSegment(streamStates[sessionId], now));
-        streamStates[sessionId].retryNotice = undefined;
-        streamStates = { ...streamStates };
-
-        // Auto-refresh Git Changes & Workspace Explorer when mutating tools complete
-        if (payload.status === "completed") {
-          const tName = (payload.tool_name || payload.title || "").toLowerCase();
-          if (
-            tName.includes("write") ||
-            tName.includes("edit") ||
-            tName.includes("patch") ||
-            tName.includes("create") ||
-            tName.includes("delete") ||
-            tName.includes("terminal")
-          ) {
-            solutionExplorerRef?.refreshGitStatus();
-            solutionExplorerRef?.refreshTree(true);
-          }
-        }
-      }
-    );
-
-    unlistenError = await listen<any>("acp-error", (event) => {
-      const payload = event.payload;
-      const friendlyMsg =
-        payload?.friendlyMessage ||
-        payload?.error?.message ||
-        payload?.message ||
-        JSON.stringify(payload || "");
-      const targetSid =
-        payload?.sessionId ||
-        payload?.session_id ||
-        (activeSessionId && streamStates[activeSessionId]?.isStreaming
-          ? activeSessionId
-          : Object.keys(streamStates).find((id) => streamStates[id]?.isStreaming)) ||
-        activeSessionId;
-
-      if (String(friendlyMsg).toLowerCase().includes("cancel")) {
-        console.warn("Ignored cancellation signal:", payload);
-        if (targetSid) {
-          finishStreamingForSession(targetSid);
-        }
-        return;
-      }
-      console.error("ACP Error:", payload);
-      if (targetSid) {
-        const notice = parseAcpErrorNotice(payload);
-        sessionErrorNotices = { ...sessionErrorNotices, [targetSid]: notice };
-        if (streamStates[targetSid]) {
-          streamStates[targetSid].errorNotice = notice;
-          streamStates[targetSid].streamingText += `\n\n> ⚠️ **Error:** ${friendlyMsg}`;
-        }
-        finishStreamingForSession(targetSid);
-      }
-    });
-
-    unlistenStderr = await listen<string>("acp-stderr", (event) => {
-      const line = event.payload;
-      if (!line) return;
-      const lineLower = line.toLowerCase();
-      if (
-        line.includes("Retrying with backoff") ||
-        line.includes("503") ||
-        line.includes("429") ||
-        line.includes("high demand") ||
-        lineLower.includes("cooling down") ||
-        lineLower.includes("rate limit")
-      ) {
-        const sid =
-          (activeSessionId && streamStates[activeSessionId]?.isStreaming
-            ? activeSessionId
-            : Object.keys(streamStates).find((id) => streamStates[id]?.isStreaming)) ||
-          activeSessionId;
-        if (sid && streamStates[sid] && streamStates[sid].isStreaming) {
-          const secondsMatch = line.match(/(?:cooling down for|cooldown:?|wait(?:ing)? for|in)\s*(\d+)\s*s/i);
-          const seconds = secondsMatch ? secondsMatch[1] : null;
-
-          const noticeMsg = seconds
-            ? `\n\n> ⏳ **Rate limit reached (429)** — Cooling down for **${seconds}s** before retrying...\n\n`
-            : `\n\n> ⏳ *Model is currently experiencing high demand / rate limits (429), retrying with backoff...*\n\n`;
-
-          if (
-            !streamStates[sid].streamingText.includes("high demand, retrying") &&
-            !streamStates[sid].streamingText.includes("Rate limit reached")
-          ) {
-            streamStates[sid].streamingText += noticeMsg;
-          }
-        }
-      }
-    });
-
-    unlistenAvailableCommands = await listen<{ sessionId?: string; commands?: DynamicAcpCommand[] }>(
-      "acp-available-commands",
-      (event) => {
-        if (Array.isArray(event.payload?.commands)) {
-          dynamicCommands = event.payload.commands;
-        }
-      }
-    );
-
-    unlistenThought = await listen<{ sessionId: string; delta: string }>(
-      "acp-thought-chunk",
-      (event) => {
-        const sid = event.payload?.sessionId;
-        const delta = event.payload?.delta;
-        if (!sid || !delta) return;
-        if (!streamStates[sid]) {
-          streamStates[sid] = {
-            streamingText: "",
-            isStreaming: true,
-            toolPermission: null,
-          };
-        }
-        streamStates[sid].retryNotice = undefined;
-        Object.assign(streamStates[sid], beginThinkingSegment(streamStates[sid], Date.now()));
-        streamStates[sid].thoughtText = (streamStates[sid].thoughtText || "") + delta;
-        streamStates = { ...streamStates };
-      }
-    );
-
-    unlistenRetryNotice = await listen<{ sessionId: string; message: string }>(
-      "acp-retry-notice",
-      (event) => {
-        const sid = event.payload?.sessionId;
-        const msg = event.payload?.message?.trim();
-        if (!sid || !msg) return;
-        if (!streamStates[sid]) {
-          streamStates[sid] = {
-            streamingText: "",
-            isStreaming: true,
-            toolPermission: null,
-          };
-        }
-        streamStates[sid].retryNotice = msg;
-        streamStates = { ...streamStates };
-      }
-    );
-
-    unlistenUsage = await listen<{ sessionId: string; usedTokens: number; contextWindow: number; percentage: number }>(
-      "acp-usage-update",
-      (event) => {
-        const sid = event.payload?.sessionId;
-        if (!sid) return;
-        const stats = mergeContextUsage(sessionContextUsage[sid], event.payload);
-        sessionContextUsage[sid] = stats;
-        sessionContextUsage = { ...sessionContextUsage };
-        if (streamStates[sid]) {
-          streamStates[sid].contextUsage = stats;
-        }
-      }
-    );
-
-    unlistenTurnUsage = await listen<{
-      sessionId: string;
-      inputTokens: number;
-      outputTokens: number;
-      cachedReadTokens?: number;
-      thoughtTokens?: number;
-      totalTokens: number;
-    }>(
-      "acp-turn-usage",
-      (event) => {
-        const sid = event.payload?.sessionId;
-        if (!sid) return;
-        const turnUsage: TurnUsageStats = {
-          inputTokens: event.payload.inputTokens || 0,
-          outputTokens: event.payload.outputTokens || 0,
-          cachedReadTokens: event.payload.cachedReadTokens || 0,
-          thoughtTokens: event.payload.thoughtTokens || 0,
-          totalTokens: event.payload.totalTokens || 0,
-        };
-        const stats = mergeTurnUsage(sessionContextUsage[sid], turnUsage);
-        sessionContextUsage[sid] = stats;
-        sessionContextUsage = { ...sessionContextUsage };
-        if (streamStates[sid]) {
-          streamStates[sid].contextUsage = stats;
-        }
-      }
-    );
-
-    unlistenSessionInfo = await listen<{ sessionId: string; title?: string }>(
-      "acp-session-info-update",
-      (event) => {
-        const sid = event.payload?.sessionId;
-        const newTitle = event.payload?.title?.trim();
-        if (!sid || !newTitle) return;
-        sessions = sessions.map((s) => (s.id === sid ? { ...s, title: newTitle } : s));
-      }
-    );
-
-    unlistenPlanUpdate = await listen<{ sessionId: string; entries?: any[] }>(
-      "acp-plan-update",
-      (event) => {
-        const sid = event.payload?.sessionId;
-        if (!sid) return;
-        const normalized = normalizeAcpPlanEntries(event.payload?.entries);
-        if (normalized.length > 0 && streamStates[sid]) {
-          streamStates[sid].planSteps = normalized;
-          streamStates = { ...streamStates };
-        }
-      }
-    );
-
-    unlistenSessionReset = await listen<{ sessionId: string; reason?: string; seededHistory?: boolean; message?: string }>(
-      "acp-session-reset",
-      (event) => {
-        const sid = event.payload?.sessionId;
-        const msg = event.payload?.message?.trim();
-        if (!sid || !msg) return;
-        sessionResetNotices = { ...sessionResetNotices, [sid]: msg };
-      }
-    );
-
-    // 4.4. ACP Session Limit Reached (1M Token Context Ceiling)
-    try {
-      unlistenLimitReached = await listen<{ sessionId: string; stopReason: string }>(
-        "acp-session-limit-reached",
-        async (event) => {
-          const exhaustedId = event.payload?.sessionId;
-          if (!exhaustedId) return;
-
-          try {
-            const res = await invoke<ContinuationResult>("create_continuation_session", {
-              exhaustedSessionId: exhaustedId,
-              workspacePath: activeWorkspace?.path,
-            });
-
-            // Update sessions immutably and switch to new session
-            sessions = [res.newSession, ...sessions];
-            activeSessionId = res.newSession.id;
-            messages = [res.continuationMessage];
-
-            await invoke("show_toast_notification", {
-              title: "Context Ceiling Reached (1M Tokens)",
-              body: `Seamlessly continued "${res.newSession.title}" with summarized state.`,
-            }).catch(() => {});
-          } catch (err) {
-            console.error("Failed to automatically continue session", err);
-          }
-        }
-      );
-    } catch (e) {
-      console.warn("Could not setup acp-session-limit-reached listener:", e);
-    }
-
-    // 4.5. Instant Debug Doctor (Global OS Hotkey Ctrl+Alt+D & Window Focus)
-    try {
-      unlistenDebugDoctor = await listen("instant-debug-doctor", () => {
-        checkClipboardForDebugError(true);
-      });
-    } catch (e) {
-      console.warn("Could not setup instant-debug-doctor event listener:", e);
-    }
+    // 4. Listen to Tauri backend ACP events & Debug Doctor hotkeys
+    await acpBridge.start();
     window.addEventListener("focus", handleWindowFocus);
 
     window.addEventListener("keydown", handleGlobalShortcuts);
@@ -753,90 +272,32 @@
     }, 3000);
   });
 
+  let lastWindowFocusAt = 0;
+  const WINDOW_FOCUS_COOLDOWN_MS = 1500;
+
   function handleWindowFocus() {
-    checkClipboardForDebugError(false);
+    const now = Date.now();
+    if (now - lastWindowFocusAt < WINDOW_FOCUS_COOLDOWN_MS) {
+      return;
+    }
+    lastWindowFocusAt = now;
+    debugDoctorStore.checkClipboard(false, activeWorkspace?.path);
     solutionExplorerRef?.refreshGitStatus();
     solutionExplorerRef?.refreshTree(true);
   }
 
-  async function checkClipboardForDebugError(force = false) {
-    let clipText = "";
-    try {
-      clipText = await invoke<string>("get_clipboard_text");
-    } catch {
-      try {
-        if (typeof navigator !== "undefined" && navigator.clipboard) {
-          clipText = await navigator.clipboard.readText();
-        }
-      } catch {}
-    }
-
-    if (!clipText || !clipText.trim()) {
-      if (force) {
-        await dialogManager.alert(
-          "No debug exception or stack trace detected on the clipboard.\n\nIn Visual Studio, click 'Copy details' on the Exception Helper dialog (or copy a stack trace from the Output window), then click Debug Doctor or press Ctrl+Alt+D.",
-          "Debug Doctor"
-        );
-      }
-      return;
-    }
-
-    const parsed = parseDebugError(clipText);
-    if (!parsed) {
-      if (force) {
-        await dialogManager.alert(
-          "The clipboard does not contain a recognized exception or stack trace.\n\nIn Visual Studio, click 'Copy details' on the Exception Helper dialog to copy the structured exception payload.",
-          "Debug Doctor"
-        );
-      }
-      return;
-    }
-
-    const signature = `${parsed.exceptionType}:${parsed.filePath || ""}:${parsed.lineNumber || ""}`;
-    if (!force && signature === dismissedErrorSignature) {
-      return;
-    }
-
-    await loadAndDisplayDebugError(parsed);
-  }
-
-  async function loadAndDisplayDebugError(parsed: ParsedDebugError) {
-    activeDebugError = parsed;
-    activeFileSnippet = null;
-
-    if (parsed.filePath && parsed.lineNumber) {
-      try {
-        const snippet = await invoke<FileSnippetResult>("read_file_snippet", {
-          filePath: parsed.filePath,
-          targetLine: parsed.lineNumber,
-          contextLines: 15,
-          workspacePath: activeWorkspace?.path,
-        });
-        activeFileSnippet = snippet;
-      } catch (e) {
-        console.warn("Failed to load source snippet for debug exception:", e);
-      }
-    }
-  }
-
   function handleDiagnoseDebugError(prompt: string) {
-    activeDebugError = null;
-    activeFileSnippet = null;
+    debugDoctorStore.clear();
     handleSendPrompt(prompt);
   }
 
   function handlePrefillDebugError(prompt: string) {
-    activeDebugError = null;
-    activeFileSnippet = null;
+    debugDoctorStore.clear();
     window.dispatchEvent(new CustomEvent("gemini-prefill-prompt", { detail: prompt }));
   }
 
   function handleDismissDebugError() {
-    if (activeDebugError) {
-      dismissedErrorSignature = `${activeDebugError.exceptionType}:${activeDebugError.filePath || ""}:${activeDebugError.lineNumber || ""}`;
-    }
-    activeDebugError = null;
-    activeFileSnippet = null;
+    debugDoctorStore.dismiss();
   }
 
   function handleVsMessage(event: MessageEvent) {
@@ -847,10 +308,7 @@
       if (payload.action === "auto_prompt" && payload.prompt) {
         handleSendPrompt(payload.prompt);
       } else if (payload.action === "selection_context" && payload.context) {
-        const ctx = payload.context;
-        const note = ctx.SelectedText
-          ? `Selected code from ${ctx.FileName} (lines ${ctx.StartLine}-${ctx.EndLine}):\n\`\`\`${ctx.Language || ""}\n${ctx.SelectedText}\n\`\`\`\n`
-          : `Active file: ${ctx.FileName}\n`;
+        const note = debugDoctorStore.formatVsSelectionPrompt(payload.context);
         window.dispatchEvent(new CustomEvent("gemini-prefill-prompt", { detail: note }));
       }
     }
@@ -883,24 +341,7 @@
   }
 
   onDestroy(() => {
-    if (unlistenChunk) unlistenChunk();
-    if (unlistenTool) unlistenTool();
-    if (unlistenToolCall) unlistenToolCall();
-    if (unlistenError) unlistenError();
-    if (unlistenModeUpdate) unlistenModeUpdate();
-    if (unlistenStderr) unlistenStderr();
-    if (unlistenDebugDoctor) unlistenDebugDoctor();
-    if (unlistenLimitReached) unlistenLimitReached();
-    if (unlistenSteer) (unlistenSteer as any)();
-    if (unlistenRewind) (unlistenRewind as any)();
-    if (unlistenAvailableCommands) unlistenAvailableCommands();
-    if (unlistenThought) unlistenThought();
-    if (unlistenUsage) unlistenUsage();
-    if (unlistenTurnUsage) unlistenTurnUsage();
-    if (unlistenSessionInfo) unlistenSessionInfo();
-    if (unlistenPlanUpdate) unlistenPlanUpdate();
-    if (unlistenSessionReset) unlistenSessionReset();
-    if (unlistenRetryNotice) unlistenRetryNotice();
+    acpBridge.dispose();
     window.removeEventListener("focus", handleWindowFocus);
     window.removeEventListener("keydown", handleGlobalShortcuts);
     window.removeEventListener("message", handleVsMessage);
@@ -936,7 +377,7 @@
       showSolutionExplorer = !showSolutionExplorer;
     } else if ((e.ctrlKey || e.metaKey) && e.altKey && (e.key === "d" || e.key === "D")) {
       e.preventDefault();
-      checkClipboardForDebugError(true);
+      debugDoctorStore.checkClipboard(true, activeWorkspace?.path);
     } else if ((e.ctrlKey || e.metaKey) && e.key === ";") {
       e.preventDefault();
       if (!showSolutionExplorer) showSolutionExplorer = true;
@@ -981,8 +422,10 @@
         console.warn("Failed to persist last workspace id:", e);
       }
     }
-    await loadSessionsForWorkspace(ws.id);
-    await loadWorkspaceFiles(ws.id);
+    await Promise.all([
+      loadSessionsForWorkspace(ws.id),
+      loadWorkspaceFiles(ws.id),
+    ]);
   }
 
   function loadSessionMilestones(sessionId: string) {
@@ -1050,13 +493,38 @@
       isDestructive: true,
     });
     if (!confirmed) return;
+
+    const sessionMessageIds =
+      activeSessionId === session.id
+        ? messages.map((m) => m.id)
+        : (await invoke<Message[]>("get_messages", { sessionId: session.id }).catch(() => [])).map((m) => m.id);
+
     await invoke("delete_session", { sessionId: session.id });
-    delete pendingUserMessages[session.id];
-    delete sessionContextUsage[session.id];
-    sessionContextUsage = { ...sessionContextUsage };
-    try {
-      localStorage.removeItem(`gemini_msg_milestones_${session.id}`);
-    } catch {}
+
+    const cleaned = pruneSessionRecords(
+      {
+        pendingUserMessages,
+        sessionContextUsage,
+        sessionResetNotices,
+        sessionErrorNotices,
+        sessionQueuedPrompts,
+        streamStates,
+        messageThoughts,
+        messageMilestones,
+      },
+      session.id,
+      sessionMessageIds
+    );
+    pendingUserMessages = cleaned.pendingUserMessages;
+    sessionContextUsage = cleaned.sessionContextUsage;
+    sessionResetNotices = cleaned.sessionResetNotices;
+    sessionErrorNotices = cleaned.sessionErrorNotices;
+    sessionQueuedPrompts = cleaned.sessionQueuedPrompts;
+    streamStates = cleaned.streamStates;
+    messageThoughts = cleaned.messageThoughts;
+    messageMilestones = cleaned.messageMilestones;
+    clearLocalSessionMilestones(session.id);
+
     sessions = sessions.filter((s) => s.id !== session.id);
     if (activeSessionId === session.id) {
       if (sessions.length > 0) {
@@ -1598,13 +1066,13 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
       onToggleSidebar={() => (showSidebar = !showSidebar)}
       bind:showTerminalDrawer
       bind:showSolutionExplorer
-      {activeDebugError}
-      {activeFileSnippet}
+      activeDebugError={debugDoctorStore.activeError}
+      activeFileSnippet={debugDoctorStore.activeFileSnippet}
       onDiagnoseDebugError={handleDiagnoseDebugError}
       onPrefillDebugError={handlePrefillDebugError}
       onDismissDebugError={handleDismissDebugError}
-      onTriggerDebugDoctor={() => checkClipboardForDebugError(true)}
-      onDebugErrorDetected={(err) => loadAndDisplayDebugError(err)}
+      onTriggerDebugDoctor={() => debugDoctorStore.checkClipboard(true, activeWorkspace?.path)}
+      onDebugErrorDetected={(err) => debugDoctorStore.loadError(err, activeWorkspace?.path)}
       onSendPrompt={handleSendPrompt}
       onCancelPrompt={handleCancelPrompt}
       onSteerPrompt={handleSteerPrompt}
@@ -1645,13 +1113,19 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
         return false;
       }}
     />
-    <RewindModal
-    workspace={activeWorkspace}
-    session={activeSession}
-    {messages}
-    selectedMessageId={rewindTargetMessageId}
-    onRewound={handleRewound}
-  />
+    {#if modalManager.isOpen("rewind")}
+      {#await import("$lib/components/RewindModal.svelte") then { default: RewindModal }}
+        <RewindModal
+          isOpen={true}
+          workspace={activeWorkspace}
+          session={activeSession}
+          {messages}
+          selectedMessageId={rewindTargetMessageId}
+          onClose={() => modalManager.close()}
+          onRewound={handleRewound}
+        />
+      {/await}
+    {/if}
 </div>
 
   <!-- Right Visual Studio 2022 Workspace Explorer -->
@@ -1686,100 +1160,136 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
     }}
   />
 
-  <!-- Modals Consolidated with modalManager -->
-  <SearchModal
-    isOpen={modalManager.isOpen("search")}
-    onClose={() => modalManager.close()}
-    onSearch={handleSearch}
-    onSelectResult={async (res) => {
-      const foundSession = sessions.find((s) => s.id === res.session_id);
-      if (foundSession) {
-        await selectSession(foundSession);
-      }
-    }}
-  />
+  <!-- Modals Consolidated with modalManager (lazy-loaded chunks) -->
+  {#if modalManager.isOpen("search")}
+    {#await import("$lib/components/SearchModal.svelte") then { default: SearchModal }}
+      <SearchModal
+        isOpen={true}
+        onClose={() => modalManager.close()}
+        onSearch={handleSearch}
+        onSelectResult={async (res) => {
+          const foundSession = sessions.find((s) => s.id === res.session_id);
+          if (foundSession) {
+            await selectSession(foundSession);
+          }
+        }}
+      />
+    {/await}
+  {/if}
 
-  <WorkspaceModal
-    isOpen={modalManager.isOpen("workspace")}
-    {activeWorkspace}
-    {workspaces}
-    {activeEngine}
-    onClose={() => modalManager.close()}
-    onSaveWorkspace={handleSaveWorkspace}
-    onDeleteWorkspace={handleDeleteWorkspace}
-  />
+  {#if modalManager.isOpen("workspace")}
+    {#await import("$lib/components/WorkspaceModal.svelte") then { default: WorkspaceModal }}
+      <WorkspaceModal
+        isOpen={true}
+        {activeWorkspace}
+        {workspaces}
+        {activeEngine}
+        onClose={() => modalManager.close()}
+        onSaveWorkspace={handleSaveWorkspace}
+        onDeleteWorkspace={handleDeleteWorkspace}
+      />
+    {/await}
+  {/if}
 
-  <TemplatesModal
-    isOpen={modalManager.isOpen("templates")}
-    templates={promptTemplates}
-    onClose={() => modalManager.close()}
-    onSelectTemplate={(prompt) => {
-      handleSendPrompt(prompt);
-    }}
-  />
+  {#if modalManager.isOpen("templates")}
+    {#await import("$lib/components/TemplatesModal.svelte") then { default: TemplatesModal }}
+      <TemplatesModal
+        isOpen={true}
+        templates={promptTemplates}
+        onClose={() => modalManager.close()}
+        onSelectTemplate={(prompt) => {
+          handleSendPrompt(prompt);
+        }}
+      />
+    {/await}
+  {/if}
 
-  <ThemeModal
-    isOpen={modalManager.isOpen("theme")}
-    onClose={() => modalManager.close()}
-  />
+  {#if modalManager.isOpen("theme")}
+    {#await import("$lib/components/ThemeModal.svelte") then { default: ThemeModal }}
+      <ThemeModal
+        isOpen={true}
+        onClose={() => modalManager.close()}
+      />
+    {/await}
+  {/if}
 
-  <McpModal
-    isOpen={modalManager.isOpen("mcp")}
-    {activeWorkspace}
-    {activeEngine}
-    onClose={() => modalManager.close()}
-  />
+  {#if modalManager.isOpen("mcp")}
+    {#await import("$lib/components/McpModal.svelte") then { default: McpModal }}
+      <McpModal
+        isOpen={true}
+        {activeWorkspace}
+        {activeEngine}
+        onClose={() => modalManager.close()}
+      />
+    {/await}
+  {/if}
 
-  <PluginsModal
-    isOpen={modalManager.isOpen("plugins")}
-    {activeEngine}
-    onClose={() => modalManager.close()}
-  />
+  {#if modalManager.isOpen("plugins")}
+    {#await import("$lib/components/PluginsModal.svelte") then { default: PluginsModal }}
+      <PluginsModal
+        isOpen={true}
+        {activeEngine}
+        onClose={() => modalManager.close()}
+      />
+    {/await}
+  {/if}
 
-  <CliSetupModal
-    isOpen={modalManager.isOpen("cli-setup")}
-    {envStatus}
-    {activeWorkspace}
-    onClose={() => {
-      modalManager.close();
-      refreshActiveEngine();
-    }}
-    onEnvStatusUpdated={(newStatus) => {
-      envStatus = newStatus;
-    }}
-  />
+  {#if modalManager.isOpen("cli-setup")}
+    {#await import("$lib/components/CliSetupModal.svelte") then { default: CliSetupModal }}
+      <CliSetupModal
+        isOpen={true}
+        {envStatus}
+        {activeWorkspace}
+        onClose={() => {
+          modalManager.close();
+          refreshActiveEngine();
+        }}
+        onEnvStatusUpdated={(newStatus) => {
+          envStatus = newStatus;
+        }}
+      />
+    {/await}
+  {/if}
 
-  <CliSettingsModal
-    isOpen={modalManager.isOpen("cli-settings")}
-    onClose={() => {
-      modalManager.close();
-      refreshActiveEngine();
-    }}
-  />
+  {#if modalManager.isOpen("cli-settings")}
+    {#await import("$lib/components/CliSettingsModal.svelte") then { default: CliSettingsModal }}
+      <CliSettingsModal
+        isOpen={true}
+        onClose={() => {
+          modalManager.close();
+          refreshActiveEngine();
+        }}
+      />
+    {/await}
+  {/if}
 
-  <CommandPaletteModal
-    isOpen={modalManager.isOpen("palette")}
-    {workspaces}
-    {activeWorkspace}
-    {sessions}
-    {activeSessionId}
-    {activeEngine}
-    onClose={() => modalManager.close()}
-    onSelectWorkspace={selectWorkspace}
-    onSelectSession={selectSession}
-    onNewSession={handleNewSession}
-    onSwitchEngine={handleSwitchEngine}
-    onOpenTerminal={() => (showTerminalDrawer = true)}
-    onOpenGitChanges={() => {
-      showSolutionExplorer = true;
-      setTimeout(() => solutionExplorerRef?.switchTab("git"), 50);
-    }}
-    onOpenDebugDoctor={() => checkClipboardForDebugError(true)}
-    onOpenMcp={() => modalManager.open("mcp")}
-    onOpenPlugins={() => modalManager.open("plugins")}
-    onOpenCliSettings={() => modalManager.open("cli-settings")}
-    onOpenCliSetup={() => modalManager.open("cli-setup")}
-    onOpenTheme={() => modalManager.open("theme")}
-    onTriggerCompress={() => handleSendPrompt("/compact")}
-  />
+  {#if modalManager.isOpen("palette")}
+    {#await import("$lib/components/CommandPaletteModal.svelte") then { default: CommandPaletteModal }}
+      <CommandPaletteModal
+        isOpen={true}
+        {workspaces}
+        {activeWorkspace}
+        {sessions}
+        {activeSessionId}
+        {activeEngine}
+        onClose={() => modalManager.close()}
+        onSelectWorkspace={selectWorkspace}
+        onSelectSession={selectSession}
+        onNewSession={handleNewSession}
+        onSwitchEngine={handleSwitchEngine}
+        onOpenTerminal={() => (showTerminalDrawer = true)}
+        onOpenGitChanges={() => {
+          showSolutionExplorer = true;
+          setTimeout(() => solutionExplorerRef?.switchTab("git"), 50);
+        }}
+        onOpenDebugDoctor={() => debugDoctorStore.checkClipboard(true, activeWorkspace?.path)}
+        onOpenMcp={() => modalManager.open("mcp")}
+        onOpenPlugins={() => modalManager.open("plugins")}
+        onOpenCliSettings={() => modalManager.open("cli-settings")}
+        onOpenCliSetup={() => modalManager.open("cli-setup")}
+        onOpenTheme={() => modalManager.open("theme")}
+        onTriggerCompress={() => handleSendPrompt("/compact")}
+      />
+    {/await}
+  {/if}
 </div>

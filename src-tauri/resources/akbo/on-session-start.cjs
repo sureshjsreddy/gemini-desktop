@@ -1,0 +1,220 @@
+#!/usr/bin/env node
+const fs = require('fs');
+const path = require('path');
+const { execFileSync, execSync } = require('child_process');
+
+function emitEmpty() {
+  process.stdout.write('{}');
+}
+
+function isSameDir(a, b) {
+  const ra = path.resolve(a);
+  const rb = path.resolve(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+function resolveProjectName(targetDir) {
+  const absTarget = path.resolve(targetDir);
+  let projectName = path.basename(absTarget);
+  if (fs.existsSync(absTarget)) {
+    try {
+      const gitRemote = execSync('git config --get remote.origin.url', {
+        cwd: absTarget,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 2000
+      }).toString().trim();
+      if (gitRemote) {
+        const match = gitRemote.match(/[:\/]([^\/:]+?)(\.git)?$/);
+        if (match && match[1]) return match[1];
+      }
+    } catch {}
+    try {
+      const topLevel = execSync('git rev-parse --show-toplevel', {
+        cwd: absTarget,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 2000
+      }).toString().trim();
+      if (topLevel) {
+        const topBase = path.basename(path.resolve(topLevel));
+        if (topBase) projectName = topBase;
+      }
+    } catch {}
+  }
+  return projectName && projectName !== '.' && projectName !== '..' ? projectName : 'root';
+}
+
+function quickMirrorLocalKnowledge(targetDir, targetPoolDir) {
+  try {
+    const localKDir = path.join(targetDir, 'knowledge');
+    if (!fs.existsSync(localKDir) || isSameDir(targetDir, targetPoolDir)) return;
+    const poolKDir = path.join(targetPoolDir, 'knowledge');
+    let hasPoolOnlyUnits = false;
+    if (fs.existsSync(poolKDir)) {
+      const scanPool = (dir, relBase = '') => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const rel = relBase ? path.join(relBase, entry.name) : entry.name;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) scanPool(full, rel);
+          else if (
+            entry.isFile() &&
+            (entry.name.endsWith('.yaml') || entry.name.endsWith('.yml')) &&
+            entry.name.toLowerCase() !== 'index.yaml' &&
+            !fs.existsSync(path.join(localKDir, rel))
+          ) {
+            hasPoolOnlyUnits = true;
+          }
+        }
+      };
+      scanPool(poolKDir);
+    }
+    const mirror = (srcDir, destDir, relBase = '') => {
+      fs.mkdirSync(destDir, { recursive: true });
+      for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+        const rel = relBase ? path.join(relBase, entry.name) : entry.name;
+        const srcPath = path.join(srcDir, entry.name);
+        const destPath = path.join(destDir, entry.name);
+        if (entry.isDirectory()) {
+          mirror(srcPath, destPath, rel);
+          continue;
+        }
+        if (!entry.isFile() || (!entry.name.endsWith('.yaml') && !entry.name.endsWith('.yml'))) continue;
+        if (rel.toLowerCase() === 'index.yaml' && fs.existsSync(destPath) && hasPoolOnlyUnits) continue;
+        let shouldCopy = !fs.existsSync(destPath);
+        if (!shouldCopy) {
+          try {
+            if (fs.statSync(srcPath).mtimeMs > fs.statSync(destPath).mtimeMs + 1) shouldCopy = true;
+          } catch {
+            shouldCopy = true;
+          }
+        }
+        if (shouldCopy) fs.copyFileSync(srcPath, destPath);
+      }
+    };
+    mirror(localKDir, poolKDir);
+  } catch {}
+}
+
+function main() {
+  let rawInput = '';
+  try {
+    rawInput = fs.readFileSync(0, 'utf-8');
+  } catch {
+    emitEmpty();
+    return;
+  }
+
+  if (!rawInput.trim()) {
+    emitEmpty();
+    return;
+  }
+
+  let payload = {};
+  try {
+    payload = JSON.parse(rawInput);
+  } catch {
+    emitEmpty();
+    return;
+  }
+
+  const rawWorkspace = (payload.workspacePaths && payload.workspacePaths[0]) || payload.cwd;
+  const resolvedPluginDir = path.resolve(process.env.PLUGIN_ROOT || path.join(__dirname, '..'));
+  if (!rawWorkspace || isSameDir(rawWorkspace, resolvedPluginDir) || !fs.existsSync(rawWorkspace)) {
+    emitEmpty();
+    return;
+  }
+
+  const workspacePath = path.resolve(rawWorkspace);
+  const cliWrapper = path.join(resolvedPluginDir, 'cli.cjs');
+
+  // Resolve local/global akbo-cli synchronously without ever calling npx during SessionStart
+  let localCliEntry = null;
+  try {
+    const pkgPath = path.join(workspacePath, 'package.json');
+    const wsCli = path.join(workspacePath, 'dist', 'cli.js');
+    if (fs.existsSync(pkgPath) && fs.existsSync(wsCli)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      if (pkg && pkg.name === 'akbo-cli') localCliEntry = wsCli;
+    }
+  } catch {}
+
+  if (!localCliEntry) {
+    const pluginCli = path.join(resolvedPluginDir, 'node_modules', 'akbo-cli', 'dist', 'cli.js');
+    if (fs.existsSync(pluginCli)) localCliEntry = pluginCli;
+  }
+
+  let globalBin = null;
+  if (!localCliEntry) {
+    try {
+      const checkCmd = process.platform === 'win32' ? 'where akbo' : 'which akbo';
+      const out = execSync(checkCmd, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).toString().trim();
+      if (out) globalBin = out.split(/\r?\n/)[0].trim();
+    } catch {}
+  }
+
+  const env = { ...process.env, AKBO_DISALLOW_DIRS: resolvedPluginDir };
+  let syncSummary = null;
+
+  if (localCliEntry) {
+    try {
+      const out = execFileSync(process.execPath, [localCliEntry, 'pool-sync', workspacePath, '-j'], {
+        cwd: workspacePath,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 5000,
+        env
+      }).toString().trim();
+      syncSummary = JSON.parse(out);
+    } catch {}
+  } else if (globalBin) {
+    try {
+      const out = execSync(`akbo pool-sync "${workspacePath}" -j`, {
+        cwd: workspacePath,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 5000,
+        env
+      }).toString().trim();
+      syncSummary = JSON.parse(out);
+    } catch {}
+  } else {
+    // Fast pure-Node fallback mirror without spawning npx
+    const userHome = process.env.USERPROFILE || process.env.HOME || '';
+    const cfgPath = path.join(userHome, '.gemini', 'config', 'akbo_pool.json');
+    let centralRoot = process.env.AKBO_CENTRAL_POOL_DIR || '';
+    if (!centralRoot && fs.existsSync(cfgPath)) {
+      try {
+        const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8').replace(/^\uFEFF/, ''));
+        if (cfg.centralPoolDir && cfg.centralPoolDir.trim()) centralRoot = cfg.centralPoolDir.trim();
+      } catch {}
+    }
+    if (!centralRoot) centralRoot = path.join(userHome, '.akb', 'central-pool');
+    const targetPool = path.join(path.resolve(centralRoot), 'projects', resolveProjectName(workspacePath));
+    quickMirrorLocalKnowledge(workspacePath, targetPool);
+    syncSummary = { poolDir: targetPool, writable: true, offlineBinaryMissing: true };
+  }
+
+  const poolNote = syncSummary && syncSummary.poolDir
+    ? ` (pool: ${syncSummary.poolDir}, writable: ${syncSummary.writable !== false}${syncSummary.writable === false && syncSummary.writeError ? ` [${syncSummary.writeError}]` : ''})`
+    : '';
+  const offlineHint = syncSummary && syncSummary.offlineBinaryMissing
+    ? ' Note: install akbo-cli@3.6.1 locally in Plugins -> AKBO for offline speed.'
+    : '';
+
+  const message =
+    `AKBO CLI fallback: node "${cliWrapper}" <cmd> "${workspacePath}"${poolNote}. ` +
+    `Use akbo_* MCP tools if present; otherwise activate skill "akbo" (skills/akbo/SKILL.md).${offlineHint}`;
+
+  process.stdout.write(JSON.stringify({
+    injectSteps: [
+      {
+        systemMessage: {
+          systemMessage: message
+        }
+      }
+    ]
+  }));
+}
+
+try {
+  main();
+} catch {
+  emitEmpty();
+}

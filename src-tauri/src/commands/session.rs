@@ -1,12 +1,10 @@
 use serde::{Deserialize, Serialize};
 use crate::acp_client::{handle_acp_line, StreamChunkPayload};
-use crate::engines::CliEngineAdapter;
 use crate::commands::AppState;
 use crate::database::Message;
 use chrono::Utc;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::Command;
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
@@ -24,16 +22,8 @@ pub fn resolve_git_context(prompt: &str, workspace_path: Option<&std::path::Path
         if !ws.exists() {
             return None;
         }
-        let mut cmd = Command::new("git");
-        cmd.args(args).current_dir(ws);
-
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
-
-        let out = cmd.output().ok()?;
+        let repo_root = crate::commands::git::resolve_git_workdir(ws);
+        let out = crate::commands::git::run_git_command(&repo_root, args).ok()?;
         if out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
             Some(s)
@@ -77,65 +67,114 @@ pub fn parse_additional_dirs(raw: Option<&str>) -> Vec<String> {
     crate::engines::parse_additional_dirs(raw)
 }
 
-/// Constructs CLI argument list including model selection, approval mode, and workspace flags for Gemini CLI.
-#[allow(dead_code)]
-pub fn build_gemini_extra_args(model: &str, approval_mode: &str) -> Vec<String> {
-    build_gemini_extra_args_with_options(model, approval_mode, false, None)
+struct AcpSessionCreateCtx<'a> {
+    active_engine: &'a str,
+    ws_path_str: &'a str,
+    active_mcp_servers: &'a [serde_json::Value],
+    supports_additional_dirs: bool,
+    additional_dirs: Option<&'a str>,
+    supports_system_prompt_append: bool,
+    system_prompt_text: Option<&'a str>,
 }
 
-/// Extended Gemini CLI argument builder supporting `--sandbox` and `--include-directories`.
-/// Never passes Antigravity-only flags such as `--effort` or `--agent`.
-#[allow(dead_code)]
-pub fn build_gemini_extra_args_with_options(
-    model: &str,
-    approval_mode: &str,
-    sandbox: bool,
-    additional_dirs: Option<&str>,
-) -> Vec<String> {
-    let mut args = crate::engines::GeminiEngineAdapter.build_acp_args(
-        model,
-        approval_mode,
-        None,
-        None,
-        sandbox,
-        additional_dirs,
+async fn create_new_acp_session(
+    state: &AppState,
+    local_session_id: &str,
+    ctx: &AcpSessionCreateCtx<'_>,
+) -> Result<(String, serde_json::Value), String> {
+    let mut new_session_map = serde_json::Map::new();
+    new_session_map.insert(
+        "cwd".to_string(),
+        serde_json::Value::String(ctx.ws_path_str.to_string()),
     );
-    args.push("--skip-trust".to_string());
-    args
+    new_session_map.insert(
+        "mcpServers".to_string(),
+        serde_json::Value::Array(ctx.active_mcp_servers.to_vec()),
+    );
+
+    let parsed_dirs = parse_additional_dirs(ctx.additional_dirs);
+    if ctx.supports_additional_dirs && !parsed_dirs.is_empty() {
+        new_session_map.insert(
+            "additionalDirectories".to_string(),
+            serde_json::Value::Array(parsed_dirs.into_iter().map(serde_json::Value::String).collect()),
+        );
+    }
+
+    if ctx.supports_system_prompt_append {
+        if let Some(sys_prompt) = ctx.system_prompt_text {
+            new_session_map.insert(
+                "_meta".to_string(),
+                serde_json::json!({
+                    "antigravity": {
+                        "systemPrompt": {
+                            "append": sys_prompt
+                        }
+                    }
+                }),
+            );
+        }
+    }
+
+    let res = state
+        .acp_session
+        .send_request_with_response("session/new", serde_json::Value::Object(new_session_map))
+        .await?;
+
+    let assigned_id = res
+        .get("sessionId")
+        .and_then(|s| s.as_str())
+        .ok_or_else(|| "ACP agent did not return a sessionId from session/new".to_string())?
+        .to_string();
+
+    state
+        .acp_session
+        .register_session_mapping(local_session_id, &assigned_id);
+    let _ = state
+        .db
+        .update_session_acp_binding(local_session_id, Some(&assigned_id), Some(ctx.active_engine));
+
+    Ok((assigned_id, res))
 }
 
-/// Constructs CLI argument list for Antigravity CLI (agy) ACP mode.
-#[allow(dead_code)]
-pub fn build_agy_extra_args(model: &str, approval_mode: &str, effort: Option<&str>) -> Vec<String> {
-    build_agy_extra_args_with_options(model, approval_mode, effort, None, false, None)
-}
-
-/// Extended Antigravity CLI (`agy`) argument builder supporting `--mode auto`, `--effort`,
-/// `--agent`, `--sandbox`, and repeatable `--add-dir`.
-#[allow(dead_code)]
-pub fn build_agy_extra_args_with_options(
+async fn apply_session_model_and_mode(
+    acp_session: &crate::acp_client::AcpSession,
+    acp_session_id: &str,
     model: &str,
-    approval_mode: &str,
-    effort: Option<&str>,
-    agent_name: Option<&str>,
-    sandbox: bool,
-    additional_dirs: Option<&str>,
-) -> Vec<String> {
-    crate::engines::AgyEngineAdapter.build_acp_args(
-        model,
-        approval_mode,
-        effort,
-        agent_name,
-        sandbox,
-        additional_dirs,
-    )
-}
+    acp_mode_opt: Option<&str>,
+) -> Result<(), String> {
+    if model != "auto" && !model.is_empty() {
+        let set_model_params = serde_json::json!({
+            "sessionId": acp_session_id,
+            "modelId": model
+        });
+        if let Err(err) = acp_session
+            .send_request_with_response("session/set_model", set_model_params)
+            .await
+        {
+            if err.contains("-32002") {
+                return Err(err);
+            }
+            eprintln!("[ACP] session/set_model warning: {}", err);
+        }
+    }
 
-/// Sanitizes a model identifier for the active CLI engine.
-/// If the model is incompatible with the active engine, seamlessly falls back to "auto".
-#[allow(dead_code)]
-pub fn sanitize_model_for_engine(engine: &str, model: &str) -> String {
-    crate::engines::get_adapter(engine).sanitize_model(model)
+    if let Some(acp_mode_id) = acp_mode_opt {
+        let set_mode_params = serde_json::json!({
+            "sessionId": acp_session_id,
+            "modeId": acp_mode_id
+        });
+        if let Err(err) = acp_session
+            .send_request_with_response("session/set_mode", set_mode_params)
+            .await
+        {
+            if err.contains("-32002") {
+                return Err(err);
+            }
+            eprintln!("[ACP] session/set_mode warning: {}", err);
+        }
+    }
+
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -497,8 +536,7 @@ pub async fn send_prompt(
     state.db.save_message(user_msg)?;
 
     // 2. Determine workspace path and engine options
-    let workspaces = state.db.list_workspaces()?;
-    let ws = workspaces.into_iter().find(|w| w.id == workspace_id);
+    let ws = state.db.get_workspace(&workspace_id)?;
     let ws_path = ws.as_ref().map(|w| PathBuf::from(&w.path));
     let reasoning_effort = ws.as_ref().and_then(|w| w.reasoning_effort.clone());
     let sandbox_enabled = ws.as_ref().and_then(|w| w.sandbox_enabled).unwrap_or(false);
@@ -519,7 +557,6 @@ pub async fn send_prompt(
 
     let adapter = crate::engines::get_adapter(&active_engine);
     let engine_desc = adapter.static_descriptor();
-    let is_agy = adapter.id() == "agy";
     let sanitized_model = adapter.sanitize_model(&model);
 
     // Resolve effective approval mode and composite process key
@@ -634,24 +671,7 @@ pub async fn send_prompt(
             }
         }
 
-        if is_agy {
-            if let Ok(Some(adc_auth)) = state.db.get_setting("agy_adc_auth") {
-                if adc_auth.trim().eq_ignore_ascii_case("true") {
-                    global_envs.push(("AGY_ADC_AUTH".to_string(), "true".to_string()));
-                }
-            }
-            if let Ok(Some(compact_override)) = state.db.get_setting("agy_auto_compact_override") {
-                let trimmed = compact_override.trim();
-                if !trimmed.is_empty() {
-                    global_envs.push(("AGY_CLI_AUTO_COMPACT_OVERRIDE".to_string(), trimmed.to_string()));
-                }
-            }
-            if let Ok(Some(disable_rg)) = state.db.get_setting("agy_disable_embedded_ripgrep") {
-                if disable_rg.trim() == "true" || disable_rg.trim() == "1" {
-                    global_envs.push(("ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP".to_string(), "1".to_string()));
-                }
-            }
-        }
+        adapter.append_db_engine_envs(&state.db, &mut global_envs);
 
         match state.supervisor.spawn_agent(&active_engine, &cli_bin, ws_path.clone(), &extra_args, &global_envs) {
             Ok(mut child) => {
@@ -674,30 +694,34 @@ pub async fn send_prompt(
                             }
                         }
                         // When stdout closes (CLI process crashed, exited, or pipe broken):
-                        // Only reset active process state and emit is_done if this process is still the active child!
-                        // If a workspace or mode switch already spawned a newer child process, this dying thread
-                        // must NOT clobber the new process state or emit premature is_done into the new session.
+                        // Enforce global lock order (`active_process_workspace` -> `active_child`) and never
+                        // hold `active_child` across another lock acquisition.
                         tauri::async_runtime::spawn(async move {
-                            let mut child_lock = active_child_clone.lock().await;
-                            let is_still_active = match child_lock.as_ref() {
-                                Some(c) => c.id() == child_pid,
-                                None => false,
+                            let taken_child = {
+                                let mut child_lock = active_child_clone.lock().await;
+                                match child_lock.as_ref() {
+                                    Some(c) if c.id() == child_pid => child_lock.take(),
+                                    _ => None,
+                                }
                             };
 
-                            if is_still_active {
-                                if let Some(c) = child_lock.take() {
-                                    crate::process_manager::ProcessSupervisor::terminate_child(c);
-                                }
-                                drop(child_lock);
-                                let mut ws_lock = active_ws_clone.lock().await;
-                                *ws_lock = None;
-                                drop(ws_lock);
+                            if let Some(c) = taken_child {
+                                crate::process_manager::ProcessSupervisor::terminate_child(c);
+                                acp_clone.fail_all_pending_requests("CLI process exited unexpectedly");
 
-                                let _ = app_clone.emit("acp-chunk", StreamChunkPayload {
-                                    session_id: session_clone,
-                                    delta: String::new(),
-                                    is_done: true,
-                                });
+                                let mut ws_lock = active_ws_clone.lock().await;
+                                let child_lock = active_child_clone.lock().await;
+                                if child_lock.is_none() && ws_lock.is_some() {
+                                    *ws_lock = None;
+                                    drop(child_lock);
+                                    drop(ws_lock);
+
+                                    let _ = app_clone.emit("acp-chunk", StreamChunkPayload {
+                                        session_id: session_clone,
+                                        delta: String::new(),
+                                        is_done: true,
+                                    });
+                                }
                             }
                         });
                     });
@@ -715,16 +739,14 @@ pub async fn send_prompt(
                     });
                 }
 
-                *ws_guard = Some(process_key);
-                // Drop ws_guard so initialize and new_session calls never hold locks across network timeouts
-                drop(ws_guard);
+                {
+                    let mut child_guard = state.active_child.lock().await;
+                    *child_guard = Some(child);
+                }
 
-                let mut child_guard = state.active_child.lock().await;
-                *child_guard = Some(child);
-                drop(child_guard);
-
-                // Send initialize request (per ACP specification) and store advertised capabilities
-                if let Ok(init_res) = state.acp_session.send_request_with_response("initialize", serde_json::json!({
+                // Send initialize request while still holding ws_guard so concurrent send_prompt calls
+                // never bypass initialization or observe uninitialized capabilities.
+                match state.acp_session.send_request_with_response("initialize", serde_json::json!({
                     "protocolVersion": 1,
                     "clientCapabilities": {
                         "terminal": true
@@ -735,19 +757,34 @@ pub async fn send_prompt(
                         "engine": active_engine
                     }
                 })).await {
-                    let caps = state.acp_session.set_agent_capabilities_from_init(&init_res);
-                    let _ = app.emit("acp-capabilities-updated", serde_json::json!({
-                        "engine": active_engine,
-                        "capabilities": caps,
-                    }));
+                    Ok(init_res) => {
+                        let caps = state.acp_session.set_agent_capabilities_from_init(&init_res);
+                        *ws_guard = Some(process_key);
+                        drop(ws_guard);
+                        let _ = app.emit("acp-capabilities-updated", serde_json::json!({
+                            "engine": active_engine,
+                            "capabilities": caps,
+                        }));
+                    }
+                    Err(init_err) => {
+                        {
+                            let mut child_guard = state.active_child.lock().await;
+                            if let Some(failed_child) = child_guard.take() {
+                                crate::process_manager::ProcessSupervisor::terminate_child(failed_child);
+                            }
+                        }
+                        *ws_guard = None;
+                        state.acp_session.clear_sessions();
+                        drop(ws_guard);
+                        return Err(format!("Failed to initialize {} CLI ACP session: {}", active_engine, init_err));
+                    }
                 }
             }
             Err(e) => {
                 let assistant_id = format!("msg-{}", Uuid::new_v4());
-                let engine_label = if active_engine == "agy" { "Antigravity (agy)" } else { "Gemini" };
                 let fallback_text = format!(
                     "**[Offline / Mock Mode]**\n\nFailed to launch {} CLI at `{}` (`{}`).\n\nPrompt received:\n> {}\n\nPlease check permissions or verify your CLI installation.",
-                    engine_label, cli_bin.display(), e, prompt
+                    engine_desc.short_name, cli_bin.display(), e, prompt
                 );
                 let assistant_msg = Message {
                     id: assistant_id,
@@ -785,6 +822,16 @@ pub async fn send_prompt(
         ws.as_ref().map(|w| w.path.as_str()),
         &active_engine,
     );
+    let session_create_ctx = AcpSessionCreateCtx {
+        active_engine: &active_engine,
+        ws_path_str: &ws_path_str,
+        active_mcp_servers: &active_mcp_servers,
+        supports_additional_dirs: caps.supports_additional_dirs,
+        additional_dirs: additional_dirs.as_deref(),
+        supports_system_prompt_append: engine_desc.capabilities.supports_system_prompt_append
+            && caps.supports_system_prompt_append,
+        system_prompt_text: system_prompt_text.as_deref(),
+    };
 
     let (mut acp_session_id, mut resume_fallback_context) = match state.acp_session.get_acp_session_id(&session_id) {
         Some(id) => (id, None),
@@ -822,45 +869,7 @@ pub async fn send_prompt(
             if let Some(id) = resumed_id {
                 (id, None)
             } else {
-                let mut new_session_map = serde_json::Map::new();
-                new_session_map.insert("cwd".to_string(), serde_json::Value::String(ws_path_str.clone()));
-                new_session_map.insert("mcpServers".to_string(), serde_json::Value::Array(active_mcp_servers.clone()));
-
-                let parsed_dirs = parse_additional_dirs(additional_dirs.as_deref());
-                if caps.supports_additional_dirs && !parsed_dirs.is_empty() {
-                    new_session_map.insert(
-                        "additionalDirectories".to_string(),
-                        serde_json::Value::Array(parsed_dirs.into_iter().map(serde_json::Value::String).collect()),
-                    );
-                }
-
-                if engine_desc.capabilities.supports_system_prompt_append && caps.supports_system_prompt_append {
-                    if let Some(ref sys_prompt) = system_prompt_text {
-                        new_session_map.insert(
-                            "_meta".to_string(),
-                            serde_json::json!({
-                                "antigravity": {
-                                    "systemPrompt": {
-                                        "append": sys_prompt
-                                    }
-                                }
-                            }),
-                        );
-                    }
-                }
-
-                let res = state.acp_session.send_request_with_response(
-                    "session/new",
-                    serde_json::Value::Object(new_session_map),
-                ).await?;
-
-                let assigned_id = res.get("sessionId")
-                    .and_then(|s| s.as_str())
-                    .ok_or_else(|| "ACP agent did not return a sessionId from session/new".to_string())?
-                    .to_string();
-
-                state.acp_session.register_session_mapping(&session_id, &assigned_id);
-                let _ = state.db.update_session_acp_binding(&session_id, Some(&assigned_id), Some(&active_engine));
+                let (assigned_id, res) = create_new_acp_session(&state, &session_id, &session_create_ctx).await?;
                 acp_session_res_val = Some(res);
 
                 let fallback_prefix = if let Some(reason) = resume_failed_reason {
@@ -893,79 +902,20 @@ pub async fn send_prompt(
         }
     };
 
-    // Helper closure-style step to apply model & mode, recovering cleanly if upstream reports -32002 (stale session)
+    // Apply model & mode, recovering cleanly if upstream reports -32002 (stale session)
     let acp_mode_opt: Option<&str> = adapter.map_acp_mode(effective_mode);
-    let mut stale_reset_reason: Option<String> = None;
-
-    if sanitized_model != "auto" && !sanitized_model.is_empty() {
-        let set_model_params = serde_json::json!({
-            "sessionId": acp_session_id,
-            "modelId": sanitized_model
-        });
-        if let Err(err) = state.acp_session.send_request_with_response("session/set_model", set_model_params).await {
-            if err.contains("-32002") {
-                stale_reset_reason = Some(err);
-            } else {
-                eprintln!("[ACP] session/set_model warning: {}", err);
-            }
-        }
-    }
-
-    if stale_reset_reason.is_none() {
-        if let Some(acp_mode_id) = acp_mode_opt {
-            let set_mode_params = serde_json::json!({
-                "sessionId": acp_session_id,
-                "modeId": acp_mode_id
-            });
-            if let Err(err) = state.acp_session.send_request_with_response("session/set_mode", set_mode_params).await {
-                if err.contains("-32002") {
-                    stale_reset_reason = Some(err);
-                } else {
-                    eprintln!("[ACP] session/set_mode warning: {}", err);
-                }
-            }
-        }
-    }
-
-    if let Some(stale_reason) = stale_reset_reason {
+    if let Err(stale_reason) = apply_session_model_and_mode(
+        &state.acp_session,
+        &acp_session_id,
+        &sanitized_model,
+        acp_mode_opt,
+    )
+    .await
+    {
         state.acp_session.remove_session(&session_id);
         let _ = state.db.update_session_acp_binding(&session_id, None, None);
 
-        let mut new_session_map = serde_json::Map::new();
-        new_session_map.insert("cwd".to_string(), serde_json::Value::String(ws_path_str.clone()));
-        new_session_map.insert("mcpServers".to_string(), serde_json::Value::Array(active_mcp_servers));
-        let parsed_dirs = parse_additional_dirs(additional_dirs.as_deref());
-        if caps.supports_additional_dirs && !parsed_dirs.is_empty() {
-            new_session_map.insert(
-                "additionalDirectories".to_string(),
-                serde_json::Value::Array(parsed_dirs.into_iter().map(serde_json::Value::String).collect()),
-            );
-        }
-        if engine_desc.capabilities.supports_system_prompt_append && caps.supports_system_prompt_append {
-            if let Some(ref sys_prompt) = system_prompt_text {
-                new_session_map.insert(
-                    "_meta".to_string(),
-                    serde_json::json!({
-                        "antigravity": {
-                            "systemPrompt": {
-                                "append": sys_prompt
-                            }
-                        }
-                    }),
-                );
-            }
-        }
-
-        let res = state.acp_session.send_request_with_response(
-            "session/new",
-            serde_json::Value::Object(new_session_map),
-        ).await?;
-        let recovered_id = res.get("sessionId")
-            .and_then(|s| s.as_str())
-            .ok_or_else(|| "ACP agent did not return a sessionId from session/new".to_string())?
-            .to_string();
-        state.acp_session.register_session_mapping(&session_id, &recovered_id);
-        let _ = state.db.update_session_acp_binding(&session_id, Some(&recovered_id), Some(&active_engine));
+        let (recovered_id, res) = create_new_acp_session(&state, &session_id, &session_create_ctx).await?;
         acp_session_res_val = Some(res);
         acp_session_id = recovered_id;
 
@@ -983,18 +933,13 @@ pub async fn send_prompt(
             "message": "Active CLI trajectory expired (-32002). Recreated a fresh CLI session with prior context.",
         }));
 
-        if sanitized_model != "auto" && !sanitized_model.is_empty() {
-            let _ = state.acp_session.send_request_with_response("session/set_model", serde_json::json!({
-                "sessionId": acp_session_id,
-                "modelId": sanitized_model
-            })).await;
-        }
-        if let Some(acp_mode_id) = acp_mode_opt {
-            let _ = state.acp_session.send_request_with_response("session/set_mode", serde_json::json!({
-                "sessionId": acp_session_id,
-                "modeId": acp_mode_id
-            })).await;
-        }
+        let _ = apply_session_model_and_mode(
+            &state.acp_session,
+            &acp_session_id,
+            &sanitized_model,
+            acp_mode_opt,
+        )
+        .await;
     }
 
     if let Some(ref session_meta) = acp_session_res_val {
@@ -1200,6 +1145,154 @@ pub fn extract_files_from_messages(messages: &[Message], ws_path: &std::path::Pa
     files
 }
 
+fn is_safe_workspace_rel_path(rel_path: &str) -> bool {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let p = std::path::Path::new(trimmed);
+    !p.is_absolute()
+        && p.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// Collects candidate workspace/repo-relative paths to restore during `rewind_turn` using
+/// mutating tool-call records and `git status --porcelain` entries modified within the turn window.
+pub fn collect_rewind_target_files(
+    ws_path: &std::path::Path,
+    repo_root: &std::path::Path,
+    target_messages: &[Message],
+    porcelain_status_output: Option<&str>,
+) -> Vec<String> {
+    let mut target_files: Vec<String> = Vec::new();
+
+    for ws_rel in crate::commands::session_diff::extract_files_from_session_messages(target_messages, ws_path) {
+        if !is_safe_workspace_rel_path(&ws_rel) {
+            continue;
+        }
+        let abs = ws_path.join(&ws_rel);
+        if let Ok(repo_rel) = abs.strip_prefix(repo_root) {
+            let norm = repo_rel.to_string_lossy().replace('\\', "/");
+            if is_safe_workspace_rel_path(&norm) && !target_files.contains(&norm) {
+                target_files.push(norm);
+            }
+        } else if !target_files.contains(&ws_rel) {
+            target_files.push(ws_rel);
+        }
+    }
+
+    let earliest_ts = target_messages
+        .iter()
+        .filter_map(|m| chrono::DateTime::parse_from_rfc3339(&m.created_at).ok())
+        .min()
+        .map(|dt| dt.with_timezone(&Utc));
+
+    if let (Some(status_text), Some(turn_time)) = (porcelain_status_output, earliest_ts) {
+        let (staged, unstaged) = crate::commands::git::parse_porcelain_v1(status_text);
+        for item in staged.into_iter().chain(unstaged) {
+            if !is_safe_workspace_rel_path(&item.path) {
+                continue;
+            }
+            let full_path = repo_root.join(&item.path);
+            let was_modified_in_turn = full_path
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .map(|mod_time| {
+                    let mod_dt: chrono::DateTime<Utc> = mod_time.into();
+                    mod_dt >= turn_time - chrono::Duration::seconds(15)
+                })
+                .unwrap_or(false);
+
+            if was_modified_in_turn && !target_files.contains(&item.path) {
+                target_files.push(item.path);
+            }
+        }
+    }
+
+    target_files.sort();
+    target_files.dedup();
+    target_files
+}
+
+fn revert_turn_code_changes_sync(
+    ws_path: &std::path::Path,
+    target_messages: &[Message],
+) -> Vec<String> {
+    let mut restored_files = Vec::new();
+    if !ws_path.exists() {
+        return restored_files;
+    }
+
+    let repo_root = crate::commands::git::resolve_git_workdir(ws_path);
+    let status_text = crate::commands::git::run_git_command(
+        &repo_root,
+        &["-c", "core.quotepath=false", "status", "--porcelain", "-uall"],
+    )
+    .ok()
+    .filter(|o| o.status.success())
+    .or_else(|| {
+        crate::commands::git::run_git_command(&repo_root, &["status", "--porcelain", "-uall"])
+            .ok()
+            .filter(|o| o.status.success())
+    })
+    .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+
+    let target_files = collect_rewind_target_files(
+        ws_path,
+        &repo_root,
+        target_messages,
+        status_text.as_deref(),
+    );
+
+    // Selectively revert or remove ONLY the files identified for this turn.
+    // Never run blind git clean -fd across the workspace to avoid wiping earlier untracked files.
+    for file_rel in target_files {
+        if !is_safe_workspace_rel_path(&file_rel) {
+            continue;
+        }
+        let full_path = repo_root.join(&file_rel);
+
+        let is_tracked = crate::commands::git::is_file_tracked_by_git(&repo_root, &file_rel)
+            || crate::commands::git::is_file_in_git_head(&repo_root, &file_rel);
+
+        if is_tracked {
+            let _ = crate::commands::git::run_git_command(
+                &repo_root,
+                &["restore", "--staged", "--", &file_rel],
+            );
+            let restore_ok = crate::commands::git::run_git_command(
+                &repo_root,
+                &["restore", "--", &file_rel],
+            )
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+            let restored = if restore_ok {
+                true
+            } else {
+                crate::commands::git::run_git_command(
+                    &repo_root,
+                    &["checkout", "HEAD", "--", &file_rel],
+                )
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+            };
+            if restored {
+                restored_files.push(file_rel);
+            }
+        } else if full_path.exists() {
+            if full_path.is_file() {
+                if std::fs::remove_file(&full_path).is_ok() {
+                    restored_files.push(file_rel);
+                }
+            } else if full_path.is_dir() && std::fs::remove_dir_all(&full_path).is_ok() {
+                restored_files.push(file_rel);
+            }
+        }
+    }
+
+    restored_files
+}
+
 #[tauri::command]
 pub async fn rewind_turn(
     app: AppHandle,
@@ -1228,106 +1321,14 @@ pub async fn rewind_turn(
     // 4. Optionally selectively revert code modifications
     let mut restored_files = Vec::new();
     if revert_code {
-        let ws_opt = state.db.list_workspaces()?.into_iter().find(|w| w.id == workspace_id);
-        if let Some(ws) = ws_opt {
+        if let Some(ws) = state.db.get_workspace(&workspace_id)? {
             let ws_path = std::path::PathBuf::from(&ws.path);
-            if ws_path.exists() {
-                // Determine candidate files touched during the rewound turn(s)
-                let mut target_files = extract_files_from_messages(&target_messages, &ws_path);
-
-                // Find earliest timestamp of rewound turn
-                let earliest_ts = target_messages.iter()
-                    .filter_map(|m| chrono::DateTime::parse_from_rfc3339(&m.created_at).ok())
-                    .min()
-                    .map(|dt| dt.with_timezone(&Utc));
-
-                // Also inspect git status to selectively capture files modified during this turn
-                let mut status_cmd = Command::new("git");
-                status_cmd.args(&["status", "--porcelain"]).current_dir(&ws_path);
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    status_cmd.creation_flags(0x08000000);
-                }
-
-                if let Ok(out) = status_cmd.output() {
-                    let text = String::from_utf8_lossy(&out.stdout);
-                    for line in text.lines() {
-                        let trimmed = line.trim();
-                        if trimmed.len() > 3 {
-                            let file_part = trimmed[3..].trim();
-                            let full_path = ws_path.join(file_part);
-                            let was_modified_in_turn = if let Some(turn_time) = earliest_ts {
-                                if let Ok(meta) = full_path.metadata() {
-                                    if let Ok(mod_time) = meta.modified() {
-                                        let mod_dt: chrono::DateTime<Utc> = mod_time.into();
-                                        mod_dt >= turn_time - chrono::Duration::seconds(15)
-                                    } else {
-                                        false
-                                    }
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            };
-
-                            if was_modified_in_turn {
-                                add_cleaned_rel_path(&mut target_files, file_part, &ws_path);
-                            }
-                        }
-                    }
-                }
-
-                // Selectively revert or remove ONLY the files identified for this turn.
-                // Never run blind git clean -fd across the workspace to avoid wiping earlier untracked files.
-                for file_rel in target_files {
-                    let full_path = ws_path.join(&file_rel);
-
-                    let mut check_tracked_cmd = Command::new("git");
-                    check_tracked_cmd.args(&["ls-files", "--error-unmatch", &file_rel]).current_dir(&ws_path);
-                    #[cfg(target_os = "windows")]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        check_tracked_cmd.creation_flags(0x08000000);
-                    }
-                    let is_tracked = check_tracked_cmd.status().map(|s| s.success()).unwrap_or(false);
-
-                    if is_tracked {
-                        let mut unstage_cmd = Command::new("git");
-                        unstage_cmd.args(&["restore", "--staged", &file_rel]).current_dir(&ws_path);
-                        #[cfg(target_os = "windows")]
-                        {
-                            use std::os::windows::process::CommandExt;
-                            unstage_cmd.creation_flags(0x08000000);
-                        }
-                        let _ = unstage_cmd.status();
-
-                        let mut restore_cmd = Command::new("git");
-                        restore_cmd.args(&["restore", &file_rel]).current_dir(&ws_path);
-                        #[cfg(target_os = "windows")]
-                        {
-                            use std::os::windows::process::CommandExt;
-                            restore_cmd.creation_flags(0x08000000);
-                        }
-                        if let Ok(status) = restore_cmd.status() {
-                            if status.success() {
-                                restored_files.push(file_rel);
-                            }
-                        }
-                    } else if full_path.exists() {
-                        if full_path.is_file() {
-                            if std::fs::remove_file(&full_path).is_ok() {
-                                restored_files.push(file_rel);
-                            }
-                        } else if full_path.is_dir() {
-                            if std::fs::remove_dir_all(&full_path).is_ok() {
-                                restored_files.push(file_rel);
-                            }
-                        }
-                    }
-                }
-            }
+            let target_messages_for_revert = target_messages;
+            restored_files = tokio::task::spawn_blocking(move || {
+                revert_turn_code_changes_sync(&ws_path, &target_messages_for_revert)
+            })
+            .await
+            .map_err(|e| format!("Rewind code task failed: {}", e))?;
         }
     }
 
@@ -1370,11 +1371,11 @@ pub async fn respond_tool_permission(
 
 #[tauri::command]
 pub async fn restart_gemini_session(state: State<'_, AppState>) -> Result<String, String> {
+    let mut ws_guard = state.active_process_workspace.lock().await;
     let mut child_guard = state.active_child.lock().await;
     if let Some(old_child) = child_guard.take() {
         crate::process_manager::ProcessSupervisor::terminate_child(old_child);
     }
-    let mut ws_guard = state.active_process_workspace.lock().await;
     *ws_guard = None;
     state.acp_session.clear_sessions();
     Ok("Gemini CLI session reset successfully. Next prompt will launch with updated environment.".to_string())
@@ -1482,6 +1483,7 @@ pub async fn create_continuation_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::CliEngineAdapter;
 
     #[test]
     fn test_continuation_result_serialization() {
@@ -1549,6 +1551,54 @@ mod tests {
         assert!(resolved.contains("[Context: Git Status]"));
         assert!(resolved.contains("Please check:"));
         assert!(resolved.contains("and check status:"));
+    }
+
+    fn build_gemini_extra_args(model: &str, approval_mode: &str) -> Vec<String> {
+        build_gemini_extra_args_with_options(model, approval_mode, false, None)
+    }
+
+    fn build_gemini_extra_args_with_options(
+        model: &str,
+        approval_mode: &str,
+        sandbox: bool,
+        additional_dirs: Option<&str>,
+    ) -> Vec<String> {
+        let mut args = crate::engines::GeminiEngineAdapter.build_acp_args(
+            model,
+            approval_mode,
+            None,
+            None,
+            sandbox,
+            additional_dirs,
+        );
+        args.push("--skip-trust".to_string());
+        args
+    }
+
+    fn build_agy_extra_args(model: &str, approval_mode: &str, effort: Option<&str>) -> Vec<String> {
+        build_agy_extra_args_with_options(model, approval_mode, effort, None, false, None)
+    }
+
+    fn build_agy_extra_args_with_options(
+        model: &str,
+        approval_mode: &str,
+        effort: Option<&str>,
+        agent_name: Option<&str>,
+        sandbox: bool,
+        additional_dirs: Option<&str>,
+    ) -> Vec<String> {
+        crate::engines::AgyEngineAdapter.build_acp_args(
+            model,
+            approval_mode,
+            effort,
+            agent_name,
+            sandbox,
+            additional_dirs,
+        )
+    }
+
+    fn sanitize_model_for_engine(engine: &str, model: &str) -> String {
+        crate::engines::get_adapter(engine).sanitize_model(model)
     }
 
     #[test]
@@ -1908,6 +1958,63 @@ mod tests {
         ).expect("expected audio block");
         assert_eq!(audio_block["type"], "audio");
         assert_eq!(audio_block["mimeType"], "audio/mpeg");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_collect_rewind_target_files_preserves_porcelain_col1_and_ignores_prose() {
+        let tmp_dir = std::env::temp_dir().join(format!("gemini_rewind_targets_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(tmp_dir.join("src")).unwrap();
+        let edited_file = tmp_dir.join("src").join("app.rs");
+        let prose_file = tmp_dir.join("package.json");
+        std::fs::write(&edited_file, "fn main() {}\n").unwrap();
+        std::fs::write(&prose_file, "{}").unwrap();
+
+        let msgs = vec![
+            Message {
+                id: "m1".to_string(),
+                session_id: "s1".to_string(),
+                role: "user".to_string(),
+                content: "Check package.json and update readme".to_string(),
+                tool_calls_json: None,
+                token_count: 10,
+                created_at: "2020-01-01T00:00:00Z".to_string(),
+            },
+            Message {
+                id: "m2".to_string(),
+                session_id: "s1".to_string(),
+                role: "assistant".to_string(),
+                content: "I compared package.json only.".to_string(),
+                tool_calls_json: Some(
+                    serde_json::json!([
+                        { "tool_name": "read_file", "parameters": { "filePath": "package.json" } }
+                    ])
+                    .to_string(),
+                ),
+                token_count: 10,
+                created_at: "2020-01-01T00:00:05Z".to_string(),
+            },
+        ];
+
+        // Leading space in `" M src/app.rs"` MUST NOT be stripped before slicing column 3
+        let porcelain = " M src/app.rs\n";
+        let targets = collect_rewind_target_files(&tmp_dir, &tmp_dir, &msgs, Some(porcelain));
+        assert!(
+            targets.contains(&"src/app.rs".to_string()),
+            "Expected full 'src/app.rs', got {:?}",
+            targets
+        );
+        assert!(
+            !targets.contains(&"rc/app.rs".to_string()),
+            "Corrupted porcelain slice must not appear: {:?}",
+            targets
+        );
+        assert!(
+            !targets.contains(&"package.json".to_string()),
+            "Read-only tool and prose mentions must not be queued for code revert: {:?}",
+            targets
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

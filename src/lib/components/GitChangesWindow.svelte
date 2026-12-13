@@ -35,6 +35,7 @@
   } from "lucide-svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
   import { dialogManager } from "$lib/dialog.svelte";
+  import { resolveWorkspaceFilePath } from "$lib/utils/diffViewer";
   import { getFileIconMeta } from "$lib/utils/fileIcons";
   import {
     getGitStatusBadge,
@@ -423,11 +424,7 @@
   }
 
   function resolveFullPath(relPath: string): string {
-    const baseDir = gitStatus?.repo_root || workspace?.path || "";
-    if (!baseDir) return relPath;
-    const base = baseDir.replace(/[/\\]+$/, "");
-    const cleanRel = relPath.replace(/^[/\\]+/, "");
-    return `${base}\\${cleanRel}`.replace(/\//g, "\\");
+    return resolveWorkspaceFilePath(relPath, gitStatus?.repo_root || workspace?.path);
   }
 
   async function handleOpenFile(relPath: string, options?: { forceNotepad?: boolean }) {

@@ -68,12 +68,7 @@ pub async fn check_app_update() -> Result<UpdateInfo, String> {
 
         let mut cmd = Command::new("winget");
         cmd.args(["show", WINGET_PACKAGE_ID, "--accept-source-agreements"]);
-
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
+        crate::process_manager::hide_window(&mut cmd);
 
         if let Ok(output) = cmd.output() {
             if output.status.success() {
@@ -164,19 +159,10 @@ pub fn launch_winget_upgrade(app: AppHandle, auto_close: Option<bool>) -> Result
 
         let batch_content = generate_updater_batch_script(WINGET_PACKAGE_ID, exe_path_str);
 
-        // Store updater batch script in persistent LocalAppData instead of %TEMP%
+        // Store updater batch script in persistent app data directory instead of %TEMP%
         // to avoid CrowdStrike Falcon volatile directory script execution IOAs.
-        let updates_dir = if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-            let p = std::path::PathBuf::from(local_app).join("GeminiDesktop").join("updates");
-            let _ = std::fs::create_dir_all(&p);
-            p
-        } else if let Ok(home) = std::env::var("USERPROFILE") {
-            let p = std::path::PathBuf::from(home).join(".gemini").join("updates");
-            let _ = std::fs::create_dir_all(&p);
-            p
-        } else {
-            std::env::temp_dir()
-        };
+        let updates_dir = crate::process_manager::resolve_app_data_dir().join("updates");
+        let _ = std::fs::create_dir_all(&updates_dir);
 
         let bat_file = updates_dir.join("gemini_desktop_updater.bat");
         std::fs::write(&bat_file, batch_content)

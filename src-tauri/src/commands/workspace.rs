@@ -14,22 +14,45 @@ pub struct WorkspaceFileEntry {
     pub extension: Option<String>,
 }
 
+const IGNORED_WORKSPACE_NAMES: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "build",
+    "dist",
+    ".svelte-kit",
+    ".vscode",
+    ".idea",
+    "__pycache__",
+    ".next",
+    ".turbo",
+    "vendor",
+];
+
+fn entry_is_dir(entry: &std::fs::DirEntry, path: &Path) -> bool {
+    match entry.file_type() {
+        Ok(ft) if ft.is_dir() => true,
+        Ok(ft) if ft.is_symlink() => path.is_dir(),
+        Ok(_) => false,
+        Err(_) => path.is_dir(),
+    }
+}
+
 #[tauri::command]
-pub fn read_workspace_dir(
-    state: State<AppState>,
+pub async fn read_workspace_dir(
+    state: State<'_, AppState>,
     workspace_id: String,
     relative_path: Option<String>,
 ) -> Result<Vec<WorkspaceFileEntry>, String> {
-    let workspaces = state.db.list_workspaces()?;
-    let ws = workspaces.into_iter().find(|w| w.id == workspace_id)
+    let ws = state
+        .db
+        .get_workspace(&workspace_id)?
         .ok_or_else(|| "Workspace not found".to_string())?;
 
     let root = PathBuf::from(&ws.path);
-    if !root.exists() || !root.is_dir() {
-        return Ok(Vec::new());
-    }
-
-    read_workspace_dir_internal(&root, relative_path.as_deref())
+    tokio::task::spawn_blocking(move || read_workspace_dir_internal(&root, relative_path.as_deref()))
+        .await
+        .map_err(|e| format!("Failed to read workspace directory: {}", e))?
 }
 
 pub fn read_workspace_dir_internal(
@@ -45,7 +68,15 @@ pub fn read_workspace_dir_internal(
         if clean_rel.is_empty() {
             root.to_path_buf()
         } else {
-            let candidate = root.join(clean_rel);
+            let rel_path = Path::new(clean_rel);
+            if rel_path.is_absolute()
+                || rel_path
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+            {
+                return Err("Access denied: path outside workspace root".to_string());
+            }
+            let candidate = root.join(rel_path);
             if let (Ok(can_cand), Ok(can_root)) = (candidate.canonicalize(), root.canonicalize()) {
                 if !can_cand.starts_with(&can_root) {
                     return Err("Access denied: path outside workspace root".to_string());
@@ -66,11 +97,6 @@ pub fn read_workspace_dir_internal(
         Err(e) => return Err(format!("Failed to read directory: {}", e)),
     };
 
-    let ignored_names = [
-        ".git", "node_modules", "target", "build", "dist", ".svelte-kit",
-        ".vscode", ".idea", "__pycache__", ".next", ".turbo", "vendor"
-    ];
-
     let mut entries = Vec::new();
 
     for entry in read_dir.flatten() {
@@ -80,11 +106,11 @@ pub fn read_workspace_dir_internal(
             Err(_) => continue,
         };
 
-        if ignored_names.iter().any(|&ign| ign.eq_ignore_ascii_case(&file_name)) {
+        if IGNORED_WORKSPACE_NAMES.iter().any(|&ign| ign.eq_ignore_ascii_case(&file_name)) {
             continue;
         }
 
-        let is_dir = path.is_dir();
+        let is_dir = entry_is_dir(&entry, &path);
         let relative = match path.strip_prefix(root) {
             Ok(p) => p.to_string_lossy().replace('\\', "/"),
             Err(_) => continue,
@@ -105,17 +131,7 @@ pub fn read_workspace_dir_internal(
     }
 
     // Sort: directories first (alphabetical case-insensitive), then files (alphabetical case-insensitive)
-    entries.sort_by(|a, b| {
-        if a.is_dir != b.is_dir {
-            if a.is_dir {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Greater
-            }
-        } else {
-            a.name.to_lowercase().cmp(&b.name.to_lowercase())
-        }
-    });
+    entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
 
     Ok(entries)
 }
@@ -132,8 +148,9 @@ pub async fn search_workspace_files(
     query: String,
     max_results: Option<usize>,
 ) -> Result<Vec<WorkspaceFileEntry>, String> {
-    let workspaces = state.db.list_workspaces()?;
-    let ws = workspaces.into_iter().find(|w| w.id == workspace_id)
+    let ws = state
+        .db
+        .get_workspace(&workspace_id)?
         .ok_or_else(|| "Workspace not found".to_string())?;
 
     let root = PathBuf::from(&ws.path);
@@ -173,7 +190,7 @@ pub fn search_workspace_files_internal(
     let mut entries = Vec::new();
     walk_search_dir(root, root, &q_norm, match_rel_path, 0, 10, max_results, cancellation, &mut entries);
 
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    entries.sort_by_cached_key(|e| e.name.to_lowercase());
     Ok(entries)
 }
 
@@ -204,11 +221,6 @@ fn walk_search_dir(
         Err(_) => return,
     };
 
-    let ignored_names = [
-        ".git", "node_modules", "target", "build", "dist", ".svelte-kit",
-        ".vscode", ".idea", "__pycache__", ".next", ".turbo", "vendor"
-    ];
-
     let mut subdirs = Vec::new();
 
     for entry in read_dir.flatten() {
@@ -224,11 +236,11 @@ fn walk_search_dir(
             Err(_) => continue,
         };
 
-        if ignored_names.iter().any(|&ign| ign.eq_ignore_ascii_case(&file_name)) {
+        if IGNORED_WORKSPACE_NAMES.iter().any(|&ign| ign.eq_ignore_ascii_case(&file_name)) {
             continue;
         }
 
-        let is_dir = path.is_dir();
+        let is_dir = entry_is_dir(&entry, &path);
         if is_dir {
             subdirs.push(path);
         } else {
@@ -730,7 +742,7 @@ pub async fn list_agy_agents(workspace_path: Option<String>) -> Result<Vec<AgyAg
             }
         }
 
-        results.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        results.sort_by_cached_key(|a| a.name.to_lowercase());
         Ok(results)
     })
     .await
@@ -755,8 +767,6 @@ pub async fn pick_workspace_directory(initial_path: Option<String>) -> Result<Op
             .unwrap_or_else(|| get_default_workspace_dir().unwrap_or_default());
 
         tokio::task::spawn_blocking(move || {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
             let script = r#"
 Add-Type -AssemblyName System.Windows.Forms
 $owner = New-Object System.Windows.Forms.Form
@@ -781,7 +791,7 @@ $owner.Dispose()
             let mut cmd = std::process::Command::new("powershell.exe");
             cmd.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script]);
             cmd.env("GEMINI_PICKER_INIT_DIR", &init_dir);
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            crate::process_manager::hide_window(&mut cmd);
             let output = cmd.output().map_err(|e| format!("Failed to launch folder picker: {}", e))?;
             if !output.status.success() {
                 let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -1134,11 +1144,9 @@ pub fn normalize_open_target(target: &str, workspace_dir: Option<&Path>) -> Resu
 fn try_launch_editor_goto(editor: &str, goto_arg: &str) -> bool {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
         let mut cmd = std::process::Command::new("cmd.exe");
         cmd.args(["/c", editor, "-r", "-g", goto_arg]);
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        crate::process_manager::hide_window(&mut cmd);
         if let Ok(mut child) = cmd.spawn() {
             if let Ok(status) = child.wait() {
                 if status.success() {
@@ -1248,11 +1256,9 @@ pub fn open_workspace_file(
     // On Windows: try cmd.exe /c start "" "<path_str>"
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
         let mut cmd = std::process::Command::new("cmd.exe");
         cmd.args(["/c", "start", "", &path_str]);
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        crate::process_manager::hide_window(&mut cmd);
         if let Ok(mut child) = cmd.spawn() {
             if let Ok(status) = child.wait() {
                 if status.success() {
@@ -1265,32 +1271,40 @@ pub fn open_workspace_file(
     // Strategy D: Fallback to Notepad on Windows
     #[cfg(target_os = "windows")]
     {
-        return std::process::Command::new("notepad.exe")
+        std::process::Command::new("notepad.exe")
             .arg(&path_str)
             .spawn()
             .map(|_| ())
-            .map_err(|e| format!("Failed to open file with default app and Notepad: {}", e));
+            .map_err(|e| format!("Failed to open file with default app and Notepad: {}", e))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        return res.map_err(|e| e.to_string());
+        res.map_err(|e| e.to_string())
     }
 }
 
 #[tauri::command]
-pub fn list_workspace_files(state: State<AppState>, workspace_id: String) -> Result<Vec<WorkspaceFileEntry>, String> {
-    let workspaces = state.db.list_workspaces()?;
-    let ws = workspaces.into_iter().find(|w| w.id == workspace_id)
+pub async fn list_workspace_files(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<WorkspaceFileEntry>, String> {
+    let ws = state
+        .db
+        .get_workspace(&workspace_id)?
         .ok_or_else(|| "Workspace not found".to_string())?;
 
     let root = PathBuf::from(&ws.path);
-    if !root.exists() || !root.is_dir() {
-        return Ok(Vec::new());
-    }
+    tokio::task::spawn_blocking(move || {
+        if !root.exists() || !root.is_dir() {
+            return Ok(Vec::new());
+        }
 
-    let mut entries = Vec::new();
-    walk_workspace_dir(&root, &root, 0, 7, &mut entries);
-    Ok(entries)
+        let mut entries = Vec::new();
+        walk_workspace_dir(&root, &root, 0, 7, &mut entries);
+        Ok(entries)
+    })
+    .await
+    .map_err(|e| format!("Workspace crawl task failed: {}", e))?
 }
 
 fn walk_workspace_dir(
@@ -1309,11 +1323,6 @@ fn walk_workspace_dir(
         Err(_) => return,
     };
 
-    let ignored_names = [
-        ".git", "node_modules", "target", "build", "dist", ".svelte-kit",
-        ".vscode", ".idea", "__pycache__", ".next", ".turbo", "vendor"
-    ];
-
     let mut subdirs = Vec::new();
 
     for entry in read_dir.flatten() {
@@ -1323,11 +1332,11 @@ fn walk_workspace_dir(
             Err(_) => continue,
         };
 
-        if ignored_names.iter().any(|&ign| ign.eq_ignore_ascii_case(&file_name)) {
+        if IGNORED_WORKSPACE_NAMES.iter().any(|&ign| ign.eq_ignore_ascii_case(&file_name)) {
             continue;
         }
 
-        let is_dir = path.is_dir();
+        let is_dir = entry_is_dir(&entry, &path);
         let relative = match path.strip_prefix(root) {
             Ok(p) => p.to_string_lossy().replace('\\', "/"),
             Err(_) => continue,
@@ -1912,6 +1921,16 @@ mod tests {
         assert_eq!(cli_personas[0].name, "security-reviewer");
         assert_eq!(cli_personas[1].name, "researcher");
 
+        let _ = std::fs::remove_dir_all(&temp_ws);
+    }
+
+    #[test]
+    fn test_read_workspace_dir_rejects_parent_traversal_even_when_missing() {
+        let temp_ws = std::env::temp_dir().join(format!("gemini_ws_guard_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_ws).unwrap();
+        let res = read_workspace_dir_internal(&temp_ws, Some("../nonexistent_escape"));
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("Access denied"));
         let _ = std::fs::remove_dir_all(&temp_ws);
     }
 }

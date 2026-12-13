@@ -3,7 +3,7 @@ type: product_standard
 title: Workspace Context Profiles & Working Directory Isolation
 domain: product
 status: approved
-version: 1.10.0
+version: 1.11.0
 authority:
   level: official
   confidence: high
@@ -23,10 +23,10 @@ rule:
 
 do:
   - "Seed a single default `Personal` workspace, persist last active workspace ID across restarts, and cascade-delete sessions/messages on workspace deletion."
-  - "Validate paths via `validate_workspace_path` (must exist on disk; reject root drives `C:\\`, `C:\\Windows`, `Program Files`, and `%TEMP%`) and default new profiles via `get_default_workspace_dir`."
-  - "Translate modes (`approvalModes.ts`): `auto_edit` -> `--mode accept-edits` (`agy`) / `--mode auto_edit` (`gemini`); `yolo` -> `--dangerously-skip-permissions`; `plan` -> `--mode plan`."
+  - "Validate paths via `validate_workspace_path` (must exist on disk; reject root drives `C:\\`, `C:\\Windows`, `Program Files`, and `%TEMP%`), reject `..` traversal in `read_workspace_dir_internal` even on nonexistent paths, offload `list_workspace_files`/`read_workspace_dir` to `spawn_blocking`, and default new profiles via `get_default_workspace_dir`."
+  - "Source model groups in `WorkspaceModal.svelte` exclusively from `engineStore.getDescriptor()`, translate modes (`approvalModes.ts`: `auto_edit` -> `--mode accept-edits` on `agy` / `--mode auto_edit` on `gemini`; `yolo` -> `--dangerously-skip-permissions`; `plan` -> `--mode plan`), and guard unsaved modal edits (`workspaceDraft.ts`)."
   - "Probe workspace signals (`probe_workspace_context`, including global `~/.agents/skills` vs `~/.gemini/skills` precedence), list personas (`list_agy_agents`), sync `.gemini/skills/` -> `.agents/skills/` (`sync_workspace_skills_for_agy`), and guard unsaved modal edits (`workspaceDraft.ts`)."
-  - "Support `rewind_turn` across both engines (reset ACP session, optionally restore Git files, prune SQLite messages, restore prompt input)."
+  - "Support `rewind_turn` across both engines (reset ACP session, collect dirty files cleanly via `collect_rewind_target_files` reusing `git::parse_porcelain_v1` without scanning chat prose, prune SQLite messages transactionally, and restore prompt input)."
 
 dont:
   - "Do not allow saving empty/non-existent paths or deleting the active workspace without switching first."

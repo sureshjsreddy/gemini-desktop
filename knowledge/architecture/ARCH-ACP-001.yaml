@@ -3,7 +3,7 @@ type: architecture_standard
 title: Agent Client Protocol (ACP) JSON-RPC Streaming & Tool Intercepts
 domain: architecture
 status: approved
-version: 1.20.0
+version: 1.21.0
 authority:
   level: official
   confidence: high
@@ -12,12 +12,13 @@ owner:
 
 applies_to:
   - acp_client
-  - src-tauri/src/acp_client.rs
+  - src-tauri/src/acp_client/**
   - src-tauri/src/commands/db.rs
   - src-tauri/src/commands/session.rs
   - src-tauri/src/transports/**
   - src/lib/utils/contextUsage.ts
   - src/lib/utils/acpErrors.ts
+  - src/lib/stores/acpBridge.ts
   - src/routes/+page.svelte
 
 rule:
@@ -35,7 +36,9 @@ do:
   - "Separate context window occupancy (`usage_update` `used`/`size` -> `extract_context_usage_from_update`) from cumulative turn totals (`result.usage` -> `lastTurnUsage`) via `mergeContextUsage`."
   - "Acknowledge every agent-to-client request (`fs/read_text_file`, `terminal/*`); advertise `terminal: true` in `initialize` without `fs` capabilities; quote PowerShell commands via `build_acp_terminal_command_line`."
   - "Parse `sessionCapabilities.close` (`supports_close`) and `sessionCapabilities.fork` (`supports_fork`): invoke best-effort `session/close` on cleanup, use upstream `session/fork` in `db::fork_session` for full-tail forks when supported, and recover from `-32002` errors across `session/resume`, `session/set_model`, and `session/set_mode` via `session/new` + `build_resume_fallback_context_prefix` (`acp-session-reset`)."
-  - "Keep composite process key (`workspace_id::engine::mode::effort::sandbox::agent::dirs`) and isolate frontend `streamStates[session_id]`; guard steering cancellation on `has_pending_prompt_for_session`."
+  - "Route frontend ACP Tauri listeners cleanly through `createAcpEventBridge` (`src/lib/stores/acpBridge.ts`) with safe unmount disposal and isolate `streamStates[session_id]`; guard steering cancellation on `has_pending_prompt_for_session`."
+  - "Serialize child process spawn + `initialize` under `active_process_workspace` BEFORE dropping the lock and fail hard on `initialize` error; reuse `create_new_acp_session` / `apply_session_model_and_mode` across initial launch and `-32002` recovery."
+  - "Attach ACP `terminal/create` subprocesses to Win32 Job Objects, kill child processes on timeout or `terminal/kill`, and align `resolve_safe_acp_fs_path` to block `.env*`, `.vscode`, `mcp_config.json`, `oauth_creds.json`, `.git`, `hooks.json`, and UNC/device paths."
 
 dont:
   - "Do not snapshot files, copy manifests, or emit `session-files-updated` when `track_file_changes` is false."

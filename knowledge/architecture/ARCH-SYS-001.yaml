@@ -3,7 +3,7 @@ type: architecture_standard
 title: Tauri v2 Native Desktop & SvelteKit Hybrid Architecture
 domain: architecture
 status: approved
-version: 1.1.0
+version: 1.2.0
 authority:
   level: official
   confidence: high
@@ -27,6 +27,7 @@ do:
   - "Keep frontend static (`adapter-static` with `fallback: 'index.html'`)."
   - "Communicate between frontend and Rust exclusively via typed Tauri `invoke` commands and `app.emit(...)` events."
   - "Persist cross-session runtime state in local SQLite (`gemini_desktop.db`)."
+  - "Enforce a strict non-null Content Security Policy (`csp`) in `src-tauri/tauri.conf.json` restricting `script-src 'self'`, `object-src 'none'`, and `frame-ancestors 'none'`."
   - "Use Svelte 5 runes (`$state`, `$derived`, `$effect`, `$props`) for reactive UI state."
 
 dont:

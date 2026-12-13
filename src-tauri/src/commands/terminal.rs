@@ -26,72 +26,99 @@ pub async fn run_terminal_command(
     }
 
     let start = std::time::Instant::now();
+    let ws_clone = workspace_path.clone();
+
+    let (safe_cwd, env_overrides, updated_path) = tokio::task::spawn_blocking(move || {
+        let mut updated_path: Option<std::ffi::OsString> = None;
+        if let Ok(current_path) = std::env::var("PATH") {
+            let mut path_dirs: Vec<PathBuf> = Vec::new();
+            if let Some(agy_bin) = crate::process_manager::find_agy_executable() {
+                if let Some(agy_dir) = agy_bin.parent() {
+                    path_dirs.push(agy_dir.to_path_buf());
+                }
+            }
+            if let Some(gemini_bin) = crate::process_manager::find_gemini_executable() {
+                if let Some(gemini_dir) = gemini_bin.parent() {
+                    path_dirs.push(gemini_dir.to_path_buf());
+                }
+            }
+            if !path_dirs.is_empty() {
+                let combined = path_dirs.into_iter().chain(std::env::split_paths(&current_path));
+                if let Ok(new_path) = std::env::join_paths(combined) {
+                    updated_path = Some(new_path);
+                }
+            }
+        }
+
+        let mut env_overrides: Vec<(String, String)> = Vec::new();
+        let safe_cwd = if let Some(ref wp) = ws_clone {
+            let p = PathBuf::from(wp);
+            if p.is_dir() {
+                let dot_env = p.join(".env");
+                if dot_env.is_file() {
+                    env_overrides.extend(ProcessSupervisor::parse_dotenv_file(&dot_env));
+                }
+                let dot_env_local = p.join(".env.local");
+                if dot_env_local.is_file() {
+                    env_overrides.extend(ProcessSupervisor::parse_dotenv_file(&dot_env_local));
+                }
+                p
+            } else {
+                ProcessSupervisor::fallback_safe_dir()
+            }
+        } else {
+            ProcessSupervisor::fallback_safe_dir()
+        };
+
+        (safe_cwd, env_overrides, updated_path)
+    })
+    .await
+    .map_err(|e| format!("Failed to prepare terminal environment: {}", e))?;
+
     let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = std::process::Command::new("powershell.exe");
+        let mut c = tokio::process::Command::new("powershell.exe");
         c.arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
             .arg(trimmed);
         c
     } else {
-        let mut c = std::process::Command::new("sh");
+        let mut c = tokio::process::Command::new("sh");
         c.arg("-c").arg(trimmed);
         c
     };
 
-    // Prepend detected CLI binary directories to PATH so agy and gemini can be invoked directly
-    if let Ok(current_path) = std::env::var("PATH") {
-        let mut path_dirs: Vec<PathBuf> = Vec::new();
-        if let Some(agy_bin) = crate::process_manager::find_agy_executable() {
-            if let Some(agy_dir) = agy_bin.parent() {
-                path_dirs.push(agy_dir.to_path_buf());
-            }
-        }
-        if let Some(gemini_bin) = crate::process_manager::find_gemini_executable() {
-            if let Some(gemini_dir) = gemini_bin.parent() {
-                path_dirs.push(gemini_dir.to_path_buf());
-            }
-        }
-        if !path_dirs.is_empty() {
-            let combined = path_dirs.into_iter().chain(std::env::split_paths(&current_path));
-            if let Ok(new_path) = std::env::join_paths(combined) {
-                cmd.env("PATH", new_path);
-            }
-        }
+    if let Some(new_path) = updated_path {
+        cmd.env("PATH", new_path);
     }
-
-    let safe_cwd = if let Some(ref wp) = workspace_path {
-        let p = PathBuf::from(wp);
-        if p.is_dir() {
-            // Auto-inject workspace .env and .env.local into terminal commands
-            let dot_env = p.join(".env");
-            if dot_env.is_file() {
-                let envs = ProcessSupervisor::parse_dotenv_file(&dot_env);
-                cmd.envs(&envs);
-            }
-            let dot_env_local = p.join(".env.local");
-            if dot_env_local.is_file() {
-                let envs = ProcessSupervisor::parse_dotenv_file(&dot_env_local);
-                cmd.envs(&envs);
-            }
-            p
-        } else {
-            ProcessSupervisor::fallback_safe_dir()
-        }
-    } else {
-        ProcessSupervisor::fallback_safe_dir()
-    };
-    cmd.current_dir(&safe_cwd);
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    if !env_overrides.is_empty() {
+        cmd.envs(env_overrides);
     }
+    cmd.current_dir(&safe_cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
 
-    let output = cmd
-        .output()
+    crate::process_manager::hide_tokio_window(&mut cmd);
+
+    let child = cmd
+        .spawn()
         .map_err(|e| format!("Failed to execute command: {}", e))?;
+
+    const TERMINAL_TIMEOUT_SECS: u64 = 120;
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(TERMINAL_TIMEOUT_SECS),
+        child.wait_with_output(),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "Command timed out after {} seconds and was terminated",
+            TERMINAL_TIMEOUT_SECS
+        )
+    })?
+    .map_err(|e| format!("Failed to execute command: {}", e))?;
 
     let duration_ms = start.elapsed().as_millis() as u64;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();

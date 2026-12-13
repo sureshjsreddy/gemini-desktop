@@ -66,6 +66,20 @@ import {
   transformMathSegments,
   evaluateEscEscRewind,
 } from "../src/lib/utils/markdownMath.ts";
+import {
+  resolveWorkspaceFilePath,
+  parseUnifiedDiff,
+} from "../src/lib/utils/diffViewer.ts";
+import {
+  omitKeys,
+  pruneSessionRecords,
+  getSessionMilestoneStorageKey,
+  clearLocalSessionMilestones,
+} from "../src/lib/utils/sessionCleanup.ts";
+import {
+  isSafeStreamingBlockStart,
+  findSafeStreamingSplitIndex,
+} from "../src/lib/utils/streamingMarkdown.ts";
 
 test("engineModels: cross-engine sanitization & fallback labels", () => {
   assert.equal(sanitizeModelForEngine("gemini-2.5-pro", "agy"), "auto");
@@ -927,4 +941,118 @@ test("toolSteps: thinking-only duration pauses cleanly during tools and streamin
   tState = beginThinkingSegment(tState, 24000);
   tState = pauseThinkingSegment(tState, 26000);
   assert.equal(finalizeThinkingDurationMs(tState, 31000), 5000);
+});
+
+test("diffViewer resolves workspace paths across Windows/POSIX and parses unified diffs", () => {
+  assert.equal(resolveWorkspaceFilePath("", "C:\\repo"), "");
+  assert.equal(resolveWorkspaceFilePath("C:\\repo\\src\\main.rs", "C:\\other"), "C:\\repo\\src\\main.rs");
+  assert.equal(resolveWorkspaceFilePath("/tmp/test.ts", "C:\\repo"), "/tmp/test.ts");
+  assert.equal(resolveWorkspaceFilePath("\\\\server\\share\\file.txt", "C:\\repo"), "\\\\server\\share\\file.txt");
+  assert.equal(resolveWorkspaceFilePath("./src/lib/a.ts", "C:\\repo\\"), "C:\\repo\\src\\lib\\a.ts");
+  assert.equal(resolveWorkspaceFilePath("src\\main.rs", ""), "src\\main.rs");
+
+  assert.deepEqual(parseUnifiedDiff(""), []);
+  assert.deepEqual(parseUnifiedDiff("No substantive changes"), []);
+  const parsed = parseUnifiedDiff([
+    "diff --git a/foo.ts b/foo.ts",
+    "index 111..222 100644",
+    "--- a/foo.ts",
+    "+++ b/foo.ts",
+    "@@ -10,3 +10,4 @@ function demo() {",
+    " const keep = 1;",
+    "-const oldVal = 2;",
+    "+const newVal = 3;",
+    "+const extra = 4;",
+    "\\ No newline at end of file",
+  ].join("\n"));
+
+  assert.deepEqual(
+    parsed.map((l) => [l.type, l.oldLine, l.newLine, l.content]),
+    [
+      ["header", undefined, undefined, "@@ -10,3 +10,4 @@ function demo() {"],
+      ["context", 10, 10, "const keep = 1;"],
+      ["delete", 11, undefined, "const oldVal = 2;"],
+      ["add", undefined, 11, "const newVal = 3;"],
+      ["add", undefined, 12, "const extra = 4;"],
+    ]
+  );
+});
+
+test("sessionCleanup prunes all session and message state maps and clears milestone storage", () => {
+  const original = { a: 1, b: 2 };
+  assert.equal(omitKeys(original, ["missing"]), original);
+  assert.deepEqual(omitKeys(original, ["a"]), { b: 2 });
+
+  const state = {
+    pendingUserMessages: { s1: { id: "u1" }, s2: { id: "u2" } },
+    sessionContextUsage: { s1: { totalTokens: 10 }, s2: { totalTokens: 20 } },
+    sessionResetNotices: { s1: "reset", s2: "keep" },
+    sessionErrorNotices: { s1: { title: "err" } },
+    sessionQueuedPrompts: { s1: [{ text: "q1" }], s2: [{ text: "q2" }] },
+    streamStates: { s1: { streamingText: "hi" }, s2: { streamingText: "ok" } },
+    messageThoughts: { m1: { text: "t1" }, m2: { text: "t2" }, m3: { text: "t3" } },
+    messageMilestones: { m1: [{ title: "s1" }], m3: [{ title: "s2" }] },
+  };
+
+  const pruned = pruneSessionRecords(state, "s1", ["m1", "m2"]);
+  assert.deepEqual(Object.keys(pruned.pendingUserMessages), ["s2"]);
+  assert.deepEqual(Object.keys(pruned.sessionContextUsage), ["s2"]);
+  assert.deepEqual(Object.keys(pruned.sessionResetNotices), ["s2"]);
+  assert.deepEqual(Object.keys(pruned.sessionErrorNotices), []);
+  assert.deepEqual(Object.keys(pruned.sessionQueuedPrompts), ["s2"]);
+  assert.deepEqual(Object.keys(pruned.streamStates), ["s2"]);
+  assert.deepEqual(Object.keys(pruned.messageThoughts), ["m3"]);
+  assert.deepEqual(Object.keys(pruned.messageMilestones), ["m3"]);
+
+  assert.equal(getSessionMilestoneStorageKey("s1"), "gemini_msg_milestones_s1");
+
+  const removedKeys = [];
+  clearLocalSessionMilestones("s1", {
+    removeItem(key) {
+      removedKeys.push(key);
+    },
+  });
+  assert.deepEqual(removedKeys, ["gemini_msg_milestones_s1"]);
+
+  // Swallows storage exceptions cleanly
+  clearLocalSessionMilestones("s1", {
+    removeItem() {
+      throw new Error("storage disabled");
+    },
+  });
+});
+
+test("streamingMarkdown splits only on safe top-level boundaries outside fences and display math", () => {
+  assert.equal(findSafeStreamingSplitIndex("Short reply\n\nSecond short paragraph."), 0);
+
+  assert.equal(isSafeStreamingBlockStart("## Heading"), true);
+  assert.equal(isSafeStreamingBlockStart("  indented"), false);
+  assert.equal(isSafeStreamingBlockStart("> blockquote"), false);
+  assert.equal(isSafeStreamingBlockStart("- list item"), false);
+  assert.equal(isSafeStreamingBlockStart("1. numbered item"), false);
+  assert.equal(isSafeStreamingBlockStart("| table | row |"), false);
+
+  const para1 = "A".repeat(130);
+  const para2 = "B".repeat(130);
+  const trailing = "Trailing paragraph still streaming into the composer view.";
+  const doc = `${para1}\n\n${para2}\n\n${trailing}`;
+  const splitIdx = findSafeStreamingSplitIndex(doc);
+  assert.equal(doc.slice(splitIdx), trailing);
+
+  // Never split inside an unclosed code fence (backticks or tildes), even across blank lines
+  const unclosedFence = `${para1}\n\n\`\`\`ts\nconst a = 1;\n\nconst b = 2;\n${"x".repeat(120)}`;
+  assert.equal(findSafeStreamingSplitIndex(unclosedFence), `${para1}\n\n`.length);
+
+  // Closing a tilde fence restores splitting after subsequent blank lines
+  const longCode = "const value = " + "1".repeat(80) + ";";
+  const closedTilde = `${para1}\n\n~~~\n${longCode}\n\nmore code\n~~~\n\n${trailing}`;
+  const closedIdx = findSafeStreamingSplitIndex(closedTilde);
+  assert.equal(closedTilde.slice(closedIdx), trailing);
+
+  // Multiline $$ display math suppresses splitting until closed; single-line $$x$$ closes immediately
+  const unclosedMath = `${para1}\n\n$$\nx = 1\n\ny = 2\n${"z".repeat(120)}`;
+  assert.equal(findSafeStreamingSplitIndex(unclosedMath), `${para1}\n\n`.length);
+
+  const singleLineMath = `${para1}\n\n${para2}\n\n$$E = mc^2$$\n\n${trailing}`;
+  assert.equal(singleLineMath.slice(findSafeStreamingSplitIndex(singleLineMath)), trailing);
 });

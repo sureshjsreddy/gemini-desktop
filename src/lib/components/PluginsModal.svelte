@@ -32,6 +32,7 @@
     AlertCircle,
   } from "lucide-svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
+  import ModalShell from "$lib/components/ModalShell.svelte";
   import { PINNED_AKBO_CLI_VERSION, isAkboCliVersionOutdated } from "$lib/utils/mcpPresets";
 
   let {
@@ -418,23 +419,13 @@
   }
 </script>
 
-{#if isOpen}
-  <!-- Backdrop -->
-  <div
-    class="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-in fade-in duration-200"
-    role="presentation"
-    onclick={onClose}
-    onkeydown={(e) => e.key === "Escape" && onClose()}
-  >
-    <!-- Modal Card -->
-    <div
-      role="dialog"
-      aria-modal="true"
-      tabindex="-1"
-      class="w-full max-w-4xl bg-surface-elevated border border-theme-default rounded-2xl shadow-2xl flex flex-col max-h-[88vh] overflow-hidden animate-in zoom-in-95 duration-150"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
-    >
+<ModalShell
+  {isOpen}
+  {onClose}
+  ariaLabel="Antigravity Plugins"
+  backdropClass="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-in fade-in duration-200"
+  panelClass="w-full max-w-4xl bg-surface-elevated border border-theme-default rounded-2xl shadow-2xl flex flex-col max-h-[88vh] overflow-hidden animate-in zoom-in-95 duration-150"
+>
       <!-- Modal Header -->
       <div class="px-6 py-4 border-b border-subtle flex items-center justify-between bg-surface/50">
         <div class="flex items-center gap-3">
@@ -1130,6 +1121,4 @@
           {/if}
         </div>
       {/if}
-    </div>
-  </div>
-{/if}
+</ModalShell>

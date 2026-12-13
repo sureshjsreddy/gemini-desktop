@@ -102,6 +102,22 @@ pub trait CliEngineAdapter: Send + Sync {
         output_format: &str,
     ) -> Vec<String>;
 
+    /// Wraps `extra_args` into the final CLI ACP launch arguments for this engine.
+    fn build_acp_spawn_args(&self, extra_args: &[String]) -> Vec<String>;
+
+    /// Performs any workspace trust preparation required before launching this engine.
+    fn prepare_workspace_trust(&self, _working_dir: &std::path::Path) {}
+
+    /// Appends any engine-specific spawn env vars derived from CLI flags.
+    fn append_spawn_envs(&self, _extra_args: &[String], _envs: &mut Vec<(String, String)>) {}
+
+    /// Appends any engine-specific DB-backed runtime env vars before spawn.
+    fn append_db_engine_envs(
+        &self,
+        _db: &crate::database::DbManager,
+        _envs: &mut Vec<(String, String)>,
+    ) {}
+
     fn normalize_approval_mode(&self, mode: &str) -> &'static str;
     fn map_acp_mode(&self, effective_mode: &str) -> Option<&'static str>;
     fn sanitize_model(&self, model: &str) -> String;

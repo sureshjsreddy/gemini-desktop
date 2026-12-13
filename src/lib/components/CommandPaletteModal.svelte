@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Workspace, Session, CliEngine } from "$lib/types";
+  import ModalShell from "$lib/components/ModalShell.svelte";
   import { themeManager, THEMES, type ThemeId } from "$lib/theme.svelte";
   import { engineStore } from "$lib/stores/engineStore.svelte";
   import {
@@ -347,22 +348,13 @@
   }
 </script>
 
-{#if isOpen}
-  <div
-    class="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-start justify-center pt-20 p-4 select-none"
-    onclick={onClose}
-    onkeydown={handleKeyDown}
-    role="presentation"
-  >
-    <!-- Modal Card -->
-    <div
-      class="w-full max-w-2xl bg-surface border border-theme-default rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[75vh] animate-in fade-in zoom-in-95 duration-100"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
-      role="dialog"
-      aria-modal="true"
-      tabindex="-1"
-    >
+<ModalShell
+  {isOpen}
+  {onClose}
+  ariaLabel="Command Palette"
+  backdropClass="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-start justify-center pt-20 p-4 select-none"
+  panelClass="w-full max-w-2xl bg-surface border border-theme-default rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[75vh] animate-in fade-in zoom-in-95 duration-100"
+>
       <!-- Search Input Header -->
       <div class="p-3.5 border-b border-subtle flex items-center gap-3 bg-surface-elevated/40">
         <Search size={18} class="text-accent-theme shrink-0" />
@@ -452,6 +444,4 @@
           {filteredItems.length} result{filteredItems.length === 1 ? '' : 's'}
         </div>
       </div>
-    </div>
-  </div>
-{/if}
+</ModalShell>

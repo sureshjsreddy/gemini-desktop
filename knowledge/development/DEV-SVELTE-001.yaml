@@ -3,7 +3,7 @@ type: development_standard
 title: Svelte 5 Runes State Management & Tailwind CSS v4 Component Standard
 domain: development
 status: approved
-version: 1.16.0
+version: 1.17.0
 authority:
   level: official
   confidence: high
@@ -17,8 +17,11 @@ applies_to:
   - src/lib/stores/**
   - src/lib/theme.svelte.ts
   - src/lib/utils/acpErrors.ts
+  - src/lib/utils/diffViewer.ts
   - src/lib/utils/markdownMath.ts
   - src/lib/utils/promptHistory.ts
+  - src/lib/utils/sessionCleanup.ts
+  - src/lib/utils/streamingMarkdown.ts
   - src/lib/utils/themeResolver.ts
   - src/lib/utils/toolSteps.ts
   - src/app.css
@@ -27,11 +30,11 @@ rule:
   "Frontend code uses Svelte 5 runes (`$state`, `$derived`, `$effect`, `$props`), Tailwind CSS v4 utilities, accessible modals/dialogs, and pure TypeScript utility modules."
 
 do:
-  - "Derive `activeSession = $derived(sessions.find((s) => s.id === activeSessionId) ?? null)` and update `sessions` immutably before `await` IPC calls so `Sidebar` and `ChatView` never drift."
-  - "Use `modalManager` (`src/lib/modal.svelte.ts`) for top-level modals and `dialogManager` (`DialogModal.svelte`) for confirm/alert/prompt flows."
+  - "Derive `activeEngine` (`$derived(engineStore.activeEngine)`) and `activeSession` cleanly from stores/collections, prune all session/message state maps on deletion via `pruneSessionRecords` + `clearLocalSessionMilestones`, and extract heavy page concerns into `acpBridge.ts` / `debugDoctorStore.svelte.ts`."
+  - "Reuse `<ModalShell>` across top-level modals (with `modalManager` and lazy dynamic `import()` chunks), share `<DiffViewer>` + `diffViewer.ts` across diff views, and use `dialogManager` (`DialogModal.svelte`) for confirm/alert/prompt flows."
   - "Enforce modal a11y (`role=\"presentation\"` + Escape backdrop; `role=\"dialog\"`, `aria-modal=\"true\"`, `tabindex=\"-1\"`, `stopPropagation` card) and programmatic focus inside `$effect` (no HTML `autofocus`, avoiding `a11y_autofocus`)."
   - "Use `$derived.by` for presets/validation depending on props so initial prop state is not captured once."
-  - "Sanitize markdown with DOMPurify (`ALLOWED_MARKDOWN_URI_REGEXP`), strip `\\label{...}` before KaTeX, keep shell `$VAR` literal (`markdownMath.ts`), handle `conversation://` links without creating files, and bound DOM/parse cost via LRU cache + message windowing."
+  - "Sanitize markdown with DOMPurify (`ALLOWED_MARKDOWN_URI_REGEXP`), register only curated `highlight.js/lib/core` languages, strip `\\label{...}` before KaTeX, coalesce streaming renders via `requestAnimationFrame` + `findSafeStreamingSplitIndex` (`renderStreamingMarkdown`, avoiding partial-prefix cache thrashing), handle `conversation://` links cleanly, and bound DOM cost with message windowing."
   - "Guard `Esc Esc` rewind via `evaluateEscEscRewind`, recall prompt history only on empty composer (`resolvePromptHistoryNavigation`), support `'adaptive'` OS light/dark theme (`prefers-color-scheme`) + hover preview (`resolveEffectiveTheme`), and keep z-index layering (`z-0` messages, `z-20` composer, `z-30` header, `z-40` menus, `z-50` tooltips)."
 
 dont:

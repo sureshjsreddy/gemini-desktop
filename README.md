@@ -14,8 +14,8 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
 ## ✨ Features
 
 - **🔌 Pluggable Multi-CLI Engine, Quota & Trajectory Maintenance**
-  - **1-Click Engine Switching**: Switch seamlessly between **Gemini CLI (`gemini`)** and **Antigravity CLI (`agy`)** directly from the chat header pill (`<EngineSwitcher />`), sidebar footer badge, or setup/settings modals, backed by the extensible Rust `CliEngineAdapter` registry (`src-tauri/src/engines/`) and `TransportProtocol` seam (`src-tauri/src/transports/`).
-  - **Live CLI Model Catalogs & Fallback Safety**: Queries live model catalogs (`agy models` / Gemini CLI v0.67+ & v0.70+ optional `outputTokens` & `gemma-` plain-text fallback), supports Antigravity `orchestrator` + thinking/effort presets + `gemini-4-*` frontier tiers, remembers workspace models per engine, defaults Gemini connection probes to `auto`, and displays safe `auto (fallback)` labels consistently across header, sidebar footer, and modals when switching engines.
+  - **1-Click Engine Switching**: Switch seamlessly between **Gemini CLI (`gemini`)** and **Antigravity CLI (`agy`)** directly from the chat header pill (`<EngineSwitcher />`), sidebar footer badge, or setup/settings modals, backed by the extensible Rust `CliEngineAdapter` registry (`src-tauri/src/engines/`, encapsulating CLI args, workspace trust, and env injection) and `TransportProtocol` seam (`src-tauri/src/transports/`).
+  - **Live CLI Model Catalogs & Fallback Safety**: Queries live model catalogs (`agy models` / Gemini CLI v0.67+ & v0.70+ optional `outputTokens` & `gemma-` plain-text fallback) from a single `engineStore` catalog source, supports Antigravity `orchestrator` + thinking/effort presets + `gemini-4-*` frontier tiers, remembers workspace models per engine, defaults Gemini connection probes to `auto`, and displays safe `auto (fallback)` labels consistently across header, sidebar footer, and modals when switching engines.
   - **Account Quota Viewer (`agy usage`) & Global CLI Settings**: Monitor Antigravity 5-hour and weekly quota windows with reset times and `/usage` quick jump in `CliSetupModal.svelte`, see `OS System Proxy fallback` diagnostics notes (`agy` 1.5.25+), tune Gemini CLI `model.requestTimeoutMs` (60s/3m/5m/15m presets overriding headers & stream body timeouts), compression, turn limits, ignore filters, and retention, or inspect/compact/prune saved Antigravity CLI trajectories directly from `CliSettingsModal.svelte`.
   - **Instant PATH Health Banner & Windows User Env Sync**: Scopes binary status and `PATH` checks strictly to the selected engine with 1-click user `PATH` repair (`<CliPathStatusBanner />`), non-secret Google Cloud User Environment sync (`GOOGLE_CLOUD_PROJECT` with `GOOGLE_CLOUD_PROJECT_ID` fallback, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_USE_VERTEXAI`, `AGY_ADC_AUTH`), 1-click CLI login launchers (`gemini` / `agy`), native Service Account JSON picking, hardened `--disable-slash-commands` / `--print-timeout` live checks, and HTTP `403`/`407` diagnostics in `CliSetupModal.svelte`.
 
@@ -30,7 +30,7 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
 
 - **⚡ Native Agent Client Protocol (ACP) & Resilient Engine Runtime**
   - Full bidirectional JSON-RPC streaming directly over the child CLI process `stdin`/`stdout`, with ACP `session/close` lifecycle cleanup (`sessionCapabilities.close` on delete, rewind, and continuation), native upstream `session/fork` (`sessionCapabilities.fork`) on full-tail forks, `-32002` recovery across `session/resume`, `session/set_model`, and `session/set_mode`, live retry status banners (`[Retry ...]` extracted from `agent_thought_chunk` into `acp-retry-notice`), actionable error banners (5-hour rolling quota `Select another model` & `Check Usage`, empty organization prepaid credits `Learn more`, HTTP 403 appeal links, combined reasoning/output limits), and `session/resume` recovery that seeds recent prior SQLite turns when falling back to `session/new`.
-  - Resilient JSON-RPC ID parsing and `stopReason: "end_turn"` completion handling across Gemini CLI and Antigravity CLI (`agy`), cleanly separating successful tool outputs from `status === "failed"` errors, hardening ACP `fs/read_text_file` & `fs/write_text_file` against unsafe UNC/device paths and sensitive internal writes, normalizing `file:///` URIs and UTF-8 truncations safely (`truncate_utf8_with_ellipsis`), and quoting PowerShell ACP `terminal/create` arguments.
+  - Resilient JSON-RPC ID parsing and `stopReason: "end_turn"` completion handling across Gemini CLI and Antigravity CLI (`agy`) inside the modular `src-tauri/src/acp_client/` runtime and `acpBridge.ts` frontend listener bridge, cleanly separating successful tool outputs from `status === "failed"` errors, hardening ACP `fs/read_text_file` & `fs/write_text_file` against unsafe UNC/device paths and sensitive writes (`.env*`, `.vscode`, `.git`, `mcp_config.json`, `oauth_creds.json`, `hooks.json`), normalizing `file:///` URIs and UTF-8 truncations safely (`truncate_utf8_with_ellipsis`), and executing ACP `terminal/create` under Win32 Job Objects with bounded timeout termination and PowerShell quoting.
   - Non-blocking real-time model steering mid-flight with mode-aware steering prompts.
   - Interactive **Tool Execution Permission Intercepts & `autoReview` Escalations** — parse `agentCapabilities._meta.antigravity.autoReview`, never auto-approve sensitive paths (`.env*`, `.git`, `.vscode`, `.gemini`, `hooks.json`, `mcp_config.json`, `mcp.json`, `config.json`), `Ask`/`force_ask` reasons, or `autoReview` escalations in `auto_edit` mode, and inspect escalation trigger badges, per-hunk `edit_file` diffs, MCP `server_name`/`tool_name` metadata (`_meta['gemini-cli'].mcp`), decoded `file:///` target paths, and shell commands (`CommandLine`/`command`/`cmd`) before changes occur on your machine.
 
@@ -63,7 +63,7 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
 
 - **💬 Empty-Only Prompt History Recall, Shell-Safe Math & Sanitized Markdown**
   - `↑` and `↓` arrow navigation (`promptHistory.ts` + `ChatPromptComposer.svelte`) cycles through past sent prompts when starting from an empty composer without clobbering active drafts.
-  - XSS-safe markdown and `KaTeX` math rendering (`markdownMath.ts` + `DOMPurify`) with shell-variable safety (`$PATH`, `${VAR}` are never mistaken for inline math), safe `\label{}` macro support, and event-delegated code block copy buttons.
+  - XSS-safe markdown and `KaTeX` math rendering (`markdownMath.ts`, `streamingMarkdown.ts`, `DOMPurify`) with curated `highlight.js/lib/core` languages, `requestAnimationFrame`-coalesced incremental block streaming (`renderStreamingMarkdown`) to keep long responses fast, shell-variable safety (`$PATH`, `${VAR}` are never mistaken for inline math), safe `\label{}` macro support, and event-delegated code block copy buttons.
 
 - **🎨 Adaptive OS Theme, Hover Live Preview & Syntax Highlighting**
   - **Adaptive (System Auto)** mode tracking Windows Light/Dark appearance (`prefers-color-scheme`) across configurable dark palettes + **Platinum Light**, alongside 6 tailored schemes (**Soft Dark (Eye Comfort, default)**, **Warm Dusk (Sepia Dark)**, **Platinum Dark**, **Gemini Aurora**, **Cyber Emerald**, and **Platinum Light**), live hover preview (`Esc` reverts), and comfortable text scaling.
@@ -72,7 +72,7 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
 
 - **🗂️ Workspace Explorer & Visual Studio-Style Git Changes (`Ctrl+Alt+L` / `Ctrl+Shift+G`)**
   - **Streamlined Right Dock Explorer**: Single-chrome tabbed right dock (`Explorer` / `Git`) with persisted panel width and active tab, live Git status badges (`M`, `A`, `U`, `D`, `R`, `!`) & folder activity dots directly in the tree, keyboard arrow navigation, preserved expanded directories across live refreshes, path-qualified file search (`Ctrl+;`), and 1-click attach / `@mention` / diff inspection.
-  - **Cross-Version Git Changes Tool Window**: Compatible across Git `1.8` – `2.54+` (including unborn repositories and monorepo subdirectories), with theme-adaptive UI, Staged/Unstaged diffing, 1-click Pull/Push/Commit & Push, AI Conventional Commit generation, file filtering, `Working tree clean` summary, and actionable recovery for `safe.directory` (`Trust Repository`) and non-Git folders (`Initialize Git Repository`).
+  - **Cross-Version Git Changes Tool Window**: Compatible across Git `1.8` – `2.54+` (including unborn repositories and monorepo subdirectories) with single-spawn `git status --porcelain=v1 --branch` status polling, shared `<DiffViewer>` inspection, theme-adaptive UI, Staged/Unstaged diffing, 1-click Pull/Push/Commit & Push, AI Conventional Commit generation, file filtering, `Working tree clean` summary, path-traversal guards on `git_undo_change`, and actionable recovery for `safe.directory` (`Trust Repository`) and non-Git folders (`Initialize Git Repository`).
 
 - **📁 Split-Pane Workspace Workbench, `.agent/` Detection & Directory Profiles**
   - Searchable split-pane Workspace Management modal (`WorkspaceModal.svelte`) with native folder picking, 1-click EDR-safe folder creation (`create_workspace_directory`), live stack/Git/`GEMINI.md`/`AGENTS.md`/`.agent/` & global `~/.agents/skills` vs `~/.gemini/skills` precedence probing (`probe_workspace_context`), `@` / `/` persona & workflow discovery (`list_agy_agents`), single-row Execution Approval Policy selector, and unsaved-change misclick guards.
@@ -83,8 +83,8 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
   - Rename, export (Markdown/JSON), and delete sessions with ease.
 
 - **🔍 Full-Text Search (SQLite FTS5)**
-  - Embedded local-first SQLite database.
-  - Instant full-text search across previous conversations, code snippets, and responses.
+  - Embedded local-first SQLite database with `WAL` journal mode, composite session/message indexes, poison-safe locking, and transactional fork/rewind mutations.
+  - Instant full-text search across previous conversations, code snippets, and responses, plus full session-state pruning (`sessionCleanup.ts`) and mutex-serialized snapshot diffs (`session_diff.rs`).
 
 - **📚 Reusable Prompt Templates**
   - Built-in prompt library for common developer workflows (Architecture Analysis, Test Generation, Code Refactoring, Documentation, Dead Code Detection).
@@ -107,9 +107,8 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
   - Universal tooltip framework with rich contextual guidance across all icon actions, sidebar controls, and tool intercept triggers.
 
 - **🛡️ Process Management & Safety**
-  - Supervised with native **Windows Job Objects** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
-  - Zero-process-spawn environment diagnostics using native Win32 Registry APIs (`RegOpenKeyExW`) and in-memory executable path caching (`CLI_PATH_CACHE`), eliminating `cmd.exe`/`where.exe` child process forks when opening settings.
-  - Windows `CREATE_NO_WINDOW` execution flags preventing console window flashing.
+  - Strict non-null WebView Content Security Policy (`tauri.conf.json`) paired with native **Windows Job Objects** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
+  - Zero-process-spawn environment diagnostics using native Win32 Registry APIs (`RegOpenKeyExW`), single-pass `PATH` lookup + in-memory executable path caching (`CLI_PATH_CACHE`), and non-blocking `spawn_blocking` command execution without console window flashing (`hide_window` `CREATE_NO_WINDOW`).
   - Guarantees child CLI processes are terminated cleanly on exit without leaving orphaned background tasks.
   - Fallback mock / offline mode when the CLI is in standby.
 
@@ -122,8 +121,8 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
   - Dual guided-form and monospaced raw JSON editors with live status toggle switches (`disabled: true`).
 
 - **🧩 Antigravity Plugins Catalog & AKBO Central Knowledge Pool**
-  - Native GUI for discovering, installing, repairing/updating, validating (`agy plugin validate --json` parsing `findings`, `errors`, `warnings`, and `notes` with `--strict` mode), enabling, importing (`--force` overwrite option for Claude/Gemini imports in `PluginsModal.svelte` / `CliSetupModal.svelte`), and scaffolding Antigravity CLI (`agy`) plugins with YAML `description:` frontmatter in generated `rules/AGENTS.md` and live `mcp_<plugin>_<server>_` 64-character prefix budget warnings.
-  - Built-in 1-click installation & **Repair / Update** for **AKBO Knowledge Oracle & Central Memory Pool** (`akbo`) bundling Hybrid AST Codebase Knowledge Graph (CKG) tools (Incremental TS `ts.Program`/`TypeChecker` + WASM tree-sitter) with filtered 5-minute watched MCP graph caching + **No-MCP CLI fallback** (`cli.cjs` injecting `--central`, `search`, `impact`, `context --brief --raw`, `harvest --summary --no-write-skeleton`, `pool-sync`), lean `rules/AGENTS.md` transport fallback + `skills/akbo/SKILL.md` 1:1 CLI mapping, `SessionStart` turn-1 pool sync (`hooks/on-session-start.cjs`), IDE fallback dynamic per-project pool routing (`AKBO_CENTRAL_POOL_DIR`, `AKBO_DISALLOW_DIRS`, dynamic `tools/call` `pool` injection), non-destructive repo-local `knowledge/` mirroring, workspace/plugin-local `node_modules`/global binary resolution before pinned `akbo-cli@3.6.1`, and `protojson`-compliant staged post-turn memory consolidation ("dreaming").
+  - Native GUI for discovering, installing, repairing/updating, validating (`agy plugin validate --json` parsing `findings`, `errors`, `warnings`, and `notes` with `--strict` mode), enabling, importing (`--force` overwrite option for Claude/Gemini imports in `PluginsModal.svelte` / `CliSetupModal.svelte`), safely uninstalling with strict path-traversal rejection, and scaffolding Antigravity CLI (`agy`) plugins with YAML `description:` frontmatter in generated `rules/AGENTS.md` and live `mcp_<plugin>_<server>_` 64-character prefix budget warnings.
+  - Built-in 1-click installation & **Repair / Update** for **AKBO Knowledge Oracle & Central Memory Pool** (`akbo`, backed by editable hooks/launchers/rules in `src-tauri/resources/akbo/`) bundling Hybrid AST Codebase Knowledge Graph (CKG) tools (Incremental TS `ts.Program`/`TypeChecker` + WASM tree-sitter) with filtered 5-minute watched MCP graph caching + **No-MCP CLI fallback** (`cli.cjs` injecting `--central`, `search`, `impact`, `context --brief --raw`, `harvest --summary --no-write-skeleton`, `pool-sync`), lean `rules/AGENTS.md` transport fallback + `skills/akbo/SKILL.md` 1:1 CLI mapping, `SessionStart` turn-1 pool sync (`hooks/on-session-start.cjs`), IDE fallback dynamic per-project pool routing (`AKBO_CENTRAL_POOL_DIR`, `AKBO_DISALLOW_DIRS`, dynamic `tools/call` `pool` injection), non-destructive repo-local `knowledge/` mirroring, workspace/plugin-local `node_modules`/global binary resolution before pinned `akbo-cli@3.6.1`, and `protojson`-compliant staged post-turn memory consolidation ("dreaming").
   - **Central Knowledge Pool & Corporate No-MCP GUI Configuration**: Customize central memory repository paths (`~/.gemini/config/akbo_pool.json`), toggle `--stage-only` proposal review mode, toggle **CLI-Only Mode** (`cliOnlyMode`, omitting `mcp_config.json` when corporate BAIC policy disables MCP), inspect BAIC runtime blocks, detect outdated local installs (`Update to v3.6.1`), and install/update `akbo-cli@3.6.1` locally inside the plugin for offline/proxy-free execution in `PluginsModal.svelte`.
   - Clean lifecycle uninstallation and disk directory cleanup.
 
@@ -224,8 +223,12 @@ npm test
 # Type check Svelte & TypeScript
 npm run check
 
-# Run Rust unit tests
+# Run Rust unit tests & Clippy lints
 cargo test --manifest-path src-tauri/Cargo.toml --lib
+cargo clippy --manifest-path src-tauri/Cargo.toml --no-deps
+
+# Validate Knowledge Base
+akbo validate . -j
 ```
 
 ### 5. Build for Production

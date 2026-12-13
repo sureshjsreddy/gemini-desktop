@@ -4,20 +4,27 @@
   import { dialogManager } from "$lib/dialog.svelte";
   import { RotateCcw, History, Clock, X, CheckCircle2, AlertTriangle, FileCode2, MessageSquare } from "lucide-svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import ModalShell from "$lib/components/ModalShell.svelte";
 
   let {
+    isOpen = false,
     workspace = null,
     session = null,
     messages = [],
     selectedMessageId = null,
+    onClose,
     onRewound,
   }: {
+    isOpen?: boolean;
     workspace: Workspace | null;
     session: Session | null;
     messages: Message[];
     selectedMessageId?: string | null;
+    onClose?: () => void;
     onRewound: (targetMessageId: string, rewoundCount: number, restoredFiles: string[], prevPrompt?: string | null) => void;
   } = $props();
+
+  let effectiveOpen = $derived(isOpen || modalManager.isOpen("rewind"));
 
   let targetId = $state<string | null>(null);
   let revertMode = $state<"both" | "conversation" | "code">("both");
@@ -63,7 +70,7 @@
   );
 
   $effect(() => {
-    if (modalManager.isOpen("rewind")) {
+    if (effectiveOpen) {
       if (selectedMessageId) {
         let match = turns.find((t) => t.id === selectedMessageId);
         if (!match) {
@@ -84,7 +91,11 @@
   });
 
   function close() {
-    modalManager.close();
+    if (onClose) {
+      onClose();
+    } else {
+      modalManager.close();
+    }
   }
 
   async function handleRewind() {
@@ -123,22 +134,13 @@
   }
 </script>
 
-{#if modalManager.isOpen("rewind")}
-  <div
-    class="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4"
-    role="presentation"
-    onclick={close}
-    onkeydown={(e) => e.key === "Escape" && close()}
-  >
-    <div
-      bind:this={modalCardElem}
-      class="bg-surface-elevated border border-subtle rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh] text-primary-theme focus:outline-none"
-      role="dialog"
-      aria-modal="true"
-      tabindex="-1"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
-    >
+<ModalShell
+  isOpen={effectiveOpen}
+  onClose={close}
+  bind:panelEl={modalCardElem}
+  ariaLabel="Rewind Conversation"
+  panelClass="bg-surface-elevated border border-subtle rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh] text-primary-theme focus:outline-none"
+>
       <!-- Header -->
       <div class="px-6 py-4 border-b border-subtle flex items-center justify-between bg-surface/50">
         <div class="flex items-center gap-2.5">
@@ -339,6 +341,4 @@
           </div>
         </div>
       </div>
-    </div>
-  </div>
-{/if}
+</ModalShell>
