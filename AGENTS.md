@@ -8,7 +8,7 @@ Do **not** preload `knowledge/index.yaml` or bulk-read unrelated KB units upfron
 - **Symbol / `.svelte` / RPC search:** `akbo search <query> --central -j`
 - **Symbol slice / blast radius:** `akbo context <symbol> --central --scope symbol --depth 1 --brief --raw` | `akbo impact <target> --central --scope architectural -j`
 - **Cross-cutting lookup:** Inspect [`knowledge/index.yaml`](knowledge/index.yaml) (29 units) and read only the 1–2 relevant files.
-- **Note:** Requires `akbo-cli@3.6.1+` and `--central` on `search`/`context`/`impact` so caches stay in `~/.akb/central-pool` (never commit `.akb/`). `akbo` indexes Rust, `.ts`/`.js`, `.svelte` `<script>` components/imports, and Tauri `invoke()` RPC calls; use normal search/read for `.svelte` HTML template markup.
+- **Note:** Requires `akbo-cli@3.7.0+` and `--central` on `search`/`context`/`impact` so caches stay in `~/.akb/central-pool` (never commit `.akb/`). `akbo` indexes Rust, `.ts`/`.js` (including exported arrow/function expressions), `.svelte` `<script>` components/imports, and Tauri `invoke()` RPC calls; use normal search/read for `.svelte` HTML template markup.
 
 ## Core Invariants
 - **Stack:** Tauri v2 (Rust) + SvelteKit 2 (Svelte 5 runes, `adapter-static`) + local SQLite FTS5 (`gemini_desktop.db`).

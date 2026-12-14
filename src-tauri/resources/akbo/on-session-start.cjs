@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
-const { execFileSync, execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 function emitEmpty() {
   process.stdout.write('{}');
@@ -18,7 +18,7 @@ function resolveProjectName(targetDir) {
   let projectName = path.basename(absTarget);
   if (fs.existsSync(absTarget)) {
     try {
-      const gitRemote = execSync('git config --get remote.origin.url', {
+      const gitRemote = execFileSync('git', ['config', '--get', 'remote.origin.url'], {
         cwd: absTarget,
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 2000
@@ -29,7 +29,7 @@ function resolveProjectName(targetDir) {
       }
     } catch {}
     try {
-      const topLevel = execSync('git rev-parse --show-toplevel', {
+      const topLevel = execFileSync('git', ['rev-parse', '--show-toplevel'], {
         cwd: absTarget,
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 2000
@@ -145,13 +145,19 @@ function main() {
   let globalBin = null;
   if (!localCliEntry) {
     try {
-      const checkCmd = process.platform === 'win32' ? 'where akbo' : 'which akbo';
-      const out = execSync(checkCmd, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).toString().trim();
+      const checkCmd = process.platform === 'win32' ? 'where.exe' : 'which';
+      const out = execFileSync(checkCmd, ['akbo'], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).toString().trim();
       if (out) globalBin = out.split(/\r?\n/)[0].trim();
     } catch {}
   }
 
-  const env = { ...process.env, AKBO_DISALLOW_DIRS: resolvedPluginDir };
+  const existingDisallowed = process.env.AKBO_DISALLOW_DIRS
+    ? process.env.AKBO_DISALLOW_DIRS.split(',').map(s => s.trim()).filter(Boolean)
+    : [];
+  if (!existingDisallowed.some(d => isSameDir(d, resolvedPluginDir))) {
+    existingDisallowed.push(resolvedPluginDir);
+  }
+  const env = { ...process.env, AKBO_DISALLOW_DIRS: existingDisallowed.join(',') };
   let syncSummary = null;
 
   if (localCliEntry) {
@@ -166,12 +172,27 @@ function main() {
     } catch {}
   } else if (globalBin) {
     try {
-      const out = execSync(`akbo pool-sync "${workspacePath}" -j`, {
-        cwd: workspacePath,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 5000,
-        env
-      }).toString().trim();
+      const siblingCli = path.join(path.dirname(globalBin), 'node_modules', 'akbo-cli', 'dist', 'cli.js');
+      const out = fs.existsSync(siblingCli)
+        ? execFileSync(process.execPath, [siblingCli, 'pool-sync', workspacePath, '-j'], {
+            cwd: workspacePath,
+            stdio: ['ignore', 'pipe', 'ignore'],
+            timeout: 5000,
+            env
+          }).toString().trim()
+        : execFileSync(
+            process.platform === 'win32' ? 'akbo' : globalBin,
+            process.platform === 'win32'
+              ? ['pool-sync', `"${workspacePath.replace(/"/g, '\\"')}"`, '-j']
+              : ['pool-sync', workspacePath, '-j'],
+            {
+              cwd: workspacePath,
+              stdio: ['ignore', 'pipe', 'ignore'],
+              timeout: 5000,
+              shell: process.platform === 'win32',
+              env
+            }
+          ).toString().trim();
       syncSummary = JSON.parse(out);
     } catch {}
   } else {
@@ -195,7 +216,7 @@ function main() {
     ? ` (pool: ${syncSummary.poolDir}, writable: ${syncSummary.writable !== false}${syncSummary.writable === false && syncSummary.writeError ? ` [${syncSummary.writeError}]` : ''})`
     : '';
   const offlineHint = syncSummary && syncSummary.offlineBinaryMissing
-    ? ' Note: install akbo-cli@3.6.1 locally in Plugins -> AKBO for offline speed.'
+    ? ' Note: install akbo-cli@3.7.0 locally in Plugins -> AKBO for offline speed.'
     : '';
 
   const message =

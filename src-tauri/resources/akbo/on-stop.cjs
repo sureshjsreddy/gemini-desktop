@@ -1,11 +1,47 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 function allowStop() {
   // Antigravity CLI parses hook stdout via protojson; emit an empty JSON object when allowing stop.
   process.stdout.write('{}');
+}
+
+function wrapWinShellArg(arg) {
+  if (arg === '') return '""';
+  if (!/[\s"&|<>^()]/.test(arg)) return arg;
+  return `"${String(arg).replace(/"/g, '\\"')}"`;
+}
+
+function resolveProjectName(targetDir) {
+  const absTarget = path.resolve(targetDir);
+  let projectName = path.basename(absTarget);
+  if (fs.existsSync(absTarget)) {
+    try {
+      const gitRemote = execFileSync('git', ['config', '--get', 'remote.origin.url'], {
+        cwd: absTarget,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 3000
+      }).toString().trim();
+      if (gitRemote) {
+        const match = gitRemote.match(/[:\/]([^\/:]+?)(\.git)?$/);
+        if (match && match[1]) return match[1];
+      }
+    } catch {}
+    try {
+      const topLevel = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+        cwd: absTarget,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 3000
+      }).toString().trim();
+      if (topLevel) {
+        const topBase = path.basename(path.resolve(topLevel));
+        if (topBase) projectName = topBase;
+      }
+    } catch {}
+  }
+  return projectName && projectName !== '.' && projectName !== '..' ? projectName : 'root';
 }
 
 function main() {
@@ -52,12 +88,13 @@ function main() {
   const userHome = process.env.USERPROFILE || process.env.HOME || '';
   const configFile = path.join(userHome, '.gemini', 'config', 'akbo_pool.json');
 
-  let centralPoolRoot = process.env.AKBO_CENTRAL_POOL_DIR || process.env.AKBO_POOL_DIR;
+  let centralPoolRoot = process.env.AKBO_CENTRAL_POOL_DIR || '';
+  const explicitProjectPool = process.env.AKBO_POOL_DIR ? process.env.AKBO_POOL_DIR.trim() : '';
   let stageOnly = true;
 
   if (fs.existsSync(configFile)) {
     try {
-      const cfg = JSON.parse(fs.readFileSync(configFile, 'utf-8'));
+      const cfg = JSON.parse(fs.readFileSync(configFile, 'utf-8').replace(/^\uFEFF/, ''));
       if (cfg.centralPoolDir && cfg.centralPoolDir.trim()) {
         centralPoolRoot = cfg.centralPoolDir.trim();
       }
@@ -71,23 +108,10 @@ function main() {
     centralPoolRoot = path.join(userHome, '.akb', 'central-pool');
   }
 
-  let projectName = path.basename(path.resolve(workspacePath));
-  try {
-    const gitRemote = execSync('git config --get remote.origin.url', {
-      cwd: workspacePath,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 3000
-    }).toString().trim();
-
-    if (gitRemote) {
-      const match = gitRemote.match(/\/([^\/]+?)(\.git)?$/);
-      if (match && match[1]) {
-        projectName = match[1];
-      }
-    }
-  } catch {}
-
-  const targetProjectPool = path.join(centralPoolRoot, 'projects', projectName);
+  const projectName = resolveProjectName(workspacePath);
+  const targetProjectPool = explicitProjectPool && !process.env.AKBO_CENTRAL_POOL_DIR
+    ? path.resolve(explicitProjectPool)
+    : path.join(path.resolve(centralPoolRoot), 'projects', projectName);
   try {
     fs.mkdirSync(targetProjectPool, { recursive: true });
   } catch {}
@@ -223,44 +247,83 @@ function main() {
 
   // Run dreaming exclusively in targetProjectPool
   try {
-    const stageArg = stageOnly ? ' --stage-only' : ' --auto-approve';
-    const PINNED_PKG = 'akbo-cli@3.6.1';
-    let runner = `npx -y ${PINNED_PKG}`;
+    const stageFlag = stageOnly ? '--stage-only' : '--auto-approve';
+    const PINNED_PKG = 'akbo-cli@3.7.0';
+    const dreamArgs = ['dream', workspacePath, '--pool', targetProjectPool, stageFlag, '--json'];
 
+    let cliEntry = null;
     try {
       const pkgJsonPath = path.join(workspacePath, 'package.json');
       const localCli = path.join(workspacePath, 'dist', 'cli.js');
       if (fs.existsSync(pkgJsonPath) && fs.existsSync(localCli)) {
         const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
         if (pkg && pkg.name === 'akbo-cli') {
-          runner = `"${process.execPath}" "${localCli}"`;
+          cliEntry = localCli;
         }
       }
     } catch {}
 
-    if (runner.startsWith('npx')) {
+    if (!cliEntry) {
       const pluginLocalCli = path.join(resolvedPluginDir, 'node_modules', 'akbo-cli', 'dist', 'cli.js');
       if (fs.existsSync(pluginLocalCli)) {
-        runner = `"${process.execPath}" "${pluginLocalCli}"`;
+        cliEntry = pluginLocalCli;
       }
     }
 
-    if (runner.startsWith('npx')) {
+    let globalAkboBin = null;
+    if (!cliEntry) {
       try {
-        const checkCmd = process.platform === 'win32' ? 'where akbo' : 'which akbo';
-        execSync(checkCmd, { stdio: 'ignore', timeout: 2000 });
-        runner = 'akbo';
+        const checkCmd = process.platform === 'win32' ? 'where.exe' : 'which';
+        const foundOut = execFileSync(checkCmd, ['akbo'], {
+          stdio: ['ignore', 'pipe', 'ignore'],
+          timeout: 2000
+        }).toString().trim();
+        const firstBin = foundOut.split(/\r?\n/).map(s => s.trim()).find(Boolean);
+        if (firstBin) {
+          const siblingCli = path.join(path.dirname(firstBin), 'node_modules', 'akbo-cli', 'dist', 'cli.js');
+          if (fs.existsSync(siblingCli)) {
+            cliEntry = siblingCli;
+          } else {
+            globalAkboBin = firstBin;
+          }
+        }
       } catch {}
     }
 
-    const cmd = `${runner} dream "${workspacePath}" --pool "${targetProjectPool}"${stageArg} --json`;
-
-    execSync(cmd, {
+    const existingDisallowed = process.env.AKBO_DISALLOW_DIRS
+      ? process.env.AKBO_DISALLOW_DIRS.split(',').map(s => s.trim()).filter(Boolean)
+      : [];
+    if (!existingDisallowed.some(d => isSameDir(d, resolvedPluginDir))) {
+      existingDisallowed.push(resolvedPluginDir);
+    }
+    const dreamEnv = {
+      ...process.env,
+      AKBO_POOL_DIR: targetProjectPool,
+      AKBO_DISALLOW_DIRS: existingDisallowed.join(',')
+    };
+    const execOpts = {
       cwd: workspacePath,
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 30000,
-      env: { ...process.env, AKBO_POOL_DIR: targetProjectPool }
-    });
+      env: dreamEnv
+    };
+
+    if (cliEntry) {
+      execFileSync(process.execPath, [cliEntry, ...dreamArgs], execOpts);
+    } else if (globalAkboBin) {
+      if (process.platform === 'win32') {
+        execFileSync('akbo', dreamArgs.map(wrapWinShellArg), { ...execOpts, shell: true });
+      } else {
+        execFileSync(globalAkboBin, dreamArgs, execOpts);
+      }
+    } else {
+      const npxArgs = ['-y', PINNED_PKG, ...dreamArgs];
+      if (process.platform === 'win32') {
+        execFileSync('npx', npxArgs.map(wrapWinShellArg), { ...execOpts, shell: true });
+      } else {
+        execFileSync('npx', npxArgs, execOpts);
+      }
+    }
 
     // Ensure workspace remains unpolluted (clean any stray .akb created during dream)
     try {

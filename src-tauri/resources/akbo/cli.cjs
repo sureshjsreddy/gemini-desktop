@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
-const { spawn, execSync } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 function samePath(a, b) {
   const ra = path.resolve(a);
@@ -51,8 +51,8 @@ if (!existingDisallowed.some(d => samePath(d, resolvedPluginDir))) {
 }
 env.AKBO_DISALLOW_DIRS = existingDisallowed.join(',');
 
-// Resolve akbo-cli runner: workspace repo -> plugin-local node_modules -> global akbo -> npx pinned 3.6.1
-const PINNED_PKG = 'akbo-cli@3.6.1';
+// Resolve akbo-cli runner: workspace repo -> plugin-local node_modules -> global akbo -> npx pinned 3.7.0
+const PINNED_PKG = 'akbo-cli@3.7.0';
 let command = null;
 let args = [];
 let useShell = false;
@@ -73,8 +73,8 @@ if (!command) {
 
 if (!command) {
   try {
-    const checkCmd = process.platform === 'win32' ? 'where akbo' : 'which akbo';
-    const foundOut = execSync(checkCmd, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).toString().trim();
+    const checkCmd = process.platform === 'win32' ? 'where.exe' : 'which';
+    const foundOut = execFileSync(checkCmd, ['akbo'], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).toString().trim();
     const firstBin = foundOut.split(/\r?\n/).map(s => s.trim()).find(Boolean);
     if (firstBin) {
       // On Windows global npm installs, prefer direct node invocation of sibling dist/cli.js to avoid cmd.exe quoting issues

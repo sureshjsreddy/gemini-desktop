@@ -275,14 +275,14 @@ pub fn save_akbo_pool_config_internal(config: &AkboPoolConfig) -> Result<AgyPlug
     })
 }
 
-const AKBO_CLI_VERSION: &str = "3.6.1";
+const AKBO_CLI_VERSION: &str = "3.7.0";
 
 fn akbo_manifest_json() -> serde_json::Value {
     serde_json::json!({
         "name": "akbo",
         "displayName": "AKBO Knowledge Oracle & Central Memory Pool",
         "version": AKBO_CLI_VERSION,
-        "description": "Hybrid AST Codebase Knowledge Graph (Incremental TS Program/TypeChecker + WASM tree-sitter), filtered 5m watched MCP graph cache + No-MCP CLI fallback (--central, search, impact, pool-sync), centralized cross-project knowledge pooling, AST-backed convention guardrails, and staged post-conversation memory consolidation ('dreaming')."
+        "description": "Hybrid AST Codebase Knowledge Graph (Incremental TS Program/TypeChecker + single-parse WASM tree-sitter), indexed O(1) edge linking, hardened VM filter sandbox, deletion-aware watched MCP graph cache + No-MCP CLI fallback (--central, search, impact, pool-sync), centralized cross-project knowledge pooling, AST-backed convention guardrails, and staged post-conversation memory consolidation ('dreaming')."
     })
 }
 
@@ -1152,13 +1152,18 @@ mod tests {
     #[test]
     fn test_akbo_on_stop_script_syntax() {
         let on_stop = akbo_on_stop_script();
-        assert!(on_stop.contains("akbo-cli@3.6.1"));
+        assert!(on_stop.contains("akbo-cli@3.7.0"));
+        assert!(!on_stop.contains("akbo-cli@3.6.1"));
         assert!(!on_stop.contains("akbo-cli@3.6.0"));
         assert!(!on_stop.contains("akbo-cli@3.5.0"));
         assert!(!on_stop.contains("akbo-cli@3.4.0"));
         assert!(!on_stop.contains("akbo-cli@3.3.0"));
         assert!(on_stop.contains("node_modules"));
-        assert!(on_stop.contains("dream \"${workspacePath}\""));
+        assert!(on_stop.contains("execFileSync"));
+        assert!(on_stop.contains("['dream', workspacePath, '--pool', targetProjectPool"));
+        assert!(on_stop.contains("AKBO_DISALLOW_DIRS"));
+        assert!(on_stop.contains("resolveProjectName"));
+        assert!(on_stop.contains("\\uFEFF"));
         assert!(on_stop.contains("payload.continuationActive || payload.continuation_active"));
         assert!(on_stop.contains("process.stdout.write('{}')"));
         assert!(on_stop.contains("isSameDir(rawWorkspace, resolvedPluginDir)"));
@@ -1173,7 +1178,7 @@ mod tests {
     fn test_akbo_manifest_and_rules_contracts() {
         let manifest = akbo_manifest_json();
         assert_eq!(manifest.get("name").and_then(|v| v.as_str()), Some("akbo"));
-        assert_eq!(manifest.get("version").and_then(|v| v.as_str()), Some("3.6.1"));
+        assert_eq!(manifest.get("version").and_then(|v| v.as_str()), Some("3.7.0"));
         assert!(manifest.get("skills").is_none(), "skills should be auto-discovered by agy");
         assert!(manifest.get("rules").is_none(), "rules should be auto-discovered by agy");
         assert!(manifest.get("mcpServers").is_none(), "mcpServers should be auto-discovered by agy");
@@ -1191,12 +1196,15 @@ mod tests {
         assert!(!rules.contains("`content`: Concrete technical description"));
 
         let skill = akbo_skill_markdown();
-        assert!(skill.contains("akbo-cli@3.6.1"));
+        assert!(skill.contains("akbo-cli@3.7.0"));
         assert!(skill.contains("cli.cjs"));
         assert!(skill.contains("--central"));
         assert!(skill.contains("pool-sync"));
+        assert!(skill.contains("check <dir> --staged -j"));
+        assert!(skill.contains("init-hooks <dir> [--pool <path>]"));
         assert!(skill.contains("harvest <dir> --summary --no-write-skeleton -j"));
         assert!(skill.contains("--scope symbol --depth 1"));
+        assert!(!skill.contains("akbo-cli@3.6.1"));
         assert!(!skill.contains("akbo-cli@3.6.0"));
         assert!(!skill.contains("akbo-cli@3.5.0"));
         assert!(!skill.contains("akbo-cli@3.4.0"));
@@ -1207,28 +1215,36 @@ mod tests {
     #[test]
     fn test_akbo_mcp_and_cli_wrapper_syntax() {
         let mcp = akbo_mcp_script();
-        assert!(mcp.contains("akbo-cli@3.6.1"));
+        assert!(mcp.contains("akbo-cli@3.7.0"));
+        assert!(!mcp.contains("akbo-cli@3.6.1"));
         assert!(!mcp.contains("akbo-cli@3.6.0"));
         assert!(!mcp.contains("akbo-cli@3.5.0"));
         assert!(!mcp.contains("akbo-cli@3.4.0"));
         assert!(!mcp.contains("akbo-cli@3.3.0"));
         assert!(!mcp.contains("@latest"));
+        assert!(mcp.contains("execFileSync"));
+        assert!(mcp.contains("\\uFEFF"));
         assert!(mcp.contains("node_modules"));
         assert!(mcp.contains("AKBO_CENTRAL_POOL_DIR"));
         assert!(mcp.contains("isPluginFallback"));
         assert!(mcp.contains("delete env.AKBO_POOL_DIR"));
         assert!(mcp.contains("AKBO_DISALLOW_DIRS"));
         assert!(mcp.contains("mirrorLocalKnowledge"));
+        assert!(mcp.contains("akbo_list_invariants"));
+        assert!(mcp.contains("akbo_guard"));
+        assert!(mcp.contains("akbo_filter"));
         assert!(mcp.contains("tools/call"));
         assert!(mcp.contains("--pool"));
         assert!(mcp.contains("mcp"));
 
         let cli = akbo_cli_script();
-        assert!(cli.contains("akbo-cli@3.6.1"));
+        assert!(cli.contains("akbo-cli@3.7.0"));
+        assert!(!cli.contains("akbo-cli@3.6.1"));
         assert!(!cli.contains("akbo-cli@3.6.0"));
         assert!(!cli.contains("akbo-cli@3.5.0"));
         assert!(!cli.contains("akbo-cli@3.4.0"));
         assert!(!cli.contains("@latest"));
+        assert!(cli.contains("execFileSync"));
         assert!(cli.contains("node_modules"));
         assert!(cli.contains("AKBO_DISALLOW_DIRS"));
         assert!(cli.contains("'--central'"));
@@ -1413,6 +1429,99 @@ mod tests {
             serde_json::from_str(String::from_utf8_lossy(&explicit_pool_out.stdout).trim()).unwrap();
         assert_eq!(explicit_pool_json["argv"][0], "invariants");
 
+        // 5. on-stop.cjs strips UTF-8 BOM from akbo_pool.json and invokes dream safely via plugin-local node_modules/akbo-cli/dist/cli.js
+        let config_dir = fake_home.join(".gemini").join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let custom_pool_root = tmp_root.join("BomCustomPool");
+        let bom_pool_json = format!(
+            "\u{FEFF}{{\"centralPoolDir\": {}, \"stageOnly\": false}}",
+            serde_json::to_string(&custom_pool_root.to_string_lossy()).unwrap()
+        );
+        std::fs::write(config_dir.join("akbo_pool.json"), bom_pool_json).unwrap();
+        let custom_obs_dir = custom_pool_root
+            .join("projects")
+            .join("SampleAutoWin")
+            .join(".akb")
+            .join("sessions")
+            .join("agent-1");
+        std::fs::create_dir_all(&custom_obs_dir).unwrap();
+        std::fs::write(
+            custom_obs_dir.join("observations.jsonl"),
+            r#"{"id":"obs-1","topic":"auth","finding":"check token","status":"recorded"}"#,
+        )
+        .unwrap();
+        let dream_capture_path = tmp_root.join("dream_capture.json");
+        std::fs::write(
+            local_cli_dir.join("cli.js"),
+            format!(
+                "require('fs').writeFileSync({}, JSON.stringify({{ argv: process.argv.slice(2), disallow: process.env.AKBO_DISALLOW_DIRS || '' }}));\n",
+                serde_json::to_string(&dream_capture_path.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+        let mut child_dream = std::process::Command::new("node")
+            .arg(&on_stop_path)
+            .current_dir(&plugin_dir)
+            .env("USERPROFILE", &fake_home)
+            .env("HOME", &fake_home)
+            .env_remove("AKBO_POOL_DIR")
+            .env_remove("AKBO_CENTRAL_POOL_DIR")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            child_dream.stdin.as_mut().unwrap().write_all(payload.as_bytes()).unwrap();
+        }
+        let out_dream = child_dream.wait_with_output().unwrap();
+        assert!(out_dream.status.success());
+        assert_eq!(String::from_utf8_lossy(&out_dream.stdout).trim(), "{}");
+        let dream_capture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&dream_capture_path).unwrap()).unwrap();
+        let dream_argv = dream_capture["argv"].as_array().unwrap();
+        assert_eq!(dream_argv[0], "dream");
+        assert_eq!(dream_argv[4], "--auto-approve");
+        assert!(dream_capture["disallow"]
+            .as_str()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains(&plugin_dir.to_string_lossy().to_lowercase()));
+
+        // 5b. on-session-start.cjs preserves pre-existing AKBO_DISALLOW_DIRS when invoking pool-sync via execFileSync
+        let pool_sync_capture_path = tmp_root.join("pool_sync_capture.json");
+        std::fs::write(
+            local_cli_dir.join("cli.js"),
+            format!(
+                "require('fs').writeFileSync({}, JSON.stringify({{ argv: process.argv.slice(2), disallow: process.env.AKBO_DISALLOW_DIRS || '' }}));\nconsole.log(JSON.stringify({{ poolDir: 'C:\\\\Pool', writable: true }}));\n",
+                serde_json::to_string(&pool_sync_capture_path.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+        let mut child_start_preserve = std::process::Command::new("node")
+            .arg(&on_start_path)
+            .current_dir(&plugin_dir)
+            .env("USERPROFILE", &fake_home)
+            .env("HOME", &fake_home)
+            .env("PLUGIN_ROOT", &plugin_dir)
+            .env("AKBO_DISALLOW_DIRS", "C:\\ExistingDisallowed")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            child_start_preserve.stdin.as_mut().unwrap().write_all(payload.as_bytes()).unwrap();
+        }
+        let out_start_preserve = child_start_preserve.wait_with_output().unwrap();
+        assert!(out_start_preserve.status.success());
+        let ps_capture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&pool_sync_capture_path).unwrap()).unwrap();
+        assert_eq!(ps_capture["argv"][0], "pool-sync");
+        let ps_disallow = ps_capture["disallow"].as_str().unwrap_or("");
+        assert!(ps_disallow.contains("C:\\ExistingDisallowed"));
+        assert!(ps_disallow.to_lowercase().contains(&plugin_dir.to_string_lossy().to_lowercase()));
+
         let _ = std::fs::remove_dir_all(&tmp_root);
     }
 
@@ -1440,6 +1549,20 @@ mod tests {
 
         let mcp_path = plugin_dir.join("mcp.cjs");
         std::fs::write(&mcp_path, akbo_mcp_script()).unwrap();
+
+        // Write a BOM-prefixed akbo_pool.json so mcp.cjs BOM-stripping config load is verified at runtime
+        let custom_bom_pool_root = tmp_root.join("BomMcpCentralPool");
+        let fake_cfg_dir = fake_home.join(".gemini").join("config");
+        std::fs::create_dir_all(&fake_cfg_dir).unwrap();
+        std::fs::write(
+            fake_cfg_dir.join("akbo_pool.json"),
+            format!(
+                "\u{FEFF}{{\"centralPoolDir\": {}, \"stageOnly\": true}}",
+                serde_json::to_string(&custom_bom_pool_root.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+        let effective_pool_root = custom_bom_pool_root;
 
         // Create a deterministic mock `akbo-mcp` binary on PATH that echoes received args/env/tools-call JSON
         let mock_server_js = bin_dir.join("mock_akbo_mcp.cjs");
@@ -1536,8 +1659,30 @@ process.stdin.on('data', (chunk) => {
                 }
             })
             .to_string();
+            let req3 = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "akbo_list_invariants",
+                    "arguments": { "pool": effective_pool_root.to_string_lossy().to_string() }
+                }
+            })
+            .to_string();
+            let req4 = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "akbo_guard",
+                    "arguments": { "file": "src/main.rs", "content": "fn main() {}" }
+                }
+            })
+            .to_string();
             writeln!(stdin, "{}", req1).unwrap();
             writeln!(stdin, "{}", req2).unwrap();
+            writeln!(stdin, "{}", req3).unwrap();
+            writeln!(stdin, "{}", req4).unwrap();
         }
 
         let output = child.wait_with_output().unwrap();
@@ -1549,19 +1694,25 @@ process.stdin.on('data', (chunk) => {
             .filter(|l| !l.trim().is_empty())
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(lines.len(), 2, "Expected 2 JSON-RPC responses, got: {}", stdout_str);
+        assert_eq!(lines.len(), 4, "Expected 4 JSON-RPC responses, got: {}", stdout_str);
 
-        // Response 1: write tool missing `dir` in plugin fallback must fail fast with isError: true
-        assert_eq!(lines[0]["id"], 1);
-        assert_eq!(lines[0]["result"]["isError"], true);
+        // Match JSON-RPC responses by `id` (local validation errors emit immediately while forwarded calls round-trip via child stdout)
+        let resp1 = lines.iter().find(|r| r["id"] == 1).expect("Response for id=1");
+        let resp2 = lines.iter().find(|r| r["id"] == 2).expect("Response for id=2");
+        let resp3 = lines.iter().find(|r| r["id"] == 3).expect("Response for id=3");
+        let resp4 = lines.iter().find(|r| r["id"] == 4).expect("Response for id=4");
 
-        // Response 2: `dir` triggers dynamic pool injection + central pool env + local knowledge mirroring
-        assert_eq!(lines[1]["id"], 2);
-        let res2 = &lines[1]["result"];
+        // Response 1, 3, 4: write, invariant, and guard tools missing `dir` in plugin fallback must fail fast with isError: true
+        assert_eq!(resp1["result"]["isError"], true);
+        assert_eq!(resp3["result"]["isError"], true);
+        assert_eq!(resp4["result"]["isError"], true);
+
+        // Response 2: `dir` triggers dynamic pool injection + BOM-stripped central pool env + local knowledge mirroring
+        let res2 = &resp2["result"];
         assert!(res2["envPool"].is_null(), "AKBO_POOL_DIR must not be pinned in plugin fallback");
         assert_eq!(
             res2["envCentralPool"].as_str(),
-            Some(pool_root.to_string_lossy().as_ref())
+            Some(effective_pool_root.to_string_lossy().as_ref())
         );
         assert!(res2["envDisallowDirs"]
             .as_str()
@@ -1569,13 +1720,14 @@ process.stdin.on('data', (chunk) => {
             .to_lowercase()
             .contains(&plugin_dir.to_string_lossy().to_lowercase()));
 
-        let expected_pool = pool_root.join("projects").join("AutoWinSample");
+        let expected_pool = effective_pool_root.join("projects").join("AutoWinSample");
         assert_eq!(
             res2["forwardedParams"]["arguments"]["pool"].as_str(),
             Some(expected_pool.to_string_lossy().as_ref())
         );
         assert!(expected_pool.join("knowledge").join("architecture").join("ARCH-SYS-001.yaml").exists());
-        assert!(!pool_root.join("projects").join("akbo").exists());
+        assert!(!effective_pool_root.join("projects").join("akbo").exists());
+        assert!(!pool_root.exists());
 
         let _ = std::fs::remove_dir_all(&tmp_root);
     }
@@ -1624,7 +1776,7 @@ process.stdin.on('data', (chunk) => {
     }
 
     #[test]
-    fn test_write_builtin_akbo_plugin_bundle_generates_3_6_1_and_preserves_pool_config() {
+    fn test_write_builtin_akbo_plugin_bundle_generates_3_7_0_and_preserves_pool_config() {
         let fake_home = std::env::temp_dir().join(format!(
             "gemini_desktop_akbo_bundle_test_{}",
             uuid::Uuid::new_v4()
@@ -1640,7 +1792,7 @@ process.stdin.on('data', (chunk) => {
         let manifest_raw = std::fs::read_to_string(plugin_dir.join("plugin.json")).unwrap();
         let manifest: serde_json::Value = serde_json::from_str(&manifest_raw).unwrap();
         assert_eq!(manifest["name"], "akbo");
-        assert_eq!(manifest["version"], "3.6.1");
+        assert_eq!(manifest["version"], "3.7.0");
         assert!(manifest["description"].as_str().unwrap_or("").contains("TypeChecker"));
         assert!(manifest["description"].as_str().unwrap_or("").contains("No-MCP CLI fallback"));
         assert!(manifest.get("skills").is_none());
@@ -1648,14 +1800,16 @@ process.stdin.on('data', (chunk) => {
         assert!(manifest.get("mcpServers").is_none());
 
         let mcp_js = std::fs::read_to_string(plugin_dir.join("mcp.cjs")).unwrap();
-        assert!(mcp_js.contains("akbo-cli@3.6.1"));
+        assert!(mcp_js.contains("akbo-cli@3.7.0"));
+        assert!(!mcp_js.contains("akbo-cli@3.6.1"));
         assert!(!mcp_js.contains("akbo-cli@3.6.0"));
         assert!(!mcp_js.contains("akbo-cli@3.5.0"));
         assert!(!mcp_js.contains("akbo-cli@3.4.0"));
         assert!(!mcp_js.contains("akbo-cli@3.3.0"));
 
         let cli_js = std::fs::read_to_string(plugin_dir.join("cli.cjs")).unwrap();
-        assert!(cli_js.contains("akbo-cli@3.6.1"));
+        assert!(cli_js.contains("akbo-cli@3.7.0"));
+        assert!(!cli_js.contains("akbo-cli@3.6.1"));
         assert!(!cli_js.contains("akbo-cli@3.6.0"));
         assert!(!cli_js.contains("akbo-cli@3.5.0"));
         assert!(!cli_js.contains("akbo-cli@3.4.0"));
@@ -1683,10 +1837,12 @@ process.stdin.on('data', (chunk) => {
 
         let on_start_js = std::fs::read_to_string(plugin_dir.join("hooks").join("on-session-start.cjs")).unwrap();
         assert!(on_start_js.contains("pool-sync"));
-        assert!(on_start_js.contains("akbo-cli@3.6.1"));
+        assert!(on_start_js.contains("akbo-cli@3.7.0"));
+        assert!(!on_start_js.contains("akbo-cli@3.6.1"));
 
         let on_stop_js = std::fs::read_to_string(plugin_dir.join("hooks").join("on-stop.cjs")).unwrap();
-        assert!(on_stop_js.contains("akbo-cli@3.6.1"));
+        assert!(on_stop_js.contains("akbo-cli@3.7.0"));
+        assert!(!on_stop_js.contains("akbo-cli@3.6.1"));
         assert!(!on_stop_js.contains("akbo-cli@3.6.0"));
         assert!(!on_stop_js.contains("akbo-cli@3.5.0"));
         assert!(!on_stop_js.contains("akbo-cli@3.4.0"));
@@ -1700,8 +1856,9 @@ process.stdin.on('data', (chunk) => {
 
         let skill_md =
             std::fs::read_to_string(plugin_dir.join("skills").join("akbo").join("SKILL.md")).unwrap();
-        assert!(skill_md.contains("akbo-cli@3.6.1"));
+        assert!(skill_md.contains("akbo-cli@3.7.0"));
         assert!(skill_md.contains("cli.cjs"));
+        assert!(!skill_md.contains("akbo-cli@3.6.1"));
         assert!(!skill_md.contains("akbo-cli@3.6.0"));
         assert!(!skill_md.contains("akbo-cli@3.5.0"));
         assert!(!skill_md.contains("akbo-cli@3.4.0"));
@@ -1760,23 +1917,23 @@ process.stdin.on('data', (chunk) => {
         std::fs::write(local_pkg_dir.join("dist").join("cli.js"), "console.log('ok');\n").unwrap();
         std::fs::write(
             local_pkg_dir.join("package.json"),
-            r#"{"name":"akbo-cli","version":"3.6.0"}"#,
+            r#"{"name":"akbo-cli","version":"3.6.1"}"#,
         )
         .unwrap();
 
         let outdated_status = get_akbo_cli_status_for_home(&fake_home);
         assert!(outdated_status.local_installed);
-        assert_eq!(outdated_status.local_version.as_deref(), Some("3.6.0"));
+        assert_eq!(outdated_status.local_version.as_deref(), Some("3.6.1"));
 
         std::fs::write(
             local_pkg_dir.join("package.json"),
-            r#"{"name":"akbo-cli","version":"3.6.1"}"#,
+            r#"{"name":"akbo-cli","version":"3.7.0"}"#,
         )
         .unwrap();
 
         let current_status = get_akbo_cli_status_for_home(&fake_home);
         assert!(current_status.local_installed);
-        assert_eq!(current_status.local_version.as_deref(), Some("3.6.1"));
+        assert_eq!(current_status.local_version.as_deref(), Some("3.7.0"));
 
         let _ = std::fs::remove_dir_all(&fake_home);
     }

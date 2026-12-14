@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.17.2] - 2026-12-14
+
+### Changed
+- **AKBO CLI v3.7.0 Plugin, MCP Preset & Documentation Alignment (`plugins.rs`, `resources/akbo/*`, `PluginsModal.svelte`, `mcpPresets.ts`, `AGENTS.md`, `README.md`)**:
+  - Upgraded the bundled AKBO plugin manifest (`version: "3.7.0"`), offline local installer (`AKBO_CLI_VERSION`), launchers (`mcp.cjs`, `cli.cjs`), lifecycle hooks (`on-session-start.cjs`, `on-stop.cjs`), `SKILL.md` (adding `check --staged` and `init-hooks [--pool]` plus v3.7.0 catalog/sandbox/AST notes), `akbo-rules.md` (`brief: true` & plain segment ID guidance), `PluginsModal.svelte`, and the 1-click MCP preset (`PINNED_AKBO_CLI_VERSION`) to `akbo-cli@3.7.0`.
+  - Updated [`AGENTS.md`](AGENTS.md) and [`README.md`](README.md) to reflect `akbo-cli@3.7.0+` capabilities (single-parse WASM tree-sitter + incremental TS `ts.Program`/exported arrow functions, indexed $O(1)$ CKG linking, hardened `node:vm` filter sandbox, deletion-aware cache keys, and argument-safe hook execution).
+
+### Fixed & Hardened
+- **Argument-Safe Hook Subprocesses, BOM Resilience & Fallback Tool Guards (`resources/akbo/mcp.cjs`, `cli.cjs`, `on-session-start.cjs`, `on-stop.cjs`)**:
+  - Replaced shell-interpolated `execSync` calls across Git remote/toplevel probes, `where.exe`/`which` lookups, `on-session-start.cjs` global `pool-sync`, and `on-stop.cjs` `dream` execution with argument-safe `execFileSync` (preferring direct `node` execution of sibling `dist/cli.js` over Windows `.cmd` shell spawns) while preserving pre-existing `AKBO_DISALLOW_DIRS` entries.
+  - Added UTF-8 BOM stripping when reading `~/.gemini/config/akbo_pool.json` in `mcp.cjs` and `on-stop.cjs`, aligned `on-stop.cjs` project-name resolution (`resolveProjectName` with SSH remotes + `git rev-parse --show-toplevel`) and `AKBO_POOL_DIR` vs `AKBO_CENTRAL_POOL_DIR` handling with `KnowledgePoolResolver`, and extended `mcp.cjs` plugin-fallback `dir` guards (`TOOLS_REQUIRING_DIR_IN_FALLBACK`) across all 18 `akbo_*` tools to match `akbo-cli@3.7.0` `checkScanAllowed`.
+
+### Verification & Knowledge Base
+- Updated/expanded tests in `tests/pure-utils.test.mjs` (`mcpPresets` `akbo-cli@3.7.0` pinning & outdated local install detection — **18/18** passing) and `src-tauri/src/commands/plugins.rs` (including BOM-stripped `akbo_pool.json` + argument-safe `execFileSync` runtime tests for `on-stop.cjs`, `on-session-start.cjs`, and `mcp.cjs` — **186/186** Rust tests passing); verified `npm run check` (`0` errors, `0` warnings), `cargo clippy --no-deps`, `npx -y akbo-cli@3.7.0 validate . -j` (**29/29** units valid), and native Windows `npm run tauri build` (`v0.17.2`).
+- Updated Knowledge Units [`PROD-PLUGIN-001.yaml`](knowledge/product/PROD-PLUGIN-001.yaml) (v1.12.0) and [`knowledge/index.yaml`](knowledge/index.yaml).
+
+---
+
 ## [0.17.1] - 2026-12-14
 
 ### Fixed & Hardened

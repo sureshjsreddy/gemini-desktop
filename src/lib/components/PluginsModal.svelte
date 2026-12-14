@@ -98,7 +98,7 @@
       id: "akbo",
       name: "AKBO Knowledge Oracle & Central Memory Pool",
       category: "Knowledge & Memory",
-      description: `Hybrid AST Codebase Knowledge Graph (CKG) with incremental TS AST reuse, filtered 5m MCP cache, No-MCP CLI fallback (cli.cjs, --central, search, impact, pool-sync via akbo-cli@${AKBO_CLI_VERSION}), centralized cross-project memory pooling, and staged post-turn consolidation ('dreaming').`,
+      description: `Hybrid AST Codebase Knowledge Graph (CKG) with single-parse WASM tree-sitter + incremental TS AST, indexed O(1) edge linking, hardened VM filter sandbox, deletion-aware watched MCP cache, No-MCP CLI fallback (cli.cjs, --central, search, impact, pool-sync via akbo-cli@${AKBO_CLI_VERSION}), centralized cross-project memory pooling, and staged post-turn consolidation ('dreaming').`,
       skills: ["akbo"],
     },
     {
@@ -885,7 +885,7 @@
                             <span class="font-medium text-primary-theme">Offline Plugin CLI Runtime (<code class="text-xs">akbo-cli@{AKBO_CLI_VERSION}</code>)</span>
                             <p class="text-muted-theme text-[10px]">
                               {#if akboCliStatus?.localInstalled && isLocalAkboOutdated}
-                                Local plugin runtime is <code class="text-[10px]">v{akboCliStatus.localVersion}</code> — update to <code class="text-[10px]">v{AKBO_CLI_VERSION}</code> for incremental TS AST &amp; filtered cache improvements.
+                                Local plugin runtime is <code class="text-[10px]">v{akboCliStatus.localVersion}</code> — update to <code class="text-[10px]">v{AKBO_CLI_VERSION}</code> for single-parse AST, indexed CKG, security hardening, and deletion-aware cache fixes.
                               {:else if akboCliStatus?.localInstalled}
                                 Installed locally in plugin (<code class="text-[10px]">v{akboCliStatus.localVersion || AKBO_CLI_VERSION}</code>) — zero <code class="text-[10px]">npx</code> or proxy calls needed.
                               {:else}

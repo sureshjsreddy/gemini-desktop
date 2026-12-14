@@ -106,7 +106,7 @@ knowledge_units:
     - id: PROD-PLUGIN-001
       file: "knowledge/product/PROD-PLUGIN-001.yaml"
       title: "Antigravity CLI (agy) Plugins & Extensions Management Standard"
-      purpose: "agy plugin CLI, multi-array validator, --force imports, AKBO resources/hooks/cliOnlyMode (PluginsModal, plugins.rs, resources/akbo/)"
+      purpose: "agy plugin CLI, multi-array validator, --force imports, akbo-cli@3.7.0 resources/execFileSync hooks/cliOnlyMode (PluginsModal, plugins.rs, resources/akbo/)"
 
   decisions:
     - id: ADR-001

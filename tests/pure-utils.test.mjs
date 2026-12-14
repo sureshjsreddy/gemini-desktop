@@ -122,20 +122,21 @@ test("fileFilters: filters ignored and hidden paths cleanly", () => {
   assert.equal(isNodeVisible("README.md", false), true);
 });
 
-test("mcpPresets: AKBO preset pins akbo-cli@3.6.1, respects workspacePath, and flags outdated offline installs", () => {
-  assert.equal(PINNED_AKBO_CLI_VERSION, "3.6.1");
+test("mcpPresets: AKBO preset pins akbo-cli@3.7.0, respects workspacePath, and flags outdated offline installs", () => {
+  assert.equal(PINNED_AKBO_CLI_VERSION, "3.7.0");
   const presets = buildMcpPresets("C:\\repos\\sample-app");
   const akbo = presets.find((p) => p.id === "akbo");
   assert.ok(akbo, "akbo preset should exist");
   assert.equal(akbo.config.command, "npx");
-  assert.deepEqual(akbo.config.args, ["-y", "akbo-cli@3.6.1", "mcp"]);
-  assert.ok(!akbo.config.args.some((a) => a.includes("@latest") || a.includes("3.6.0") || a.includes("3.5.0") || a.includes("3.4.0") || a.includes("3.3.0")));
+  assert.deepEqual(akbo.config.args, ["-y", "akbo-cli@3.7.0", "mcp"]);
+  assert.ok(!akbo.config.args.some((a) => a.includes("@latest") || a.includes("3.6.1") || a.includes("3.6.0") || a.includes("3.5.0") || a.includes("3.4.0") || a.includes("3.3.0")));
 
   assert.equal(isAkboCliVersionOutdated(null), false);
-  assert.equal(isAkboCliVersionOutdated({ localInstalled: false, localVersion: "3.6.0" }), false);
+  assert.equal(isAkboCliVersionOutdated({ localInstalled: false, localVersion: "3.6.1" }), false);
   assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: null }), false);
-  assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.6.1" }), false);
-  assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: " 3.6.1 " }), false);
+  assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.7.0" }), false);
+  assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: " 3.7.0 " }), false);
+  assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.6.1" }), true);
   assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.6.0" }), true);
   assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.5.0" }), true);
   assert.equal(isAkboCliVersionOutdated({ localInstalled: true, localVersion: "3.4.0" }), true);

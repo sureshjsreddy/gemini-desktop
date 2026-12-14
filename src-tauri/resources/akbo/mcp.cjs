@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
-const { spawn, execSync } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 function samePath(a, b) {
   const ra = path.resolve(a);
@@ -27,7 +27,7 @@ if (!centralPoolRoot && !isPluginFallback && process.env.AKBO_POOL_DIR && proces
 }
 if (fs.existsSync(configFile)) {
   try {
-    const cfg = JSON.parse(fs.readFileSync(configFile, 'utf-8'));
+    const cfg = JSON.parse(fs.readFileSync(configFile, 'utf-8').replace(/^\uFEFF/, ''));
     if (cfg.centralPoolDir && cfg.centralPoolDir.trim()) {
       centralPoolRoot = cfg.centralPoolDir.trim();
     }
@@ -47,7 +47,7 @@ function resolveProjectName(targetDir) {
 
   if (fs.existsSync(absTarget)) {
     try {
-      const gitRemote = execSync('git config --get remote.origin.url', {
+      const gitRemote = execFileSync('git', ['config', '--get', 'remote.origin.url'], {
         cwd: absTarget,
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 3000
@@ -62,7 +62,7 @@ function resolveProjectName(targetDir) {
     } catch {}
 
     try {
-      const topLevel = execSync('git rev-parse --show-toplevel', {
+      const topLevel = execFileSync('git', ['rev-parse', '--show-toplevel'], {
         cwd: absTarget,
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 3000
@@ -213,23 +213,26 @@ const env = {
   AKBO_CENTRAL_POOL_DIR: centralPoolRoot
 };
 
+const existingDisallowed = env.AKBO_DISALLOW_DIRS
+  ? env.AKBO_DISALLOW_DIRS.split(',').map(s => s.trim()).filter(Boolean)
+  : [];
+if ((isPluginFallback || !samePath(workspacePath, resolvedPluginDir)) && !existingDisallowed.some(d => samePath(d, resolvedPluginDir))) {
+  existingDisallowed.push(resolvedPluginDir);
+}
+if (existingDisallowed.length > 0) {
+  env.AKBO_DISALLOW_DIRS = existingDisallowed.join(',');
+}
+
 let pinnedProjectPool = null;
 if (isPluginFallback) {
   // Do not pin AKBO_POOL_DIR to projects/akbo when launched from the plugin directory without WORKSPACE_DIR/PROJECT_DIR.
   delete env.AKBO_POOL_DIR;
-  const existingDisallowed = env.AKBO_DISALLOW_DIRS
-    ? env.AKBO_DISALLOW_DIRS.split(',').map(s => s.trim()).filter(Boolean)
-    : [];
-  if (!existingDisallowed.some(d => samePath(d, resolvedPluginDir))) {
-    existingDisallowed.push(resolvedPluginDir);
-  }
-  env.AKBO_DISALLOW_DIRS = existingDisallowed.join(',');
 } else {
   pinnedProjectPool = prepareProjectPool(workspacePath);
   env.AKBO_POOL_DIR = pinnedProjectPool;
 }
 
-const PINNED_PKG = 'akbo-cli@3.6.1';
+const PINNED_PKG = 'akbo-cli@3.7.0';
 let command = 'npx';
 let args = pinnedProjectPool
   ? ['-y', PINNED_PKG, 'mcp', workspacePath, '--pool', pinnedProjectPool]
@@ -264,8 +267,8 @@ if (command === 'npx') {
 
 if (command === 'npx') {
   try {
-    const checkCmd = process.platform === 'win32' ? 'where akbo-mcp' : 'which akbo-mcp';
-    const foundOut = execSync(checkCmd, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).toString().trim();
+    const checkCmd = process.platform === 'win32' ? 'where.exe' : 'which';
+    const foundOut = execFileSync(checkCmd, ['akbo-mcp'], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).toString().trim();
     const firstBin = foundOut.split(/\r?\n/).map(s => s.trim()).find(Boolean);
     if (firstBin) {
       const siblingCli = path.join(path.dirname(firstBin), 'node_modules', 'akbo-cli', 'dist', 'cli.js');
@@ -307,6 +310,7 @@ const child = useShell
 if (isPluginFallback) {
   const TOOLS_REQUIRING_DIR_IN_FALLBACK = new Set([
     'akbo_validate',
+    'akbo_list_invariants',
     'akbo_upsert_unit',
     'akbo_upsert_units',
     'akbo_get_unit',
@@ -314,7 +318,15 @@ if (isPluginFallback) {
     'akbo_import_skills',
     'akbo_record_observation',
     'akbo_scratchpad',
-    'akbo_dream'
+    'akbo_dream',
+    'akbo_guard',
+    'akbo_filter',
+    'akbo_context',
+    'akbo_search',
+    'akbo_impact',
+    'akbo_harvest',
+    'akbo_graph',
+    'akbo_query'
   ]);
 
   child.stdout.pipe(process.stdout);
@@ -349,7 +361,7 @@ if (isPluginFallback) {
             toolArgs.pool = prepareProjectPool(resolvedArgDir);
             msg.params.arguments = toolArgs;
             outLine = JSON.stringify(msg);
-          } else if (!hasExplicitPool && dirIsPluginFallback && TOOLS_REQUIRING_DIR_IN_FALLBACK.has(toolName) && msg.id !== undefined) {
+          } else if (dirIsPluginFallback && TOOLS_REQUIRING_DIR_IN_FALLBACK.has(toolName) && msg.id !== undefined) {
             const errResp = {
               jsonrpc: '2.0',
               id: msg.id,
@@ -357,7 +369,7 @@ if (isPluginFallback) {
                 content: [
                   {
                     type: 'text',
-                    text: `Error: Tool "${toolName}" requires an explicit "dir" (project workspace path) or "pool" when AKBO MCP is started from the plugin directory without WORKSPACE_DIR/PROJECT_DIR.`
+                    text: `Error: Tool "${toolName}" requires an explicit "dir" (project workspace path) when AKBO MCP is started from the plugin directory without WORKSPACE_DIR/PROJECT_DIR.`
                   }
                 ],
                 isError: true

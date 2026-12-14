@@ -3,7 +3,7 @@ type: product_standard
 title: Antigravity CLI (agy) Plugins & Extensions Management Standard
 domain: product
 status: approved
-version: 1.11.0
+version: 1.12.0
 authority:
   level: official
   confidence: high
@@ -19,18 +19,18 @@ applies_to:
   - src-tauri/src/commands/mcp.rs
 
 rule:
-  "Antigravity (`agy`) plugins are managed via `agy plugin` commands and local manifest generation under `~/.gemini/config/plugins/`. Curated `akbo` installation pins `akbo-cli@3.6.1`, isolates caches in `~/.akb/central-pool/`, and supports `cliOnlyMode` for BAIC environments."
+  "Antigravity (`agy`) plugins are managed via `agy plugin` commands and local manifest generation under `~/.gemini/config/plugins/`. Curated `akbo` installation pins `akbo-cli@3.7.0`, isolates caches in `~/.akb/central-pool/`, and supports `cliOnlyMode` for BAIC environments."
 
 do:
   - "Gate `agy plugin` execution strictly on `activeEngine === 'agy'` with `agy` binary present; show an informational banner when `gemini` is active."
-  - "Share `PINNED_AKBO_CLI_VERSION` (`3.6.1`) + `isAkboCliVersionOutdated` (`mcpPresets.ts`) with `get_akbo_cli_status_for_home` and `install_akbo_cli_local`, and display `diagnose_mcp_runtime` BAIC warnings on the `akbo` card."
+  - "Share `PINNED_AKBO_CLI_VERSION` (`3.7.0`) + `isAkboCliVersionOutdated` (`mcpPresets.ts`) with `get_akbo_cli_status_for_home` and `install_akbo_cli_local`, and display `diagnose_mcp_runtime` BAIC warnings on the `akbo` card."
   - "Configure Central Pool via `get_akbo_pool_config`/`save_akbo_pool_config` (`~/.gemini/config/akbo_pool.json`; `stageOnly: true`, `cliOnlyMode: false`; omit `mcp_config.json` when `cliOnlyMode` is `true`)."
-  - "Maintain editable AKBO hook/MCP/CLI scripts and markdown resources in `src-tauri/resources/akbo/` included via `include_str!`; keep `akbo` `plugin.json` metadata-only (relying on `agy` auto-discovery of `skills/`, `rules/`, `hooks.json`, `mcp_config.json`), include YAML `description:` frontmatter in generated `rules/AGENTS.md` files, emit `{}` on stdout from `hooks/on-stop.cjs` (skipping fallback dir turns and empty observations), and route IDE-fallback `mcp.cjs` calls via `AKBO_CENTRAL_POOL_DIR` without workspace `.akb/` writes."
+  - "Maintain editable AKBO hook/MCP/CLI scripts and markdown resources in `src-tauri/resources/akbo/` included via `include_str!`; use argument-safe `execFileSync` subprocesses and BOM-stripped `akbo_pool.json` reads; keep `akbo` `plugin.json` metadata-only (relying on `agy` auto-discovery of `skills/`, `rules/`, `hooks.json`, `mcp_config.json`); include YAML `description:` frontmatter in generated `rules/AGENTS.md` files; emit `{}` on stdout from `hooks/on-stop.cjs` (skipping fallback dir turns and empty observations); and guard IDE-fallback `mcp.cjs` calls across all tools with explicit `dir` enforcement and `AKBO_CENTRAL_POOL_DIR` routing without workspace `.akb/` writes."
   - "Validate plugin directory names strictly against `..` and path separators in `uninstall_agy_plugin_internal`, offload plugin/MCP commands and `diagnose_mcp_runtime` to `spawn_blocking`, parse all arrays in `agy plugin validate --json` (`findings`, `issues`, `errors`, `warnings`, `notes`) with `file` paths inside `parse_plugin_validation_output`, expose `--force` overwrite options for Claude/Gemini plugin imports, and show the 64-character `mcp_<plugin>_<server>_` prefix budget in `PluginsModal.svelte`."
 
 dont:
   - "Do not execute `agy plugin` commands when `gemini` is active or overwrite existing custom plugin directories without confirmation."
-  - "Do not use floating `@latest` npm specifiers in AKBO launchers/presets (pin `akbo-cli@3.6.1`)."
+  - "Do not use floating `@latest` npm specifiers in AKBO launchers/presets (pin `akbo-cli@3.7.0`)."
   - "Do not emit non-protojson fields to `stdout` from `Stop` hooks or add non-manifest `skills`/`rules`/`mcpServers` string arrays into `plugin.json`."
 
 reason:
