@@ -110,6 +110,7 @@
     onOpenMcpModal,
     onSwitchEngine,
     onOpenRewindModal,
+    onOpenTemplatesModal,
     onForkSession,
     onOpenConversationRef,
     sessionResetNotice = null,
@@ -165,6 +166,7 @@
     onOpenMcpModal?: () => void;
     onSwitchEngine?: (engine: CliEngine) => void | Promise<void>;
     onOpenRewindModal?: (targetId?: string) => void;
+    onOpenTemplatesModal?: () => void;
     onForkSession?: (messageId: string) => void;
     onOpenConversationRef?: (conversationId: string) => boolean | void | Promise<boolean | void>;
     sessionResetNotice?: string | null;
@@ -322,13 +324,25 @@
 
   function handleQuoteSelectionOrText(rawText: string) {
     const selected = typeof window !== "undefined" ? window.getSelection()?.toString().trim() : "";
-    const snippet = selected || rawText.trim().slice(0, 600);
+    const snippet = selected || rawText.trim().slice(0, 1200);
     if (!snippet) return;
-    const quoted = snippet
-      .split("\n")
-      .map((l) => `> ${l}`)
-      .join("\n") + "\n\n";
-    window.dispatchEvent(new CustomEvent("gemini-prefill-prompt", { detail: quoted }));
+    const oneLine = snippet.replace(/\s+/g, " ").trim();
+    const label = oneLine.length > 34 ? `quote: "${oneLine.slice(0, 31)}..."` : `quote: "${oneLine}"`;
+    if (composerRef?.attachContextChip) {
+      composerRef.attachContextChip({
+        name: label,
+        path: `quote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: "quote",
+        subtitle: snippet.slice(0, 180),
+        contextContent: snippet,
+      });
+    } else {
+      const quoted = snippet
+        .split("\n")
+        .map((l) => `> ${l}`)
+        .join("\n") + "\n\n";
+      window.dispatchEvent(new CustomEvent("gemini-prefill-prompt", { detail: quoted }));
+    }
   }
 
   onMount(async () => {
@@ -1478,6 +1492,7 @@
     onToggleTerminal={() => (showTerminalDrawer = !showTerminalDrawer)}
     onOpenMcpModal={onOpenMcpModal}
     onOpenRewindModal={onOpenRewindModal}
+    onOpenTemplatesModal={onOpenTemplatesModal}
     onSendPrompt={(prompt, atts) => {
       isUserScrolledUp = false;
       tick().then(() => scrollToBottom(true));

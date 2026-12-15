@@ -520,12 +520,18 @@ fn build_attachment_acp_block_with_mime(
         if !caps.supports_embedded_context {
             return Ok(None);
         }
+        let meta = std::fs::metadata(att_path)
+            .map_err(|e| format!("Failed to read video {:?}: {}", att_path.file_name().unwrap_or_default(), e))?;
+        if meta.len() == 0 {
+            return Err("Attached video file is empty.".to_string());
+        }
+        // Large videos (>8 MiB) fall back to their @path reference so the agent inspects them on disk.
+        if meta.len() > 8 * 1024 * 1024 {
+            return Ok(None);
+        }
         let bytes = std::fs::read(att_path).map_err(|e| format!("Failed to read video {:?}: {}", att_path.file_name().unwrap_or_default(), e))?;
         if bytes.is_empty() {
             return Err("Attached video file is empty.".to_string());
-        }
-        if bytes.len() > 8 * 1024 * 1024 {
-            return Err("Attached video exceeds the 8 MiB inline attachment limit.".to_string());
         }
         if matches!(mime, "video/mp4" | "video/quicktime") {
             check_mp4_mov_non_zero_duration(&bytes)?;
@@ -548,8 +554,9 @@ fn build_attachment_acp_block_with_mime(
                 Ok(m) => m,
                 Err(_) => return Ok(None),
             };
+            // Large text files (>512 KiB) fall back cleanly to @path reference in the prompt text.
             if meta.len() > 512 * 1024 {
-                return Err("Attached text document exceeds the 512 KiB inline limit.".to_string());
+                return Ok(None);
             }
             let text = std::fs::read_to_string(att_path).map_err(|e| format!("Failed to read text document: {}", e))?;
             return Ok(Some(serde_json::json!({
@@ -561,9 +568,20 @@ fn build_attachment_acp_block_with_mime(
                 }
             })));
         } else {
+            let meta = match std::fs::metadata(att_path) {
+                Ok(m) => m,
+                Err(_) => return Ok(None),
+            };
+            if meta.len() == 0 {
+                return Err("Attached document is empty.".to_string());
+            }
+            // Large binary documents (>8 MiB) fall back cleanly to @path reference in the prompt text.
+            if meta.len() > 8 * 1024 * 1024 {
+                return Ok(None);
+            }
             let bytes = std::fs::read(att_path).map_err(|e| format!("Failed to read document {:?}: {}", att_path.file_name().unwrap_or_default(), e))?;
-            if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
-                return Err("Attached document is empty or exceeds the 8 MiB inline limit.".to_string());
+            if bytes.is_empty() {
+                return Err("Attached document is empty.".to_string());
             }
             let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
             return Ok(Some(serde_json::json!({
@@ -2178,6 +2196,31 @@ mod tests {
         frag_mp4.extend_from_slice(&[0u8; 4]);
         frag_mp4.extend_from_slice(&frag_moov);
         assert!(check_mp4_mov_non_zero_duration(&frag_mp4).is_ok());
+
+        // Large text (>512 KiB) and large binary doc (>8 MiB) fall back cleanly to Ok(None) for @path mention
+        let big_txt = tmp_dir.join("large_log.txt");
+        std::fs::write(&big_txt, "x".repeat(520 * 1024)).unwrap();
+        let big_txt_block = build_attachment_acp_block_checked(
+            &PromptAttachment { path: big_txt.to_string_lossy().to_string(), mime_type: None, name: Some("large_log.txt".to_string()) },
+            &caps,
+        ).unwrap();
+        assert!(big_txt_block.is_none());
+
+        let big_pdf = tmp_dir.join("large_manual.pdf");
+        std::fs::write(&big_pdf, vec![b'P'; 8 * 1024 * 1024 + 10]).unwrap();
+        let big_pdf_block = build_attachment_acp_block_checked(
+            &PromptAttachment { path: big_pdf.to_string_lossy().to_string(), mime_type: None, name: Some("large_manual.pdf".to_string()) },
+            &caps,
+        ).unwrap();
+        assert!(big_pdf_block.is_none());
+
+        let big_mp4 = tmp_dir.join("large_clip.mp4");
+        std::fs::write(&big_mp4, vec![0x41u8; 8 * 1024 * 1024 + 10]).unwrap();
+        let big_mp4_block = build_attachment_acp_block_checked(
+            &PromptAttachment { path: big_mp4.to_string_lossy().to_string(), mime_type: None, name: Some("large_clip.mp4".to_string()) },
+            &caps,
+        ).unwrap();
+        assert!(big_mp4_block.is_none());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

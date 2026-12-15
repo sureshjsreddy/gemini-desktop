@@ -242,13 +242,37 @@ export interface TreeNode {
   isLoading?: boolean;
 }
 
+export type AttachmentKind =
+  | "file"
+  | "directory"
+  | "git"
+  | "external"
+  | "rule"
+  | "conversation"
+  | "terminal"
+  | "quote"
+  | "url"
+  | "agent";
+
 export interface AttachmentItem {
   id: string;
   name: string;
   path: string;
-  kind: "file" | "directory" | "git" | "external";
+  kind: AttachmentKind;
   previewUrl?: string;
+  contextContent?: string;
+  subtitle?: string;
 }
+
+export type MentionOptionKind =
+  | "category"
+  | "file"
+  | "directory"
+  | "git"
+  | "rule"
+  | "conversation"
+  | "terminal"
+  | "agent";
 
 export interface MentionOption {
   id: string;
@@ -256,7 +280,36 @@ export interface MentionOption {
   insertText: string;
   title: string;
   subtitle: string;
-  kind: "file" | "directory" | "git";
+  kind: MentionOptionKind;
+  keepOpen?: boolean;
+  attachItem?: Omit<AttachmentItem, "id">;
+}
+
+export interface ContextRuleItem {
+  id: string;
+  name: string;
+  description?: string | null;
+  trigger?: string | null;
+  scope: "workspace" | "global" | "plugin" | string;
+  filePath: string;
+  preview: string;
+  content: string;
+}
+
+export interface SessionMentionMatch {
+  sessionId: string;
+  workspaceId: string;
+  title: string;
+  snippet: string;
+  updatedAt: string;
+}
+
+export interface TerminalContextSnippet {
+  id: string;
+  command: string;
+  content: string;
+  exitCode: number;
+  timestamp: string;
 }
 
 export interface SlashCommandOption {

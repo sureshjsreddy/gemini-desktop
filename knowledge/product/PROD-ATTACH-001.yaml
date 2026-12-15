@@ -3,7 +3,7 @@ type: product_standard
 title: Context & File Attachments with Inline Mention Autocomplete
 domain: product
 status: approved
-version: 1.3.0
+version: 1.4.0
 authority:
   level: official
   confidence: high
@@ -14,21 +14,29 @@ applies_to:
   - attachments
   - src/lib/components/ChatPromptComposer.svelte
   - src/lib/components/ChatMentionPopover.svelte
+  - src/lib/components/ChatSlashPopover.svelte
   - src/lib/components/FilePickerModal.svelte
   - src/lib/components/ChatView.svelte
+  - src/lib/components/TerminalDrawer.svelte
+  - src/lib/utils/mentionFilter.ts
+  - src/lib/stores/terminalContextStore.svelte.ts
   - src-tauri/src/commands/workspace.rs
   - src-tauri/src/commands/session.rs
+  - src-tauri/src/commands/db.rs
+  - src-tauri/src/database.rs
 
 rule:
-  "Attached workspace files, folders, `@git:*` tokens, images, audio, video, and embedded documents resolve into `@path` references or capability-gated ACP multimodal blocks (`image`, `audio`, `resource`) without blocking UI threads."
+  "Attached workspace files, folders, `@git:*` tokens, `@rules:`, `@conversation:`, `@terminal`, `@agent:`, quotes, validated `http://`/`https://` URLs, images, audio, video, and embedded documents resolve via the unified Add Context (`+`) composer hub into `@path`/context blocks or capability-gated ACP multimodal blocks (`image`, `audio`, `resource`) without blocking UI threads."
 
 do:
-  - "Crawl directories off-thread (`list_workspace_files`, depth 7), filtering dotfiles and build/cache dirs (`node_modules`, `target`, `dist`, `build`, `.svelte-kit`) by default."
-  - "Resolve `@git:diff`, `@git:staged`, and `@git:status` in `resolve_git_context` using `CREATE_NO_WINDOW` (0x08000000) in the active workspace."
-  - "Save pasted/dropped images via `save_clipboard_image` (`.gemini/attachments/screenshot_<ts>.png` or AppData fallback), validate encoded PNG/JPEG/GIF/WebP headers against a 32,768px axis cap (`check_image_dimensions_within_limit`), validate `video/*` attachments against an 8 MiB ceiling and `check_mp4_mov_non_zero_duration` (rejecting empty non-fragmented `mvhd` boxes while allowing fragmented `mvex`), and emit ACP `audio` / `video` (`resource`/`blob`) / `resource` (`embeddedContext`) blocks cleanly."
+  - "Crawl directories (`list_workspace_files`, depth 7) and discover workspace/global/plugin markdown rules (`list_context_rules`, capped at 24 KB) off-thread (`spawn_blocking`), filtering dotfiles and build/cache dirs by default and blocking UNC/ADS/reserved DOS paths."
+  - "Resolve `@git:diff`, `@git:staged`, and `@git:status` in `resolve_git_context` (`CREATE_NO_WINDOW`), query `@conversation:` via SQLite FTS5 (`search_mention_sessions`, `get_session_context_excerpt`), cap `@terminal` snippets at 8 KB (`terminalContextStore`), and normalize URL chips strictly to `http://`/`https://` without credentials (`normalizeAttachUrl`)."
+  - "Save pasted/dropped images via `save_clipboard_image`, validate PNG/JPEG/GIF/WebP dimensions (32,768px cap), validate MP4/MOV non-zero duration (`check_mp4_mov_non_zero_duration`), fall back oversized non-image/non-audio files (>512 KiB text or >8 MiB binary/video) cleanly to `@path` references (`Ok(None)`), and emit ACP `image` / `audio` / `resource` blocks cleanly."
+  - "Expose Actions (`/plan`, `/browser`, `/templates`, slash commands) and Browser presets (`chrome-devtools-mcp`, Playwright) directly from the Add Context (`+`) hub and `/` popover."
 
 dont:
   - "Do not block the UI thread during directory crawling or display hidden/build directories by default."
+  - "Do not allow unsafe URL schemes (`file://`, `javascript:`) or embedded URL credentials in Browser URL context chips."
 
 reason:
   "Non-blocking `@path` attachments and Git token resolution align directly with CLI/ACP context ingestion."

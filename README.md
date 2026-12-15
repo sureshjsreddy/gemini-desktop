@@ -34,9 +34,9 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
   - Non-blocking real-time model steering mid-flight with mode-aware steering prompts.
   - Interactive **Tool Execution Permission Intercepts & Persistent Grant Guards** — parse `agentCapabilities._meta.antigravity.autoReview`, never auto-approve sensitive paths (`.env*`, `.git`, `.vscode`, `.gemini`, `hooks.json`, `mcp_config.json`, `mcp.json`, `config.json`), `Ask`/`force_ask` reasons, or `autoReview` escalations in `auto_edit` mode; strip persistent `"Always allow"` options on escalated/sensitive/root/wildcard/read-to-write prompts (`filter_permission_options_for_request`) with `Sensitive Target` / `One-time only` badges; and inspect escalation trigger badges, hunk-aware `--`/`++` `edit_file` diffs, MCP `server_name`/`tool_name` metadata (`_meta['gemini-cli'].mcp`), decoded `file:///` target paths, and shell commands (`CommandLine`/`command`/`cmd`) before changes occur on your machine.
 
-- **🎛️ Unified Command Palette (`Ctrl+P` / `Ctrl+Shift+P`)**
+- **🎛️ Unified Command Palette (`Ctrl+P` / `Ctrl+Shift+P`) & Composer Actions (`/`)**
   - Instant fuzzy discovery and execution of navigation targets, tools, and actions across the workspace.
-  - Quick-switch between active conversations, trigger slash actions (`/agents`, `/diff`, `/terminal`, `/mcp`, `/usage`, `/quota`, `/plugins`, `/compact`, `/setup`, `/settings`, `/doctor`), and toggle color themes (`Dark`, `Light`, `System`).
+  - Quick-switch between active conversations, trigger slash actions (`/plan`, `/browser`, `/templates`, `/agents`, `/diff`, `/terminal`, `/mcp`, `/usage`, `/quota`, `/plugins`, `/compact`, `/setup`, `/settings`, `/doctor`), and toggle color themes (`Dark`, `Light`, `System`), both by typing `/` in the composer and from **Add Context (`+`) -> Actions**.
   - Accessible via global hotkeys `Ctrl+P` / `Ctrl+Shift+P` and sidebar search button with full keyboard arrow navigation.
 
 - **🌿 Conversation Forking & Branching from Any Turn**
@@ -50,11 +50,12 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
   - True thinking-only duration accumulation (`beginThinkingSegment`/`pauseThinkingSegment`/`finalizeThinkingDurationMs`, excluding tool runs and streaming text) alongside wall-clock turn duration tracking ($\Delta t = t_{\text{assistant}} - t_{\text{user}}$), live ticking elapsed counters on active thinking and running tool steps (`ToolCallNode.svelte`), and human-readable formatting (`formatDuration`: `0.4s`, `24s`, `2m 15s`, `1h 12m`).
   - Comprehensive turn metadata in the message footer (`3:45 PM • 2m 15s • ~1,450 tokens`).
 
-- **📎 Drag-and-Drop, Screenshot Pasting & Multimodal Context Attachments**
-  - **Drag-and-Drop & Multimodal ACP Blocks**: Drag and drop code files, PDFs, spreadsheets, Office docs, audio clips, videos (`mp4`, `mov`, `webm` within an 8 MiB cap and ISO BMFF non-zero duration validation), or screenshots directly onto the chat canvas; dispatches capability-gated ACP `image` (validated against a 32,768px PNG/JPEG/GIF/WebP header cap), `audio` (`supports_audio`), `video` (`resource`/`blob`), and `resource` (`embeddedContext`) blocks.
-  - **Clipboard Screenshot Paste**: Paste screenshots directly (`Win+Shift+S` or `Ctrl+V`) into composer; saved automatically to `.gemini/attachments/` with thumbnail preview chips.
-  - Inline `@` mention autocomplete popover with fuzzy search across workspace files and directories.
-  - One-click Git context presets: `@git:diff` (working tree changes), `@git:staged` (index changes), and `@git:status`.
+- **📎 Antigravity-Style Add Context (`+`), Rich `@` Mentions, Browser & Multimodal Attachments**
+  - **Unified Add Context (`+`) Hub**: Organize attachments and workflows into **Files & Folders**, **Mentions (`@`)**, **Actions (`/`)**, and **Browser (`/browser`)** directly inside `ChatPromptComposer.svelte`.
+  - **Expanded `@` Mentions with Subsequence Fuzzy Search**: Type `@` to browse or fuzzy-filter (`@cpc` → `ChatPromptComposer.svelte`) across workspace files/folders, **`@rules:`** (workspace `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, global `~/.gemini/` & plugin `rules/`, capped at 24 KB via `list_context_rules`), **`@conversation:`** (FTS5 & title search over past chats via `search_mention_sessions` + bounded chronological transcripts), **`@terminal:`** (8 KB capped output from the integrated terminal), **`@agent:`** custom personas, and Git context presets (`@git:diff`, `@git:staged`, `@git:status`).
+  - **Compact Quote & Web URL Context Chips**: Clicking **Quote** on any message or selection (`ChatView.svelte`) attaches a compact `quote` chip instead of flooding the prompt box with raw markdown, while **Add Context → Browser → Attach URL / Localhost** validates `http://` / `https://` URLs (`normalizeAttachUrl`) as clickable `url` chips.
+  - **Browser Automation (`/browser`)**: Invoke `/browser <task>` natively via Antigravity CLI's built-in `chrome_devtools` subagent (`npx chrome-devtools-mcp`) or expand cleanly for Gemini CLI browser MCPs, paired with 1-click **Chrome DevTools** (`chrome-devtools-mcp@latest`) and **Playwright** MCP presets.
+  - **Drag-and-Drop, Screenshot Pasting & Large-File Fallback**: Drag and drop code files, PDFs, spreadsheets, Office docs, audio clips, videos (`mp4`, `mov`, `webm` within an 8 MiB cap and ISO BMFF non-zero duration validation), or screenshots (`Win+Shift+S` / `Ctrl+V` saved to `.gemini/attachments/`) onto the chat canvas; dispatches capability-gated ACP `image` (32,768px header cap), `audio`, `video`, and `resource` blocks, while automatically falling back oversized non-image/non-audio files (>512 KiB text or >8 MiB binary/video) to `@path` references so large files never abort turns.
   - Removable badge chips row with individual and "Clear All" dismiss controls.
 
 - **📊 Context Window & Per-Turn Usage Telemetry**
@@ -94,7 +95,7 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
 - **🖥️ Integrated Workspace Terminal Drawer (`Ctrl+` `)**
   - Toggleable PowerShell terminal drawer docked directly inside the desktop window (`Ctrl+` ` or status toggle).
   - Automatically executes commands inside the active workspace root with exit codes, execution duration, and full stdout/stderr capture.
-  - Interactive history recall (`↑`/`↓`), clear commands (`clear`/`cls`), and engine-aware quick-action shortcuts (`git status`, `git diff --stat`, `dir`, plus `agy usage`, `agy agent`, `agy models`, `agy mcp`, `agy plugins` when running Antigravity CLI).
+  - Interactive history recall (`↑`/`↓`), clear commands (`clear`/`cls`), per-command **Attach** buttons (`terminalContextStore`, 8 KB cap) for `@terminal:` chat context chips, and engine-aware quick-action shortcuts (`git status`, `git diff --stat`, `dir`, plus `agy usage`, `agy agent`, `agy models`, `agy mcp`, `agy plugins` when running Antigravity CLI).
   - Height adjustment controls (standard drawer vs. expanded 65vh view).
   - 1-click **"Reload Gemini"** environment sync action (`restart_gemini_session`) to reload modified `.env` values into the AI session immediately.
 
@@ -117,7 +118,7 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
   - Connect AI agents to local and remote tools, databases, and services via Model Context Protocol (MCP 2.0).
   - Dynamic multi-layer server aggregation across enabled Antigravity plugins, global settings (`mcp_config.json`), and workspace profiles (`.agents/mcp_config.json`), with strict ACP schema normalization (`env`/`headers` arrays) and single-pass plugin namespacing.
   - Automatic plugin argument path resolution and execution scoping, ensuring sidecar scripts and bundled MCP tools launch seamlessly in ACP mode, plus automatic ACP session reset when saving MCP or plugin changes.
-  - Built-in 1-click presets for **Playwright Browser** (`@playwright/mcp`), **AKBO Knowledge & Dreaming** (`akbo-cli@3.7.0`), Local Filesystem, GitHub Docker, Postgres, Memory, and Brave Search.
+  - Built-in 1-click presets for **Chrome DevTools** (`chrome-devtools-mcp@latest`), **Playwright Browser** (`@playwright/mcp`), **AKBO Knowledge & Dreaming** (`akbo-cli@3.7.0`), Local Filesystem, GitHub Docker, Postgres, Memory, and Brave Search.
   - Live MCP runtime diagnostics (`diagnose_mcp_runtime`) detecting Antigravity BAIC admin policy blocks, 5-second preload timeouts, and spawn errors directly in `McpModal.svelte` and `PluginsModal.svelte`.
   - Dual guided-form and monospaced raw JSON editors with live status toggle switches (`disabled: true`).
 
@@ -142,8 +143,8 @@ A modern, blazing-fast native desktop application for interacting with **Gemini 
 | **`Ctrl + K`** | Open Full-Text SQLite FTS5 Search | Global |
 | **`Ctrl + N`** | Start New Chat Session | Global |
 | **`↑` / `↓`** | Navigate Prompt History (when prompt is empty or browsing history) | Prompt Textarea |
-| **`/`** | Trigger Tools & Slash Commands Autocomplete Palette | Prompt Textarea |
-| **`@`** | Trigger Context Mention Autocomplete (Files, Dirs, Git) | Prompt Textarea |
+| **`/`** | Trigger Tools, Workflows (`/plan`, `/browser`, `/templates`) & Slash Commands Palette | Prompt Textarea |
+| **`@`** | Trigger Context Mentions (`@rules:`, `@conversation:`, `@terminal:`, `@agent:`, `@git:`, Fuzzy Files) | Prompt Textarea |
 | **`Enter`** | Send Prompt / Execute Terminal Command | Prompt / Terminal |
 | **`Shift + Enter`** | Insert Newline in Prompt | Prompt Textarea |
 | **`Esc` (×2 within 650ms)** | Guarded Prompt/Checkpoint Rewind (Prefills Empty Draft; Blocked While Streaming or Modal Open) | Chat Workspace |

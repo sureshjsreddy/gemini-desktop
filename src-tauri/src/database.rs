@@ -70,6 +70,16 @@ pub struct SearchResult {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMentionMatch {
+    pub session_id: String,
+    pub workspace_id: String,
+    pub title: String,
+    pub snippet: String,
+    pub updated_at: String,
+}
+
 pub struct DbManager {
     conn: Mutex<Connection>,
 }
@@ -740,6 +750,268 @@ impl DbManager {
         Ok(list)
     }
 
+    pub fn search_mention_sessions(
+        &self,
+        workspace_id: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SessionMentionMatch>, String> {
+        let conn = self.lock_conn()?;
+        let max_results = limit.clamp(1, 50) as i64;
+        let trimmed = query.trim();
+        let ws_filter = workspace_id.map(str::trim).filter(|s| !s.is_empty());
+
+        let collapse_snippet = |raw: &str| -> String {
+            let no_tags = raw.replace("<b>", "").replace("</b>", "");
+            let compact: String = no_tags.split_whitespace().collect::<Vec<_>>().join(" ");
+            if compact.chars().count() > 110 {
+                let prefix: String = compact.chars().take(107).collect();
+                format!("{}...", prefix)
+            } else {
+                compact
+            }
+        };
+
+        let mut results: Vec<SessionMentionMatch> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        if trimmed.is_empty() {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.workspace_id, s.title,
+                            COALESCE((SELECT m.content FROM messages m WHERE m.session_id = s.id ORDER BY m.created_at DESC LIMIT 1), ''),
+                            s.updated_at
+                     FROM sessions s
+                     ORDER BY CASE WHEN ?1 IS NOT NULL AND s.workspace_id = ?1 THEN 0 ELSE 1 END, s.updated_at DESC
+                     LIMIT ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![ws_filter, max_results], |row| {
+                    Ok(SessionMentionMatch {
+                        session_id: row.get(0)?,
+                        workspace_id: row.get(1)?,
+                        title: row.get(2)?,
+                        snippet: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            for r in rows {
+                let mut item = r.map_err(|e| e.to_string())?;
+                item.snippet = collapse_snippet(&item.snippet);
+                if seen.insert(item.session_id.clone()) {
+                    results.push(item);
+                }
+            }
+            return Ok(results);
+        }
+
+        // 1. Match session titles
+        let like_pattern = format!("%{}%", trimmed.to_lowercase());
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.workspace_id, s.title,
+                            COALESCE((SELECT m.content FROM messages m WHERE m.session_id = s.id ORDER BY m.created_at DESC LIMIT 1), ''),
+                            s.updated_at
+                     FROM sessions s
+                     WHERE LOWER(s.title) LIKE ?1
+                     ORDER BY CASE WHEN ?2 IS NOT NULL AND s.workspace_id = ?2 THEN 0 ELSE 1 END, s.updated_at DESC
+                     LIMIT ?3",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![like_pattern, ws_filter, max_results], |row| {
+                    Ok(SessionMentionMatch {
+                        session_id: row.get(0)?,
+                        workspace_id: row.get(1)?,
+                        title: row.get(2)?,
+                        snippet: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            for r in rows {
+                let mut item = r.map_err(|e| e.to_string())?;
+                item.snippet = collapse_snippet(&item.snippet);
+                if seen.insert(item.session_id.clone()) {
+                    results.push(item);
+                }
+            }
+        }
+
+        if results.len() >= max_results as usize {
+            results.truncate(max_results as usize);
+            return Ok(results);
+        }
+
+        // 2. Match message content via FTS5 (quoted prefix tokens) with LIKE fallback
+        let fts_tokens: Vec<String> = trimmed
+            .split_whitespace()
+            .map(|t| t.replace('"', ""))
+            .filter(|t| !t.is_empty())
+            .map(|t| format!("\"{}\"*", t))
+            .collect();
+
+        let mut fts_succeeded = false;
+        if !fts_tokens.is_empty() {
+            let fts_query = fts_tokens.join(" ");
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT s.id, s.workspace_id, s.title,
+                        snippet(messages_fts, 2, '<b>', '</b>', '...', 14),
+                        s.updated_at
+                 FROM messages_fts f
+                 JOIN messages m ON f.message_id = m.id
+                 JOIN sessions s ON m.session_id = s.id
+                 WHERE messages_fts MATCH ?1
+                 ORDER BY CASE WHEN ?2 IS NOT NULL AND s.workspace_id = ?2 THEN 0 ELSE 1 END, rank
+                 LIMIT ?3",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![fts_query, ws_filter, max_results * 2], |row| {
+                    Ok(SessionMentionMatch {
+                        session_id: row.get(0)?,
+                        workspace_id: row.get(1)?,
+                        title: row.get(2)?,
+                        snippet: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                }) {
+                    fts_succeeded = true;
+                    for r in rows.flatten() {
+                        let mut item = r;
+                        item.snippet = collapse_snippet(&item.snippet);
+                        if seen.insert(item.session_id.clone()) {
+                            results.push(item);
+                            if results.len() >= max_results as usize {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!fts_succeeded || results.is_empty()) && results.len() < max_results as usize {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.workspace_id, s.title, m.content, s.updated_at
+                     FROM messages m
+                     JOIN sessions s ON m.session_id = s.id
+                     WHERE LOWER(m.content) LIKE ?1
+                     ORDER BY CASE WHEN ?2 IS NOT NULL AND s.workspace_id = ?2 THEN 0 ELSE 1 END, m.created_at DESC
+                     LIMIT ?3",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![like_pattern, ws_filter, max_results], |row| {
+                    Ok(SessionMentionMatch {
+                        session_id: row.get(0)?,
+                        workspace_id: row.get(1)?,
+                        title: row.get(2)?,
+                        snippet: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            for r in rows {
+                let mut item = r.map_err(|e| e.to_string())?;
+                item.snippet = collapse_snippet(&item.snippet);
+                if seen.insert(item.session_id.clone()) {
+                    results.push(item);
+                    if results.len() >= max_results as usize {
+                        break;
+                    }
+                }
+            }
+        }
+
+        results.truncate(max_results as usize);
+        Ok(results)
+    }
+
+    pub fn get_session_context_excerpt(
+        &self,
+        session_id: &str,
+        max_chars: usize,
+    ) -> Result<Option<String>, String> {
+        let conn = self.lock_conn()?;
+        let mut title_stmt = conn
+            .prepare("SELECT title FROM sessions WHERE id = ?1")
+            .map_err(|e| e.to_string())?;
+        let title_opt: Option<String> = {
+            let mut rows = title_stmt.query(params![session_id]).map_err(|e| e.to_string())?;
+            if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                Some(row.get(0).map_err(|e| e.to_string())?)
+            } else {
+                None
+            }
+        };
+        let Some(title) = title_opt else {
+            return Ok(None);
+        };
+
+        let mut msg_stmt = conn
+            .prepare(
+                "SELECT role, content FROM messages WHERE session_id = ?1 ORDER BY created_at ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = msg_stmt
+            .query_map(params![session_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut all_msgs: Vec<(String, String)> = Vec::new();
+        for r in rows {
+            all_msgs.push(r.map_err(|e| e.to_string())?);
+        }
+        if all_msgs.is_empty() {
+            return Ok(Some(format!(
+                "[Past Conversation Reference: \"{}\" (id: {}) — no saved messages yet]",
+                title, session_id
+            )));
+        }
+
+        let mut chunks: Vec<String> = Vec::new();
+        let mut used_chars = 0usize;
+        for (role, content) in all_msgs.iter().rev() {
+            let trimmed = content.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let role_label = match role.as_str() {
+                "user" => "User",
+                "assistant" => "Assistant",
+                _ => "System",
+            };
+            let mut snippet = trimmed.to_string();
+            if snippet.len() > 1200 {
+                let mut end = 1200;
+                while end > 0 && !snippet.is_char_boundary(end) {
+                    end -= 1;
+                }
+                snippet.truncate(end);
+                snippet.push_str("...");
+            }
+            let formatted = format!("[{}]: {}", role_label, snippet);
+            let added = formatted.len() + if chunks.is_empty() { 0 } else { 2 };
+            if !chunks.is_empty() && used_chars + added > max_chars {
+                break;
+            }
+            used_chars += added;
+            chunks.push(formatted);
+        }
+
+        chunks.reverse();
+        Ok(Some(format!(
+            "[Referenced Past Conversation: \"{}\" (id: {})]\n{}\n[End Referenced Conversation]",
+            title,
+            session_id,
+            chunks.join("\n\n")
+        )))
+    }
+
     pub fn list_prompts(&self) -> Result<Vec<PromptTemplate>, String> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT id, title, category, content FROM prompts ORDER BY category, title")
@@ -1266,5 +1538,105 @@ mod tests {
             .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
             .unwrap();
         assert_eq!(busy_timeout, 5000);
+    }
+
+    #[test]
+    fn test_search_mention_sessions_and_excerpt() {
+        let db = DbManager::new_in_memory().expect("in-memory db initialization failed");
+        let s1 = db.create_session("ws-personal", "Rate Limiter Design").unwrap();
+        let s2 = db.create_session("ws-personal", "UI Polish").unwrap();
+
+        db.save_message(Message {
+            id: "m-rl-1".to_string(),
+            session_id: s1.id.clone(),
+            role: "user".to_string(),
+            content: "How should we implement token bucket rate limiting in Rust?".to_string(),
+            tool_calls_json: None,
+            token_count: 10,
+            acp_message_id: None,
+            created_at: "2026-12-01T10:00:00Z".to_string(),
+        })
+        .unwrap();
+        db.save_message(Message {
+            id: "m-rl-2".to_string(),
+            session_id: s1.id.clone(),
+            role: "assistant".to_string(),
+            content: "Use a sliding window counter backed by Tokio mutex.".to_string(),
+            tool_calls_json: None,
+            token_count: 12,
+            acp_message_id: None,
+            created_at: "2026-12-01T10:00:05Z".to_string(),
+        })
+        .unwrap();
+        db.save_message(Message {
+            id: "m-ui-1".to_string(),
+            session_id: s2.id.clone(),
+            role: "user".to_string(),
+            content: "Adjust sidebar padding.".to_string(),
+            tool_calls_json: None,
+            token_count: 5,
+            acp_message_id: None,
+            created_at: "2026-12-01T11:00:00Z".to_string(),
+        })
+        .unwrap();
+
+        // Empty query returns recent sessions
+        let recent = db.search_mention_sessions(Some("ws-personal"), "", 10).unwrap();
+        assert_eq!(recent.len(), 2);
+
+        // Query matching title and FTS content
+        let by_title = db.search_mention_sessions(Some("ws-personal"), "Rate Limiter", 10).unwrap();
+        assert_eq!(by_title.len(), 1);
+        assert_eq!(by_title[0].session_id, s1.id);
+
+        let by_fts = db.search_mention_sessions(Some("ws-personal"), "sliding window", 10).unwrap();
+        assert_eq!(by_fts.len(), 1);
+        assert_eq!(by_fts[0].session_id, s1.id);
+        assert!(!by_fts[0].snippet.contains("<b>"));
+
+        // Excerpt formats chronological recap cleanly
+        let excerpt = db.get_session_context_excerpt(&s1.id, 4000).unwrap().unwrap();
+        assert!(excerpt.contains("Rate Limiter Design"));
+        assert!(excerpt.contains("[User]: How should we implement token bucket"));
+        assert!(excerpt.contains("[Assistant]: Use a sliding window counter"));
+        assert!(db.get_session_context_excerpt("nonexistent-session", 4000).unwrap().is_none());
+
+        // Punctuation-heavy query falls back gracefully without FTS5 syntax failure,
+        // and active workspace matches rank ahead of secondary workspaces.
+        db.save_workspace(Workspace {
+            id: "ws-other".to_string(),
+            name: "Other WS".to_string(),
+            path: "C:\\Other".to_string(),
+            model: "auto".to_string(),
+            system_prompt: None,
+            approval_mode: Some("default".to_string()),
+            track_file_changes: None,
+            reasoning_effort: None,
+            sandbox_enabled: None,
+            agent_name: None,
+            additional_dirs: None,
+            created_at: Utc::now().to_rfc3339(),
+        })
+        .unwrap();
+        let s_other = db.create_session("ws-other", "Padding Study").unwrap();
+        db.save_message(Message {
+            id: "m-other-1".to_string(),
+            session_id: s_other.id.clone(),
+            role: "user".to_string(),
+            content: "Review src/lib/padding-rules.ts token bucket".to_string(),
+            tool_calls_json: None,
+            token_count: 8,
+            acp_message_id: None,
+            created_at: "2026-12-02T12:00:00Z".to_string(),
+        })
+        .unwrap();
+
+        let punct = db.search_mention_sessions(Some("ws-personal"), "src/lib/padding-rules.ts", 10).unwrap();
+        assert_eq!(punct.len(), 1);
+        assert_eq!(punct[0].session_id, s_other.id);
+
+        let prioritized = db.search_mention_sessions(Some("ws-personal"), "token bucket", 10).unwrap();
+        assert_eq!(prioritized.len(), 2);
+        assert_eq!(prioritized[0].session_id, s1.id);
     }
 }

@@ -7,6 +7,7 @@ import {
   formatContextLimitLabel,
   supportsAcpUsageCommand,
   resolveDirectSubmitSlashCommand,
+  resolveDualEngineSlashPromptExpansion,
 } from "../src/lib/utils/engineModels.ts";
 import { parseDebugError } from "../src/lib/utils/debugParser.ts";
 import { isHiddenOrIgnored, isNodeVisible } from "../src/lib/utils/fileFilters.ts";
@@ -88,6 +89,14 @@ import {
   isSafeStreamingBlockStart,
   findSafeStreamingSplitIndex,
 } from "../src/lib/utils/streamingMarkdown.ts";
+import {
+  fuzzySubsequenceScore,
+  isSafeAttachUrl,
+  normalizeAttachUrl,
+  truncateTerminalContext,
+  buildMentionOptions,
+  composePromptWithContextChips,
+} from "../src/lib/utils/mentionFilter.ts";
 
 test("engineModels: cross-engine sanitization & fallback labels", () => {
   assert.equal(sanitizeModelForEngine("gemini-2.5-pro", "agy"), "auto");
@@ -1181,4 +1190,213 @@ test("streamingMarkdown splits only on safe top-level boundaries outside fences 
 
   const singleLineMath = `${para1}\n\n${para2}\n\n$$E = mc^2$$\n\n${trailing}`;
   assert.equal(singleLineMath.slice(findSafeStreamingSplitIndex(singleLineMath)), trailing);
+});
+
+test("mcpPresets & engineModels include Chrome DevTools preset and /templates direct modal", () => {
+  const presets = buildMcpPresets("C:\\repos\\app");
+  const devtools = presets.find((p) => p.id === "chrome-devtools");
+  assert.ok(devtools, "chrome-devtools preset should exist");
+  assert.equal(devtools.config.command, "npx");
+  assert.deepEqual(devtools.config.args, ["-y", "chrome-devtools-mcp@latest"]);
+
+  assert.equal(resolveDirectSubmitSlashCommand("/templates", true), "templates");
+  assert.equal(resolveDirectSubmitSlashCommand("/browser inspect localhost", true), null);
+
+  // Dual-engine /plan and /browser expansion: agy passes natively (null), gemini expands cleanly
+  assert.equal(resolveDualEngineSlashPromptExpansion("/plan refactor auth", "agy"), null);
+  assert.equal(resolveDualEngineSlashPromptExpansion("/browser check http://localhost:5173", "agy"), null);
+  assert.ok(
+    resolveDualEngineSlashPromptExpansion("/plan refactor auth", "gemini")?.includes("Task: refactor auth"),
+  );
+  assert.ok(
+    resolveDualEngineSlashPromptExpansion("/plan", "gemini")?.includes("step-by-step implementation plan"),
+  );
+  assert.ok(
+    resolveDualEngineSlashPromptExpansion("/browser check http://localhost:5173", "gemini")?.includes(
+      "[Browser Task]",
+    ),
+  );
+  assert.ok(resolveDualEngineSlashPromptExpansion("/browser", "gemini")?.includes("browser MCP tools"));
+});
+
+test("mentionFilter: fuzzy matching, scoped categories, URL normalization, and prompt composition", () => {
+  assert.ok(fuzzySubsequenceScore("cpc", "ChatPromptComposer.svelte") > 0);
+  assert.ok(fuzzySubsequenceScore("bkmk", "src/routes/bookmarks.js") > 0);
+  assert.equal(fuzzySubsequenceScore("xyz", "README.md"), -1);
+
+  assert.equal(isSafeAttachUrl("https://antigravity.google/docs"), true);
+  assert.equal(isSafeAttachUrl("http://localhost:5173/test"), true);
+  assert.equal(isSafeAttachUrl("javascript:alert(1)"), false);
+  assert.equal(isSafeAttachUrl("file:///C:/secret.txt"), false);
+  assert.equal(isSafeAttachUrl("https://user:pass@example.com"), false);
+  assert.equal(normalizeAttachUrl("localhost:5173/app"), "http://localhost:5173/app");
+  assert.equal(normalizeAttachUrl("127.0.0.1:8080/api"), "http://127.0.0.1:8080/api");
+  assert.equal(normalizeAttachUrl("http://user:pass@localhost:3000"), null);
+  assert.equal(normalizeAttachUrl("http://localhost:3000/bad path"), null);
+  assert.equal(normalizeAttachUrl("ftp://example.com"), null);
+
+  const hugeTerm = "line\n".repeat(3000);
+  const capped = truncateTerminalContext(hugeTerm, 500);
+  assert.ok(capped.includes("[truncated older terminal output]"));
+  assert.ok(capped.length < 600);
+
+  const files = [
+    { name: "ChatPromptComposer.svelte", relative_path: "src/lib/components/ChatPromptComposer.svelte", is_dir: false },
+    { name: "bookmarks.js", relative_path: "src/routes/bookmarks.js", is_dir: false },
+  ];
+  const rules = [
+    {
+      id: "r1",
+      name: "release-checklist",
+      description: "Manual release verification",
+      trigger: "manual",
+      scope: "workspace",
+      filePath: ".agents/rules/release.md",
+      preview: "Run cargo test",
+      content: "Always run cargo test --lib before tagging.",
+    },
+  ];
+  const sessions = [
+    {
+      sessionId: "sess-42",
+      workspaceId: "ws-1",
+      title: "Rate Limiter Design",
+      snippet: "Sliding window counter",
+      updatedAt: "2026-12-01T10:00:00Z",
+    },
+  ];
+  const agents = [{ name: "reviewer", description: "Code reviewer", source: "local", scope: "workspace" }];
+  const terminalSnippets = [
+    { id: "t1", command: "npm test", content: "$ npm test\nall passed", exitCode: 0, timestamp: "10:00" },
+  ];
+  const gitOptions = [
+    { id: "git-diff", label: "@git:diff", insertText: "@git:diff ", title: "Git Diff", subtitle: "Unstaged", kind: "git" },
+  ];
+
+  // Bare '@' lists categories first
+  const bare = buildMentionOptions({
+    query: "",
+    workspaceFiles: files,
+    rules,
+    sessions,
+    agents,
+    terminalSnippets,
+    gitOptions,
+  });
+  assert.equal(bare[0].kind, "category");
+  assert.ok(bare.some((o) => o.label === "@rules:"));
+  assert.ok(bare.some((o) => o.label === "@conversation:"));
+
+  // Scoped '@rules:' returns rule chips
+  const ruleMatches = buildMentionOptions({
+    query: "rules:rel",
+    workspaceFiles: files,
+    rules,
+    sessions,
+    agents,
+    terminalSnippets,
+    gitOptions,
+  });
+  assert.equal(ruleMatches.length, 1);
+  assert.equal(ruleMatches[0].kind, "rule");
+  assert.equal(ruleMatches[0].attachItem?.kind, "rule");
+
+  // Scoped '@conversation:' returns session chips
+  const convMatches = buildMentionOptions({
+    query: "conversation:rate",
+    workspaceFiles: files,
+    rules,
+    sessions,
+    agents,
+    terminalSnippets,
+    gitOptions,
+  });
+  assert.equal(convMatches.length, 1);
+  assert.equal(convMatches[0].attachItem?.path, "sess-42");
+
+  // Fuzzy file match '@cpc' resolves ChatPromptComposer.svelte
+  const fuzzyFiles = buildMentionOptions({
+    query: "cpc",
+    workspaceFiles: files,
+    rules,
+    sessions,
+    agents,
+    terminalSnippets,
+    gitOptions,
+  });
+  assert.ok(fuzzyFiles.some((o) => o.label === "@src/lib/components/ChatPromptComposer.svelte"));
+
+  // Scoped '@terminal:' filtering + empty terminal fallback
+  const termMatches = buildMentionOptions({
+    query: "terminal:npm",
+    workspaceFiles: files,
+    rules,
+    sessions,
+    agents,
+    terminalSnippets,
+    gitOptions,
+  });
+  assert.equal(termMatches.length, 1);
+  assert.equal(termMatches[0].attachItem?.kind, "terminal");
+
+  const emptyTerm = buildMentionOptions({
+    query: "terminal",
+    workspaceFiles: files,
+    rules,
+    sessions,
+    agents,
+    terminalSnippets: [],
+    gitOptions,
+  });
+  assert.equal(emptyTerm.length, 1);
+  assert.equal(emptyTerm[0].id, "term-empty");
+
+  // Scoped '@agent:' & '@git:' filtering
+  const agentMatches = buildMentionOptions({
+    query: "agent:rev",
+    workspaceFiles: files,
+    rules,
+    sessions,
+    agents,
+    terminalSnippets,
+    gitOptions,
+  });
+  assert.equal(agentMatches.length, 1);
+  assert.equal(agentMatches[0].attachItem?.kind, "agent");
+
+  const gitMatches = buildMentionOptions({
+    query: "git:diff",
+    workspaceFiles: files,
+    rules,
+    sessions,
+    agents,
+    terminalSnippets,
+    gitOptions,
+  });
+  assert.equal(gitMatches.length, 1);
+  assert.equal(gitMatches[0].id, "git-diff");
+
+  // Compose prompt preserves fileAttachments and expands rule/conversation/terminal/quote/url/agent chips
+  const composed = composePromptWithContextChips(
+    "Review these updates",
+    [
+      { id: "a1", name: "App.svelte", path: "src/App.svelte", kind: "file" },
+      { id: "a2", name: "rule:release", path: ".agents/rules/release.md", kind: "rule", contextContent: "Run tests." },
+      { id: "a3", name: "chat:Rate Limiter", path: "sess-42", kind: "conversation" },
+      { id: "a4", name: "terminal:npm test", path: "terminal:t1", kind: "terminal", contextContent: "$ npm test\nok" },
+      { id: "a5", name: "quote:snippet", path: "quote:1", kind: "quote", contextContent: "line 1\nline 2" },
+      { id: "a6", name: "http://localhost:5173", path: "http://localhost:5173", kind: "url" },
+      { id: "a7", name: "agent:reviewer", path: ".agents/agents/reviewer.md", kind: "agent", contextContent: "Audit carefully." },
+    ],
+    { "sess-42": "[Referenced Past Conversation: \"Rate Limiter\"]\n[User]: Check bucket" },
+  );
+  assert.equal(composed.fileAttachments.length, 1);
+  assert.equal(composed.fileAttachments[0].path, "src/App.svelte");
+  assert.ok(composed.finalPrompt.includes("@src/App.svelte"));
+  assert.ok(composed.finalPrompt.includes("[Attached Rule: rule:release (.agents/rules/release.md)]"));
+  assert.ok(composed.finalPrompt.includes("[Referenced Past Conversation: \"Rate Limiter\"]"));
+  assert.ok(composed.finalPrompt.includes("[Attached Terminal Output: terminal:npm test]"));
+  assert.ok(composed.finalPrompt.includes("> line 1\n> line 2"));
+  assert.ok(composed.finalPrompt.includes("[Attached URL: http://localhost:5173]"));
+  assert.ok(composed.finalPrompt.includes("[Referenced Agent Persona: agent:reviewer]"));
 });

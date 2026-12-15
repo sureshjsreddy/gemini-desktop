@@ -26,7 +26,7 @@ knowledge_units:
     - id: ARCH-DATA-001
       file: "knowledge/architecture/ARCH-DATA-001.yaml"
       title: "Local-First SQLite Database, Migrations & FTS5 Search Index"
-      purpose: "SQLite WAL + FTS5 triggers, indexes, transactions, cascades (database.rs)"
+      purpose: "SQLite WAL + FTS5 triggers, indexes, transactions, cascades, @conversation mention search (database.rs)"
 
   development:
     - id: DEV-SVELTE-001
@@ -58,11 +58,11 @@ knowledge_units:
     - id: PROD-MCP-001
       file: "knowledge/product/PROD-MCP-001.yaml"
       title: "Dual-Engine Model Context Protocol (MCP) Server Configuration & Tool Ingestion"
-      purpose: "Per-engine MCP files, ACP _meta.antigravity.eagerMcpServers normalization, 0600 permissions, BAIC diagnostics (mcp.rs)"
+      purpose: "Per-engine MCP files, ACP _meta.antigravity.eagerMcpServers normalization, Chrome DevTools/Playwright/AKBO presets, 0600 permissions, BAIC diagnostics (mcp.rs)"
     - id: PROD-ATTACH-001
       file: "knowledge/product/PROD-ATTACH-001.yaml"
       title: "Context & File Attachments with Inline Mention Autocomplete"
-      purpose: "@path mentions, @git:* tokens, multimodal image/audio/video/resource ACP blocks + MP4 duration guard (ChatPromptComposer, session.rs)"
+      purpose: "Add Context (+) hub, fuzzy @mentions (@rules/@conversation/@terminal/@agent/@git), quotes, URLs, /actions, /browser & large-file @path fallback (ChatPromptComposer, mentionFilter.ts, session.rs)"
     - id: PROD-EXPLORER-001
       file: "knowledge/product/PROD-EXPLORER-001.yaml"
       title: "Workspace Explorer Tree Navigation, Context Attachment & File Filtering"
@@ -70,7 +70,7 @@ knowledge_units:
     - id: PROD-TERM-001
       file: "knowledge/product/PROD-TERM-001.yaml"
       title: "Integrated Terminal Drawer, PowerShell Workspace Execution & Session Sync"
-      purpose: "PowerShell without ExecutionPolicy Bypass, PATH/.env injection (TerminalDrawer, terminal.rs)"
+      purpose: "PowerShell without ExecutionPolicy Bypass, PATH/.env injection & 8 KB @terminal attach (TerminalDrawer, terminalContextStore, terminal.rs)"
     - id: PROD-UPDATE-001
       file: "knowledge/product/PROD-UPDATE-001.yaml"
       title: "WinGet Update Detection & Interactive User Notification"

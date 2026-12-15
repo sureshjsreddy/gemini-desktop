@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.19.0] - 2026-12-15
+
+### Added
+- **Unified Add Context (`+`) Composer Hub (`ChatPromptComposer.svelte`, `ChatSlashPopover.svelte`, `ChatView.svelte`)**:
+  - Replaced the single-purpose Attach dropdown with a categorized **Add Context (`+`)** menu organized into **Files & Folders**, **Mentions (`@`)**, **Actions (`/`)**, and **Browser (`/browser`)** sections.
+  - Added direct `+` menu launchers for `@rules:`, `@conversation:`, `@terminal:`, `@agent:`, `/` slash commands, `/plan`, **Prompt Templates** (`TemplatesModal.svelte`), `/browser` task insertion, validated URL/localhost chip attachment, and Browser MCP configuration.
+- **Expanded `@` Mentions & Structured Context Chips (`mentionFilter.ts`, `ChatMentionPopover.svelte`, `workspace.rs`, `database.rs`, `commands/db.rs`, `terminalContextStore.svelte.ts`, `TerminalDrawer.svelte`)**:
+  - **Subsequence Fuzzy Matching & Category Drill-Down**: Added pure TypeScript `fuzzySubsequenceScore` and `buildMentionOptions` (`@cpc` → `ChatPromptComposer.svelte`), plus category browse rows on bare `@` (`@rules:`, `@conversation:`, `@terminal:`, `@agent:`).
+  - **Rules Mentions (`@rules:`)**: Added `collect_context_rules` / `list_context_rules` scanning workspace (`AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, `.agent/rules/*.md`, `.gemini/rules/*.md`), global (`~/.gemini/`), and plugin `rules/` files off-thread (`spawn_blocking`) with YAML frontmatter parsing, UNC/ADS path checks, and a UTF-8 char-boundary-safe 24 KB cap.
+  - **Past Conversation Mentions (`@conversation:`)**: Added `search_mention_sessions` (title + SQLite FTS5 `messages_fts` search with punctuation-safe `LIKE` fallback and active-workspace ranking) and `get_session_context_excerpt` (chronological bounded recap up to 8 KB).
+  - **Terminal Output Mentions (`@terminal:`)**: Added `terminalContextStore.svelte.ts` (recording executed commands capped at 8 KB tail output) and per-command **Attach** buttons in `TerminalDrawer.svelte` (`gemini-attach-context`).
+  - **Agent Personas (`@agent:`) & Compact Quote Chips**: Surfaced configured custom agents via `list_agy_agents`, and upgraded `handleQuoteSelectionOrText` in `ChatView.svelte` to attach compact `quote` chips instead of inserting raw `> ` markdown into the prompt textarea.
+- **Actions (`/`) & Browser Integration (`engineModels.ts`, `mcpPresets.ts`, `+page.svelte`)**:
+  - Added `/plan`, `/browser`, and `/templates` to `ChatSlashPopover.svelte` and `getDirectModalSlashActionIds`, plus `resolveDualEngineSlashPromptExpansion` in `engineModels.ts` so `agy` runs `/plan` and `/browser` natively while `gemini` receives structured planning and browser-MCP task instructions.
+  - Added a 1-click **Chrome DevTools** (`npx -y chrome-devtools-mcp@latest`) MCP preset alongside Playwright in `mcpPresets.ts`, plus strict `http://`/`https://` URL chip validation (`normalizeAttachUrl` / `isSafeAttachUrl` blocking unsafe schemes and embedded credentials).
+
+### Changed
+- **Large-File Attachment Fallback (`commands/session.rs`)**: Updated `build_attachment_acp_block_with_mime` so oversized non-image/non-audio files (>512 KiB text or >8 MiB binary/video) return `Ok(None)` and remain as `@path` prompt references rather than aborting `send_prompt`, while preserving image dimension (32,768px / 10 MiB), audio (10 MiB), and non-zero MP4/MOV duration checks.
+
+### Verification & Knowledge Base
+- Expanded `tests/pure-utils.test.mjs` (**20/20** test cases passing, adding `mentionFilter`, `chrome-devtools` preset, `/templates` direct routing, and `resolveDualEngineSlashPromptExpansion` coverage) and Rust unit tests across `commands/workspace.rs`, `database.rs`, and `commands/session.rs` (**196/196** passing).
+- Verified `npm run check` (`0` errors, `0` warnings), `akbo validate . -j` (`29/29` units valid), `cargo clippy --no-deps`, and native Windows `npm run tauri build` (`v0.19.0`).
+- Updated Knowledge Units [`PROD-ATTACH-001.yaml`](knowledge/product/PROD-ATTACH-001.yaml) (v1.4.0), [`PROD-MCP-001.yaml`](knowledge/product/PROD-MCP-001.yaml) (v1.9.0), [`PROD-TERM-001.yaml`](knowledge/product/PROD-TERM-001.yaml) (v1.5.0), [`ARCH-DATA-001.yaml`](knowledge/architecture/ARCH-DATA-001.yaml) (v1.5.0), [`DEV-SVELTE-001.yaml`](knowledge/development/DEV-SVELTE-001.yaml) (v1.19.0), [`DEV-TEST-001.yaml`](knowledge/development/DEV-TEST-001.yaml) (v1.20.0), [`knowledge/index.yaml`](knowledge/index.yaml), and [`README.md`](README.md).
+
+---
+
 ## [0.18.0] - 2026-12-15
 
 ### Added

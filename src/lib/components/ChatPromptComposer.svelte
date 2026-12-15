@@ -9,15 +9,20 @@
     DynamicAcpCommand,
     QueuedPromptItem,
     CliEngine,
+    ContextRuleItem,
+    SessionMentionMatch,
+    AgyAgentPersona,
   } from "$lib/types";
   import FilePickerModal from "$lib/components/FilePickerModal.svelte";
   import ChatMentionPopover from "$lib/components/ChatMentionPopover.svelte";
   import ChatSlashPopover from "$lib/components/ChatSlashPopover.svelte";
   import { modalManager } from "$lib/modal.svelte";
   import { engineStore } from "$lib/stores/engineStore.svelte";
+  import { terminalContextStore } from "$lib/stores/terminalContextStore.svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
   import { dialogManager } from "$lib/dialog.svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import {
     Compass,
     Send,
@@ -33,16 +38,30 @@
     Bug,
     Image,
     Clock,
+    ScrollText,
+    MessageSquare,
+    Terminal,
+    Quote,
+    Globe,
+    Bot,
+    BookOpen,
+    Command,
+    ListChecks,
   } from "lucide-svelte";
   import { parseDebugError } from "$lib/utils/debugParser";
   import { resolvePromptHistoryNavigation } from "$lib/utils/promptHistory";
+  import {
+    buildMentionOptions,
+    composePromptWithContextChips,
+    normalizeAttachUrl,
+  } from "$lib/utils/mentionFilter";
   import {
     supportsAcpUsageCommand,
     getDirectModalSlashActionIds,
     resolveDirectSubmitSlashCommand,
   } from "$lib/utils/engineModels";
   import type { ParsedDebugError } from "$lib/types";
-  import { tick, onMount, onDestroy } from "svelte";
+  import { tick, onMount } from "svelte";
 
   let {
     workspace = null,
@@ -63,6 +82,7 @@
     onToggleTerminal,
     onOpenMcpModal,
     onOpenRewindModal,
+    onOpenTemplatesModal,
   }: {
     workspace: Workspace | null;
     workspaceFiles?: WorkspaceFileEntry[];
@@ -82,6 +102,7 @@
     onToggleTerminal?: () => void;
     onOpenMcpModal?: () => void;
     onOpenRewindModal?: () => void;
+    onOpenTemplatesModal?: () => void;
   } = $props();
 
   let inputPrompt = $state("");
@@ -105,6 +126,15 @@
   let mentionMatchStart = $state(0);
   let mentionSelectedIndex = $state(0);
   let dismissedMatchStart: number | null = $state(null);
+
+  // Extended Mention Context Caches (Rules, Past Conversations, Custom Agents)
+  let contextRules = $state<ContextRuleItem[]>([]);
+  let customAgents = $state<AgyAgentPersona[]>([]);
+  let mentionSessions = $state<SessionMentionMatch[]>([]);
+  let isLoadingMentionSessions = $state(false);
+  let isSubmittingContext = $state(false);
+  let loadedContextWsPath: string | null | undefined = undefined;
+  let sessionSearchSeq = 0;
 
   // Inline / Slash Command Autocomplete State
   let showSlashPopover = $state(false);
@@ -159,6 +189,38 @@
         engine: activeEngine,
       });
     }
+
+    commands.push({
+      id: "plan",
+      label: "/plan",
+      insertText: "/plan ",
+      title: "Implementation Plan",
+      description: "Explore codebase and draft a step-by-step plan before making edits",
+      category: "action",
+      engine: "all",
+    });
+
+    commands.push({
+      id: "browser",
+      label: "/browser",
+      insertText: "/browser ",
+      title: "Browser Automation",
+      description: isAgy
+        ? "Run agy browser subagent via Chrome DevTools (or Playwright MCP)"
+        : "Run browser checks and DOM inspection via configured Playwright / Chrome DevTools MCP",
+      category: "tool",
+      engine: "all",
+    });
+
+    commands.push({
+      id: "templates",
+      label: "/templates",
+      insertText: "/templates",
+      title: "Prompt Templates",
+      description: "Browse and launch reusable prompt templates",
+      category: "tool",
+      engine: "all",
+    });
 
     commands.push({
       id: "diff",
@@ -394,9 +456,75 @@
       }
     }
     window.addEventListener("gemini-prefill-prompt", handlePrefill);
+    function handleAttachContextEvent(e: Event) {
+      const customEvent = e as CustomEvent<Omit<AttachmentItem, "id">>;
+      if (customEvent.detail) {
+        attachContextChip(customEvent.detail);
+      }
+    }
+    window.addEventListener("gemini-attach-context", handleAttachContextEvent);
     return () => {
       window.removeEventListener("gemini-prefill-prompt", handlePrefill);
+      window.removeEventListener("gemini-attach-context", handleAttachContextEvent);
     };
+  });
+
+  async function ensureContextSourcesLoaded(force = false) {
+    const wsPath = workspace?.path || null;
+    if (!force && loadedContextWsPath === wsPath) return;
+    loadedContextWsPath = wsPath;
+    try {
+      const [rulesRes, agentsRes] = await Promise.all([
+        invoke<ContextRuleItem[]>("list_context_rules", { workspacePath: wsPath }).catch(() => []),
+        invoke<AgyAgentPersona[]>("list_agy_agents", { workspacePath: wsPath }).catch(() => []),
+      ]);
+      if (loadedContextWsPath === wsPath) {
+        contextRules = rulesRes || [];
+        customAgents = agentsRes || [];
+      }
+    } catch {
+      // Ignore background mention context probe failures
+    }
+  }
+
+  $effect(() => {
+    const _wsPath = workspace?.path || null;
+    ensureContextSourcesLoaded(true);
+  });
+
+  $effect(() => {
+    if (!showMentionPopover) return;
+    const qLower = mentionQuery.toLowerCase().trim();
+    const isConvScope =
+      qLower.startsWith("conversation:") || qLower.startsWith("conv:") || qLower.startsWith("chat:");
+    if (!isConvScope) {
+      isLoadingMentionSessions = false;
+      return;
+    }
+    const subQuery = mentionQuery.replace(/^(?:conversation|conv|chat):/i, "").trim();
+    const wsId = workspace?.id || null;
+    const seq = ++sessionSearchSeq;
+    isLoadingMentionSessions = true;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await invoke<SessionMentionMatch[]>("search_mention_sessions", {
+          workspaceId: wsId,
+          query: subQuery,
+        });
+        if (seq === sessionSearchSeq) {
+          mentionSessions = res || [];
+        }
+      } catch {
+        if (seq === sessionSearchSeq) {
+          mentionSessions = [];
+        }
+      } finally {
+        if (seq === sessionSearchSeq) {
+          isLoadingMentionSessions = false;
+        }
+      }
+    }, 90);
+    return () => clearTimeout(timer);
   });
 
   const gitOptions: MentionOption[] = [
@@ -426,37 +554,27 @@
     },
   ];
 
-  let filteredMentionOptions = $derived.by(() => {
+  let filteredMentionOptions = $derived.by(() =>
+    buildMentionOptions({
+      query: mentionQuery,
+      workspaceFiles: workspaceFiles || [],
+      rules: contextRules,
+      sessions: mentionSessions,
+      agents: customAgents,
+      terminalSnippets: terminalContextStore.snippets,
+      gitOptions,
+      maxResults: 25,
+    }),
+  );
+
+  let mentionHeaderLabel = $derived.by(() => {
     const q = mentionQuery.toLowerCase().trim();
-    const results: MentionOption[] = [];
-
-    // 1. Git suggestions
-    for (const opt of gitOptions) {
-      if (!q || opt.label.toLowerCase().includes(q) || opt.subtitle.toLowerCase().includes(q)) {
-        results.push(opt);
-      }
-    }
-
-    // 2. Workspace file/directory suggestions
-    if (workspaceFiles && workspaceFiles.length > 0) {
-      for (const f of workspaceFiles) {
-        const relPath = f.relative_path.replace(/\\/g, "/");
-        const label = f.is_dir ? `@${relPath}/` : `@${relPath}`;
-        if (!q || label.toLowerCase().includes(q) || f.name.toLowerCase().includes(q)) {
-          results.push({
-            id: `file-${relPath}`,
-            label,
-            insertText: label + " ",
-            title: f.name + (f.is_dir ? "/" : ""),
-            subtitle: relPath + (f.is_dir ? "/" : ""),
-            kind: f.is_dir ? "directory" : "file",
-          });
-          if (results.length >= 25) break;
-        }
-      }
-    }
-
-    return results;
+    if (q.startsWith("rule")) return "Attach Rule (@rules:)";
+    if (q.startsWith("conv") || q.startsWith("chat:")) return "Reference Past Conversation";
+    if (q.startsWith("terminal")) return "Attach Terminal Output (@terminal:)";
+    if (q.startsWith("agent")) return "Reference Agent Persona (@agent:)";
+    if (q.startsWith("git:")) return "Attach Git Context (@git:)";
+    return "Insert Reference or Context";
   });
 
 
@@ -502,6 +620,16 @@
     for (const item of items) {
       attachItem(item.path, item.isDir, item.name);
     }
+  }
+
+  export function attachContextChip(item: Omit<AttachmentItem, "id">) {
+    addAttachment({
+      id: `${item.kind}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      ...item,
+    });
+    tick().then(() => {
+      textareaElem?.focus();
+    });
   }
 
   export function setPrompt(text: string) {
@@ -618,6 +746,13 @@
       case "agents":
         modalManager.open("agents");
         return true;
+      case "templates":
+        if (onOpenTemplatesModal) {
+          onOpenTemplatesModal();
+        } else {
+          modalManager.open("templates");
+        }
+        return true;
       case "settings":
         modalManager.open("cli-settings");
         return true;
@@ -680,9 +815,54 @@
 
   function applyMention(option: MentionOption) {
     if (!textareaElem) return;
+    if (option.id === "term-empty") {
+      showMentionPopover = false;
+      dismissedMatchStart = null;
+      return;
+    }
+
     const cursor = textareaElem.selectionStart;
     const textBefore = inputPrompt.slice(0, mentionMatchStart);
     const textAfter = inputPrompt.slice(cursor);
+
+    if (option.keepOpen) {
+      historyIndex = -1;
+      inputPrompt = textBefore + option.insertText + textAfter;
+      mentionQuery = option.insertText.replace(/^@/, "");
+      mentionSelectedIndex = 0;
+      showMentionPopover = true;
+      dismissedMatchStart = null;
+      tick().then(() => {
+        if (textareaElem) {
+          const newPos = textBefore.length + option.insertText.length;
+          textareaElem.focus();
+          textareaElem.setSelectionRange(newPos, newPos);
+        }
+      });
+      return;
+    }
+
+    if (option.attachItem) {
+      historyIndex = -1;
+      const cleanedBefore = textBefore.endsWith(" ") && textAfter.startsWith(" ")
+        ? textBefore.slice(0, -1)
+        : textBefore;
+      inputPrompt = cleanedBefore + textAfter;
+      showMentionPopover = false;
+      dismissedMatchStart = null;
+      addAttachment({
+        id: `${option.attachItem.kind}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        ...option.attachItem,
+      });
+      tick().then(() => {
+        if (textareaElem) {
+          const newPos = cleanedBefore.length;
+          textareaElem.focus();
+          textareaElem.setSelectionRange(newPos, newPos);
+        }
+      });
+      return;
+    }
 
     historyIndex = -1;
     inputPrompt = textBefore + option.insertText + textAfter;
@@ -699,10 +879,121 @@
   }
 
   function addAttachment(item: AttachmentItem) {
-    if (!attachments.some((a) => a.path === item.path)) {
+    if (!attachments.some((a) => a.kind === item.kind && a.path === item.path)) {
       attachments = [...attachments, item];
     }
     showAttachMenu = false;
+  }
+
+  function triggerMentionCategory(prefix: string) {
+    showAttachMenu = false;
+    ensureContextSourcesLoaded();
+    const token = `@${prefix}`;
+    const cursor = textareaElem?.selectionStart ?? inputPrompt.length;
+    const before = inputPrompt.slice(0, cursor);
+    const after = inputPrompt.slice(cursor);
+    const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
+    const inserted = (needsLeadingSpace ? " " : "") + token;
+    inputPrompt = before + inserted + after;
+    const newPos = before.length + inserted.length;
+    dismissedMatchStart = null;
+    tick().then(() => {
+      if (textareaElem) {
+        textareaElem.focus();
+        textareaElem.setSelectionRange(newPos, newPos);
+        checkMentionTrigger();
+      }
+    });
+  }
+
+  function triggerSlashMenu() {
+    showAttachMenu = false;
+    const cursor = textareaElem?.selectionStart ?? inputPrompt.length;
+    const before = inputPrompt.slice(0, cursor);
+    const after = inputPrompt.slice(cursor);
+    const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
+    const inserted = (needsLeadingSpace ? " " : "") + "/";
+    inputPrompt = before + inserted + after;
+    const newPos = before.length + inserted.length;
+    dismissedSlashMatchStart = null;
+    tick().then(() => {
+      if (textareaElem) {
+        textareaElem.focus();
+        textareaElem.setSelectionRange(newPos, newPos);
+        checkSlashTrigger();
+      }
+    });
+  }
+
+  function triggerBrowserTaskPrompt() {
+    showAttachMenu = false;
+    const trimmed = inputPrompt.trimStart();
+    if (!trimmed.toLowerCase().startsWith("/browser")) {
+      inputPrompt = trimmed ? `/browser ${trimmed}` : "/browser ";
+    }
+    tick().then(() => {
+      if (textareaElem) {
+        textareaElem.focus();
+        const pos = inputPrompt.length;
+        textareaElem.setSelectionRange(pos, pos);
+      }
+    });
+  }
+
+  async function handleAttachBrowserUrl() {
+    showAttachMenu = false;
+    const raw = await dialogManager.prompt(
+      "Enter a web or localhost URL to attach as context (e.g. http://localhost:5173 or https://example.com):",
+      "",
+      {
+        title: "Attach Browser URL",
+        placeholder: "http://localhost:5173",
+        confirmText: "Attach URL",
+      },
+    );
+    if (!raw || !raw.trim()) return;
+    const normalized = normalizeAttachUrl(raw);
+    if (!normalized) {
+      await dialogManager.alert(
+        "Please enter a valid http:// or https:// URL (without embedded credentials or whitespace).",
+        "Invalid URL",
+      );
+      return;
+    }
+    addAttachment({
+      id: `url-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      name: normalized,
+      path: normalized,
+      kind: "url",
+      subtitle: "Web URL context (click chip to open)",
+    });
+  }
+
+  async function resolveSubmittedAttachmentsPrompt(
+    rawText: string,
+    submitList: AttachmentItem[],
+  ): Promise<{ finalPrompt: string; fileAttachments: AttachmentItem[] }> {
+    const resolvedExcerpts: Record<string, string> = {};
+    const convAttachments = submitList.filter(
+      (att) => att.kind === "conversation" && !att.contextContent,
+    );
+    if (convAttachments.length > 0) {
+      await Promise.all(
+        convAttachments.map(async (att) => {
+          try {
+            const excerpt = await invoke<string | null>("get_session_context_excerpt", {
+              sessionId: att.path,
+            });
+            if (excerpt) {
+              resolvedExcerpts[att.path] = excerpt;
+            }
+          } catch {
+            // Fall back to session reference marker if lookup fails
+          }
+        }),
+      );
+    }
+    return composePromptWithContextChips(rawText, submitList, resolvedExcerpts);
   }
 
   function removeAttachment(id: string) {
@@ -750,26 +1041,24 @@
     }
   }
 
-  function handleQueue() {
+  async function handleQueue() {
     const trimmed = inputPrompt.trim();
-    if (!trimmed && attachments.length === 0) return;
+    if ((!trimmed && attachments.length === 0) || isSubmittingContext) return;
+    isSubmittingContext = true;
     const submitAttachments = [...attachments];
-    let finalPrompt = trimmed;
-    if (submitAttachments.length > 0) {
-      const unmentioned = submitAttachments.filter((att) => {
-        const ref = `@${att.path}`;
-        return !finalPrompt.includes(ref) && !finalPrompt.includes(att.path);
-      });
-      if (unmentioned.length > 0) {
-        const refsText = unmentioned.map((att) => `@${att.path}`).join(" ");
-        finalPrompt = finalPrompt ? `${finalPrompt}\n\n${refsText}` : refsText;
-      }
-    }
     inputPrompt = "";
     historyIndex = -1;
     attachments = [];
     showMentionPopover = false;
-    onQueuePrompt?.(finalPrompt, submitAttachments);
+    try {
+      const { finalPrompt, fileAttachments } = await resolveSubmittedAttachmentsPrompt(
+        trimmed,
+        submitAttachments,
+      );
+      onQueuePrompt?.(finalPrompt, fileAttachments);
+    } finally {
+      isSubmittingContext = false;
+    }
   }
 
   function handleKeyDown(e: KeyboardEvent) {
@@ -857,9 +1146,9 @@
     }
   }
 
-  function handleSubmit() {
+  async function handleSubmit() {
     const trimmed = inputPrompt.trim();
-    if ((!trimmed && attachments.length === 0) || isStreaming) return;
+    if ((!trimmed && attachments.length === 0) || isStreaming || isSubmittingContext) return;
 
     if (trimmed && (!promptHistory.length || promptHistory[promptHistory.length - 1] !== trimmed)) {
       promptHistory = [...promptHistory, trimmed].slice(-50);
@@ -879,26 +1168,20 @@
       return;
     }
 
+    isSubmittingContext = true;
     const submitAttachments = [...attachments];
-    let finalPrompt = trimmed;
-
-    // Append attached context chips if not already present in the prompt
-    if (submitAttachments.length > 0) {
-      const unmentioned = submitAttachments.filter((att) => {
-        const ref = `@${att.path}`;
-        return !finalPrompt.includes(ref) && !finalPrompt.includes(att.path);
-      });
-
-      if (unmentioned.length > 0) {
-        const refsText = unmentioned.map((att) => `@${att.path}`).join(" ");
-        finalPrompt = finalPrompt ? `${finalPrompt}\n\n${refsText}` : refsText;
-      }
-    }
-
     inputPrompt = "";
     attachments = [];
     showMentionPopover = false;
-    onSendPrompt(finalPrompt, submitAttachments);
+    try {
+      const { finalPrompt, fileAttachments } = await resolveSubmittedAttachmentsPrompt(
+        trimmed,
+        submitAttachments,
+      );
+      onSendPrompt(finalPrompt, fileAttachments);
+    } finally {
+      isSubmittingContext = false;
+    }
   }
   function handleImagePaste(file: File): Promise<void> {
     if (isSavingImage) return Promise.resolve();
@@ -1015,6 +1298,8 @@
       show={showMentionPopover}
       options={filteredMentionOptions}
       selectedIndex={mentionSelectedIndex}
+      headerLabel={mentionHeaderLabel}
+      isLoading={isLoadingMentionSessions}
       onSelect={applyMention}
       onDismiss={dismissMentionPopover}
       onSelectIndex={(idx) => (mentionSelectedIndex = idx)}
@@ -1066,19 +1351,42 @@
         {#each attachments as att (att.id)}
           <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-surface-elevated border border-subtle text-xs text-primary-theme shadow-xs">
             {#if att.kind === "git"}
-              <GitBranch size={12} class="text-amber-400" />
+              <GitBranch size={12} class="text-amber-400 shrink-0" />
             {:else if att.kind === "directory"}
-              <Folder size={12} class="text-sky-400" />
+              <Folder size={12} class="text-sky-400 shrink-0" />
+            {:else if att.kind === "rule"}
+              <ScrollText size={12} class="text-emerald-400 shrink-0" />
+            {:else if att.kind === "conversation"}
+              <MessageSquare size={12} class="text-cyan-400 shrink-0" />
+            {:else if att.kind === "terminal"}
+              <Terminal size={12} class="text-amber-400 shrink-0" />
+            {:else if att.kind === "quote"}
+              <Quote size={12} class="text-fuchsia-400 shrink-0" />
+            {:else if att.kind === "agent"}
+              <Bot size={12} class="text-indigo-400 shrink-0" />
+            {:else if att.kind === "url"}
+              <Globe size={12} class="text-sky-400 shrink-0" />
             {:else if att.previewUrl || att.name.match(/\.(png|jpe?g|gif|webp|bmp)$/i)}
               {#if att.previewUrl}
                 <img src={att.previewUrl} alt={att.name} class="w-4 h-4 object-cover rounded shrink-0 border border-subtle" />
               {:else}
-                <Image size={12} class="text-emerald-400" />
+                <Image size={12} class="text-emerald-400 shrink-0" />
               {/if}
             {:else}
-              <FileCode size={12} class="text-accent-theme" />
+              <FileCode size={12} class="text-accent-theme shrink-0" />
             {/if}
-            <span class="font-mono text-[11px] truncate max-w-[220px]" title={att.path}>{att.name}</span>
+            {#if att.kind === "url"}
+              <button
+                type="button"
+                onclick={() => openUrl(att.path).catch(() => {})}
+                class="font-mono text-[11px] truncate max-w-[220px] text-sky-400 hover:underline cursor-pointer"
+                title={att.subtitle || att.path}
+              >
+                {att.name}
+              </button>
+            {:else}
+              <span class="font-mono text-[11px] truncate max-w-[220px]" title={att.subtitle || att.path}>{att.name}</span>
+            {/if}
             <button
               type="button"
               onclick={() => removeAttachment(att.id)}
@@ -1107,40 +1415,46 @@
       onpaste={handlePaste}
       placeholder={isStreaming
         ? "🎯 Steer active agent in real time (e.g. skip tests, focus on src/api)... Press Enter or click Steer"
-        : "Type prompt, '/' for tools & commands, or @file, @git:diff... (Shift+Enter for newline, Enter to send)"}
+        : "Ask anything, '@' for files/rules/chats/terminal, '/' for actions & /browser... (Shift+Enter newline, Enter send)"}
       rows="3"
       class="w-full px-3.5 py-2.5 bg-transparent text-primary-theme placeholder:text-muted-theme text-xs focus:outline-none resize-none font-sans select-text"
     ></textarea>
 
     <div class="flex items-center justify-between gap-2 px-3 py-2 border-t border-subtle text-[11px] text-muted-theme min-w-0">
       <div class="flex items-center gap-2 min-w-0 flex-1">
-        <!-- Attachment Dropdown Action Button -->
+        <!-- Add Context Dropdown Action Button -->
         <div class="relative shrink-0">
           <Tooltip
-            text="Attach Context"
-            subtext="Select workspace files, folders, or git diffs (@git:diff, @git:staged) to include in prompt"
+            text="Add Context"
+            subtext="Attach files, folders, @rules, @conversations, @terminal, /actions, or /browser"
             shortcut="@"
             position="top"
           >
             <button
               type="button"
-              onclick={() => (showAttachMenu = !showAttachMenu)}
+              onclick={() => {
+                showAttachMenu = !showAttachMenu;
+                if (showAttachMenu) ensureContextSourcesLoaded();
+              }}
               class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover text-secondary-theme hover:text-primary-theme transition-colors border border-theme-default cursor-pointer text-xs shrink-0"
+              aria-label="Add Context"
             >
-              <Paperclip size={13} class="text-accent-theme shrink-0" />
-              <span class="font-medium hidden sm:inline">Attach</span>
+              <Plus size={13} class="text-accent-theme shrink-0" />
+              <span class="font-medium hidden sm:inline">Add Context</span>
               <ChevronDown size={11} class="opacity-60 shrink-0" />
             </button>
           </Tooltip>
 
-          <!-- Attachment Quick Menu -->
+          <!-- Unified Add Context Menu (Files & Folders, Mentions, Actions, Browser) -->
           {#if showAttachMenu}
             <div
               class="fixed inset-0 z-30"
               onclick={() => (showAttachMenu = false)}
               role="presentation"
             ></div>
-            <div class="absolute bottom-full left-0 mb-2 w-56 bg-surface-elevated border border-subtle rounded-xl shadow-2xl py-1.5 z-40 text-xs">
+            <div class="absolute bottom-full left-0 mb-2 w-72 max-h-[70vh] overflow-y-auto bg-surface-elevated border border-subtle rounded-xl shadow-2xl py-1.5 z-40 text-xs">
+              <!-- Files & Folders -->
+              <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-theme">Files &amp; Folders</div>
               <button
                 type="button"
                 onclick={() => {
@@ -1150,8 +1464,8 @@
                 }}
                 class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
               >
-                <FileIcon size={14} class="text-accent-theme" />
-                <span>Attach Workspace File...</span>
+                <FileIcon size={14} class="text-accent-theme shrink-0" />
+                <span>Workspace File...</span>
               </button>
 
               <button
@@ -1163,56 +1477,144 @@
                 }}
                 class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
               >
-                <Folder size={14} class="text-sky-400" />
-                <span>Attach Workspace Folder...</span>
+                <Folder size={14} class="text-sky-400 shrink-0" />
+                <span>Workspace Folder...</span>
               </button>
-
-              <div class="my-1 border-t border-subtle"></div>
-              <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-theme">Git Context</div>
-
-              <button
-                type="button"
-                onclick={() => handleAddGitPreset("diff")}
-                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
-              >
-                <GitBranch size={14} class="text-amber-400" />
-                <span class="font-mono text-[11px]">@git:diff</span>
-                <span class="text-[10px] text-muted-theme ml-auto">unstaged</span>
-              </button>
-
-              <button
-                type="button"
-                onclick={() => handleAddGitPreset("staged")}
-                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
-              >
-                <GitBranch size={14} class="text-emerald-400" />
-                <span class="font-mono text-[11px]">@git:staged</span>
-                <span class="text-[10px] text-muted-theme ml-auto">staged</span>
-              </button>
-
-              <button
-                type="button"
-                onclick={() => handleAddGitPreset("status")}
-                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
-              >
-                <GitBranch size={14} class="text-sky-400" />
-                <span class="font-mono text-[11px]">@git:status</span>
-                <span class="text-[10px] text-muted-theme ml-auto">overview</span>
-              </button>
-
-              <div class="my-1 border-t border-subtle"></div>
 
               <button
                 type="button"
                 onclick={handleCustomPathPrompt}
                 class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
               >
-                <Plus size={14} class="text-muted-theme" />
-                <span>Custom Path / Ref...</span>
+                <Paperclip size={14} class="text-muted-theme shrink-0" />
+                <span>Custom Path / External File...</span>
+              </button>
+
+              <div class="px-3 py-1.5 flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onclick={() => handleAddGitPreset("diff")}
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface hover:bg-surface-hover border border-subtle text-[10px] font-mono text-amber-400 cursor-pointer transition-colors"
+                  title="Attach unstaged git diff"
+                >
+                  <GitBranch size={10} />
+                  <span>@git:diff</span>
+                </button>
+                <button
+                  type="button"
+                  onclick={() => handleAddGitPreset("staged")}
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface hover:bg-surface-hover border border-subtle text-[10px] font-mono text-emerald-400 cursor-pointer transition-colors"
+                  title="Attach staged git diff"
+                >
+                  <GitBranch size={10} />
+                  <span>@git:staged</span>
+                </button>
+                <button
+                  type="button"
+                  onclick={() => handleAddGitPreset("status")}
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface hover:bg-surface-hover border border-subtle text-[10px] font-mono text-sky-400 cursor-pointer transition-colors"
+                  title="Attach git status overview"
+                >
+                  <GitBranch size={10} />
+                  <span>@git:status</span>
+                </button>
+              </div>
+
+              <div class="my-1 border-t border-subtle"></div>
+
+              <!-- Mentions -->
+              <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-theme flex items-center justify-between">
+                <span>Mentions</span>
+                <span class="font-mono text-[9px] opacity-70">@</span>
+              </div>
+
+              <button
+                type="button"
+                onclick={() => triggerMentionCategory("rules:")}
+                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
+              >
+                <ScrollText size={14} class="text-emerald-400 shrink-0" />
+                <span>Rules</span>
+                <span class="text-[10px] text-muted-theme font-mono ml-auto">@rules:</span>
+              </button>
+
+              <button
+                type="button"
+                onclick={() => triggerMentionCategory("conversation:")}
+                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
+              >
+                <MessageSquare size={14} class="text-cyan-400 shrink-0" />
+                <span>Past Conversation</span>
+                <span class="text-[10px] text-muted-theme font-mono ml-auto">@conversation:</span>
+              </button>
+
+              <button
+                type="button"
+                onclick={() => triggerMentionCategory("terminal:")}
+                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
+              >
+                <Terminal size={14} class="text-amber-400 shrink-0" />
+                <span>Terminal Output</span>
+                <span class="text-[10px] text-muted-theme font-mono ml-auto">@terminal</span>
+              </button>
+
+              <button
+                type="button"
+                onclick={() => triggerMentionCategory("agent:")}
+                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
+              >
+                <Bot size={14} class="text-indigo-400 shrink-0" />
+                <span>Agent Persona</span>
+                <span class="text-[10px] text-muted-theme font-mono ml-auto">@agent:</span>
+              </button>
+
+              <div class="my-1 border-t border-subtle"></div>
+
+              <!-- Actions -->
+              <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-theme flex items-center justify-between">
+                <span>Actions</span>
+                <span class="font-mono text-[9px] opacity-70">/</span>
+              </div>
+
+              <button
+                type="button"
+                onclick={triggerSlashMenu}
+                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
+              >
+                <Command size={14} class="text-accent-theme shrink-0" />
+                <span>Browse Slash Actions...</span>
+                <span class="text-[10px] text-muted-theme font-mono ml-auto">/</span>
+              </button>
+
+              <button
+                type="button"
+                onclick={() => {
+                  showAttachMenu = false;
+                  const trimmed = inputPrompt.trimStart();
+                  inputPrompt = trimmed.toLowerCase().startsWith("/plan") ? inputPrompt : (trimmed ? `/plan ${trimmed}` : "/plan ");
+                  tick().then(() => textareaElem?.focus());
+                }}
+                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
+              >
+                <ListChecks size={14} class="text-emerald-400 shrink-0" />
+                <span>Draft Implementation Plan</span>
+                <span class="text-[10px] text-muted-theme font-mono ml-auto">/plan</span>
+              </button>
+
+              <button
+                type="button"
+                onclick={() => {
+                  showAttachMenu = false;
+                  onOpenTemplatesModal ? onOpenTemplatesModal() : modalManager.open("templates");
+                }}
+                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
+              >
+                <BookOpen size={14} class="text-violet-400 shrink-0" />
+                <span>Prompt Templates...</span>
+                <span class="text-[10px] text-muted-theme font-mono ml-auto">/templates</span>
               </button>
 
               {#if onTriggerDebugDoctor}
-                <div class="my-1 border-t border-subtle"></div>
                 <button
                   type="button"
                   onclick={() => {
@@ -1221,11 +1623,47 @@
                   }}
                   class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-rose-400 hover:text-rose-300 flex items-center gap-2 cursor-pointer"
                 >
-                  <Bug size={14} class="text-rose-400" />
+                  <Bug size={14} class="text-rose-400 shrink-0" />
                   <span>Instant Debug Doctor</span>
                   <span class="text-[10px] text-muted-theme font-mono ml-auto">Ctrl+Alt+D</span>
                 </button>
               {/if}
+
+              <div class="my-1 border-t border-subtle"></div>
+
+              <!-- Browser -->
+              <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-theme">Browser</div>
+
+              <button
+                type="button"
+                onclick={triggerBrowserTaskPrompt}
+                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
+              >
+                <Globe size={14} class="text-sky-400 shrink-0" />
+                <span>Run Browser Task</span>
+                <span class="text-[10px] text-muted-theme font-mono ml-auto">/browser</span>
+              </button>
+
+              <button
+                type="button"
+                onclick={handleAttachBrowserUrl}
+                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
+              >
+                <Plus size={14} class="text-sky-400 shrink-0" />
+                <span>Attach URL / Localhost...</span>
+              </button>
+
+              <button
+                type="button"
+                onclick={() => {
+                  showAttachMenu = false;
+                  onOpenMcpModal ? onOpenMcpModal() : modalManager.open("mcp");
+                }}
+                class="w-full px-3 py-1.5 text-left hover:bg-surface-hover text-secondary-theme hover:text-primary-theme flex items-center gap-2 cursor-pointer"
+              >
+                <Globe size={14} class="text-emerald-400 shrink-0" />
+                <span>Browser MCP (Chrome DevTools / Playwright)...</span>
+              </button>
             </div>
           {/if}
         </div>

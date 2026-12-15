@@ -147,6 +147,7 @@ export function getDirectModalSlashActionIds(acpUsageSupported: boolean): string
     "mcp",
     "plugins",
     "agents",
+    "templates",
     "rewind",
     "diff",
     "terminal",
@@ -170,4 +171,35 @@ export function resolveDirectSubmitSlashCommand(
   if (parts.length !== 1 || trimmed !== parts[0]) return null;
   const commandId = parts[0].replace(/^\//, "").toLowerCase();
   return getDirectModalSlashActionIds(acpUsageSupported).includes(commandId) ? commandId : null;
+}
+
+/**
+ * Expands `/plan` and `/browser` prompts for engines without native built-in CLI slash handling
+ * (`gemini`), while letting `agy` handle `/plan` and `/browser` natively.
+ */
+export function resolveDualEngineSlashPromptExpansion(
+  rawPrompt: string,
+  activeEngine: string | null | undefined,
+): string | null {
+  const eng = (activeEngine || "gemini").trim().toLowerCase();
+  if (eng === "agy") return null;
+
+  const trimmed = rawPrompt.trim();
+  const lower = trimmed.toLowerCase();
+
+  if (lower === "/plan" || lower.startsWith("/plan ")) {
+    const taskBody = trimmed.slice(5).trim();
+    return taskBody
+      ? `Please enter planning mode: explore the relevant files, clarify key assumptions, and write a structured step-by-step implementation plan before making any edits.\n\nTask: ${taskBody}`
+      : `Please analyze our current workspace context and outline a structured step-by-step implementation plan before making edits.`;
+  }
+
+  if (lower === "/browser" || lower.startsWith("/browser ")) {
+    const taskBody = trimmed.slice(8).trim();
+    return taskBody
+      ? `[Browser Task] Use available browser MCP tools (such as Playwright or Chrome DevTools MCP) to execute and verify this browser task, reporting console/network issues and observations:\n\n${taskBody}`
+      : `Inspect what browser MCP tools (Playwright or Chrome DevTools MCP) are available in this session and report readiness.`;
+  }
+
+  return null;
 }

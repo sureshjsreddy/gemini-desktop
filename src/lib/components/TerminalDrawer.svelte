@@ -19,9 +19,12 @@
     Cpu,
     Layers,
     Puzzle,
+    Paperclip,
   } from "lucide-svelte";
   import { dialogManager } from "$lib/dialog.svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
+  import { terminalContextStore } from "$lib/stores/terminalContextStore.svelte";
+  import { truncateTerminalContext } from "$lib/utils/mentionFilter";
 
   let {
     isOpen = $bindable(false),
@@ -94,31 +97,29 @@
         workspacePath: workspace?.path || null,
       });
 
-      logs = [
-        ...logs,
-        {
-          id: "log-" + Date.now(),
-          command: raw,
-          stdout: res.stdout,
-          stderr: res.stderr,
-          exitCode: res.exit_code,
-          durationMs: res.duration_ms,
-          timestamp: new Date().toLocaleTimeString(),
-        },
-      ];
+      const entry: LogEntry = {
+        id: "log-" + Date.now(),
+        command: raw,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        exitCode: res.exit_code,
+        durationMs: res.duration_ms,
+        timestamp: new Date().toLocaleTimeString(),
+      };
+      logs = [...logs, entry];
+      terminalContextStore.recordCommandLog(entry);
     } catch (e: any) {
-      logs = [
-        ...logs,
-        {
-          id: "log-" + Date.now(),
-          command: raw,
-          stdout: "",
-          stderr: String(e),
-          exitCode: 1,
-          durationMs: 0,
-          timestamp: new Date().toLocaleTimeString(),
-        },
-      ];
+      const errEntry: LogEntry = {
+        id: "log-" + Date.now(),
+        command: raw,
+        stdout: "",
+        stderr: String(e),
+        exitCode: 1,
+        durationMs: 0,
+        timestamp: new Date().toLocaleTimeString(),
+      };
+      logs = [...logs, errEntry];
+      terminalContextStore.recordCommandLog(errEntry);
     } finally {
       isExecuting = false;
       setTimeout(() => inputEl?.focus(), 50);
@@ -149,6 +150,27 @@
         commandInput = "";
       }
     }
+  }
+
+  function attachLogToChat(log: LogEntry) {
+    const selected = typeof window !== "undefined" ? window.getSelection()?.toString().trim() : "";
+    const rawParts = [`$ ${log.command}`];
+    if (log.stdout?.trim()) rawParts.push(log.stdout.trimEnd());
+    if (log.stderr?.trim()) rawParts.push(`[stderr]\n${log.stderr.trimEnd()}`);
+    const content = truncateTerminalContext(selected || rawParts.join("\n"));
+    if (!content) return;
+    const shortCmd = log.command.length > 36 ? `${log.command.slice(0, 33)}...` : log.command;
+    window.dispatchEvent(
+      new CustomEvent("gemini-attach-context", {
+        detail: {
+          name: `terminal:${shortCmd}`,
+          path: `terminal:${log.id}`,
+          kind: "terminal",
+          subtitle: `Command: ${log.command} (exit ${log.exitCode})`,
+          contextContent: content,
+        },
+      }),
+    );
   }
 
   async function handleReloadSession() {
@@ -374,7 +396,10 @@
         <Tooltip text="Clear Console" subtext="Wipes all command history and logs from the terminal screen (cls)" position="bottom">
           <button
             type="button"
-            onclick={() => (logs = [])}
+            onclick={() => {
+              logs = [];
+              terminalContextStore.clear();
+            }}
             class="p-1.5 text-secondary-theme hover:text-primary-theme hover:bg-surface rounded transition-colors cursor-pointer"
           >
             <Trash2 size={13} />
@@ -468,6 +493,15 @@
                   </span>
                 {/if}
                 <span class="text-slate-600">{log.timestamp}</span>
+                <button
+                  type="button"
+                  onclick={() => attachLogToChat(log)}
+                  class="px-1.5 py-0.5 rounded bg-slate-800/80 hover:bg-accent-theme/20 text-slate-300 hover:text-accent-theme border border-slate-700/80 flex items-center gap-1 text-[10px] transition-colors cursor-pointer"
+                  title="Attach this terminal output (or selected text) to chat context"
+                >
+                  <Paperclip size={10} />
+                  <span>Attach</span>
+                </button>
               </div>
             </div>
 

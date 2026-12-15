@@ -3,7 +3,7 @@ type: development_standard
 title: Svelte 5 Runes State Management & Tailwind CSS v4 Component Standard
 domain: development
 status: approved
-version: 1.18.0
+version: 1.19.0
 authority:
   level: official
   confidence: high
@@ -20,6 +20,7 @@ applies_to:
   - src/lib/utils/diffViewer.ts
   - src/lib/utils/engineModels.ts
   - src/lib/utils/markdownMath.ts
+  - src/lib/utils/mentionFilter.ts
   - src/lib/utils/promptHistory.ts
   - src/lib/utils/sessionCleanup.ts
   - src/lib/utils/streamingMarkdown.ts
@@ -32,7 +33,7 @@ rule:
 
 do:
   - "Derive `activeEngine` (`$derived(engineStore.activeEngine)`) and `activeSession` cleanly from stores/collections, prune all session/message state maps on deletion via `pruneSessionRecords` + `clearLocalSessionMilestones`, and extract heavy page concerns into `acpBridge.ts` / `debugDoctorStore.svelte.ts`."
-  - "Reuse `<ModalShell>` across top-level modals (including `AgentsModal.svelte` for `/agents` with `modalManager` and lazy dynamic `import()` chunks), route local modal slash commands cleanly through `getDirectModalSlashActionIds` / `resolveDirectSubmitSlashCommand` (`engineModels.ts`), share `<DiffViewer>` + `diffViewer.ts` across diff views, and use `dialogManager` (`DialogModal.svelte`) for confirm/alert/prompt flows."
+  - "Reuse `<ModalShell>` across top-level modals (including `AgentsModal.svelte` for `/agents` with `modalManager` and lazy dynamic `import()` chunks), route local modal slash commands (`/agents`, `/plugins`, `/templates`, etc.) via `getDirectModalSlashActionIds` / `resolveDirectSubmitSlashCommand` and dual-engine `/plan`/`/browser` prompts via `resolveDualEngineSlashPromptExpansion` (`engineModels.ts`), share `<DiffViewer>` + `diffViewer.ts` across diff views, and use `dialogManager` (`DialogModal.svelte`) for confirm/alert/prompt flows."
   - "Enforce modal a11y (`role=\"presentation\"` + Escape backdrop; `role=\"dialog\"`, `aria-modal=\"true\"`, `tabindex=\"-1\"`, `stopPropagation` card) and programmatic focus inside `$effect` (no HTML `autofocus`, avoiding `a11y_autofocus`)."
   - "Use `$derived.by` for presets/validation depending on props so initial prop state is not captured once."
   - "Sanitize markdown with DOMPurify (`ALLOWED_MARKDOWN_URI_REGEXP`), register only curated `highlight.js/lib/core` languages, strip `\\label{...}` before KaTeX, coalesce streaming renders via `requestAnimationFrame` + `findSafeStreamingSplitIndex` (`renderStreamingMarkdown`, avoiding partial-prefix cache thrashing), handle `conversation://` links cleanly, and bound DOM cost with message windowing."

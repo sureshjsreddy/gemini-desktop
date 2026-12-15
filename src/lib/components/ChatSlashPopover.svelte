@@ -17,6 +17,10 @@
     Key,
     Trash2,
     Command as CommandIcon,
+    Globe,
+    ListChecks,
+    BookOpen,
+    Bot,
   } from "lucide-svelte";
 
   let {
@@ -108,6 +112,14 @@
               <Server size={14} class="text-blue-400" />
             {:else if opt.id === "plugins"}
               <Blocks size={14} class="text-purple-400" />
+            {:else if opt.id === "agents"}
+              <Bot size={14} class="text-indigo-400" />
+            {:else if opt.id === "browser"}
+              <Globe size={14} class="text-sky-400" />
+            {:else if opt.id === "plan"}
+              <ListChecks size={14} class="text-emerald-400" />
+            {:else if opt.id === "templates"}
+              <BookOpen size={14} class="text-violet-400" />
             {:else if opt.id === "tools"}
               <Wrench size={14} class="text-rose-400" />
             {:else if opt.id === "model"}

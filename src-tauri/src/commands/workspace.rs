@@ -1950,6 +1950,271 @@ fn walk_workspace_dir(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextRuleItem {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub trigger: Option<String>,
+    pub scope: String,
+    pub file_path: String,
+    pub preview: String,
+    pub content: String,
+}
+
+const MAX_RULE_CONTENT_BYTES: usize = 24_000;
+
+fn truncate_rule_content_utf8(raw: &str, max_bytes: usize) -> String {
+    if raw.len() <= max_bytes {
+        return raw.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n...[truncated at 24 KB]", &raw[..end])
+}
+
+fn parse_context_rule_file(path: &Path, scope: &str, fallback_name: Option<&str>) -> Option<ContextRuleItem> {
+    let raw_path_str = path.to_string_lossy().to_string();
+    if is_unsafe_windows_unc_or_device_path(&raw_path_str) || has_unsafe_windows_path_segment(&raw_path_str) {
+        return None;
+    }
+    let raw_text = std::fs::read_to_string(path).ok()?;
+    let clean = crate::commands::strip_utf8_bom(&raw_text);
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let default_name = fallback_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            let fname = path.file_name()?.to_str()?;
+            if fname.eq_ignore_ascii_case("AGENTS.md") || fname.eq_ignore_ascii_case("GEMINI.md") {
+                Some(fname.to_string())
+            } else {
+                path.file_stem()?.to_str().map(|s| s.trim().to_string())
+            }
+        })?;
+
+    let mut name = default_name;
+    let mut description: Option<String> = None;
+    let mut trigger: Option<String> = None;
+    let mut body = trimmed.to_string();
+
+    if let Some(after_open) = trimmed.strip_prefix("---") {
+        let after_nl = after_open
+            .strip_prefix("\r\n")
+            .or_else(|| after_open.strip_prefix('\n'))
+            .unwrap_or(after_open);
+        if let Some(end_idx) = after_nl.find("\n---").or_else(|| after_nl.find("\r\n---")) {
+            let fm = &after_nl[..end_idx];
+            let rest = &after_nl[end_idx..];
+            let parsed_body = rest
+                .trim_start_matches('\r')
+                .trim_start_matches('\n')
+                .strip_prefix("---")
+                .unwrap_or("")
+                .trim();
+            if !parsed_body.is_empty() {
+                body = parsed_body.to_string();
+            }
+            for line in fm.lines() {
+                let l = line.trim();
+                if l.is_empty() || l.starts_with('#') {
+                    continue;
+                }
+                if let Some(val) = l.strip_prefix("name:") {
+                    let v = val.trim().trim_matches(|c| c == '"' || c == '\'');
+                    if !v.is_empty() {
+                        name = v.to_string();
+                    }
+                } else if let Some(val) = l.strip_prefix("description:") {
+                    let v = val.trim().trim_matches(|c| c == '"' || c == '\'');
+                    if !v.is_empty() && v != ">-" && v != ">" && v != "|" {
+                        description = Some(v.to_string());
+                    }
+                } else if let Some(val) = l.strip_prefix("trigger:") {
+                    let v = val.trim().trim_matches(|c| c == '"' || c == '\'');
+                    if !v.is_empty() {
+                        trigger = Some(v.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let content = truncate_rule_content_utf8(&body, MAX_RULE_CONTENT_BYTES);
+    let preview_src = description
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&body);
+    let collapsed_preview: String = preview_src
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let preview = crate::commands::truncate_utf8_with_ellipsis(&collapsed_preview, 110);
+    let norm_path = raw_path_str.replace('\\', "/");
+
+    Some(ContextRuleItem {
+        id: format!("rule-{}-{}", scope, norm_path.to_lowercase()),
+        name,
+        description,
+        trigger,
+        scope: scope.to_string(),
+        file_path: norm_path,
+        preview,
+        content,
+    })
+}
+
+fn collect_markdown_rules_in_dir(
+    dir: &Path,
+    scope: &str,
+    depth: usize,
+    seen_paths: &mut std::collections::HashSet<String>,
+    out: &mut Vec<ContextRuleItem>,
+) {
+    if depth > 2 || !dir.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file()
+            && p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        {
+            let key = std::fs::canonicalize(&p)
+                .unwrap_or_else(|_| p.clone())
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_lowercase();
+            if seen_paths.insert(key) {
+                if let Some(item) = parse_context_rule_file(&p, scope, None) {
+                    out.push(item);
+                }
+            }
+        } else if p.is_dir() && depth < 2 {
+            collect_markdown_rules_in_dir(&p, scope, depth + 1, seen_paths, out);
+        }
+    }
+}
+
+fn try_push_rule_file(
+    file_path: PathBuf,
+    scope: &str,
+    fallback_name: Option<&str>,
+    seen_paths: &mut std::collections::HashSet<String>,
+    out: &mut Vec<ContextRuleItem>,
+) {
+    if !file_path.is_file() {
+        return;
+    }
+    let key = std::fs::canonicalize(&file_path)
+        .unwrap_or_else(|_| file_path.clone())
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_lowercase();
+    if seen_paths.insert(key) {
+        if let Some(item) = parse_context_rule_file(&file_path, scope, fallback_name) {
+            out.push(item);
+        }
+    }
+}
+
+/// Discovers workspace, global, and installed plugin rule files (`AGENTS.md`, `GEMINI.md`, and `rules/*.md`).
+pub fn collect_context_rules(
+    workspace_path: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Vec<ContextRuleItem> {
+    let mut out = Vec::new();
+    let mut seen_paths = std::collections::HashSet::new();
+
+    if let Some(ws) = workspace_path {
+        try_push_rule_file(ws.join("AGENTS.md"), "workspace", Some("AGENTS.md"), &mut seen_paths, &mut out);
+        try_push_rule_file(ws.join("GEMINI.md"), "workspace", Some("GEMINI.md"), &mut seen_paths, &mut out);
+        try_push_rule_file(ws.join(".gemini").join("GEMINI.md"), "workspace", Some(".gemini/GEMINI.md"), &mut seen_paths, &mut out);
+        try_push_rule_file(ws.join(".agents").join("AGENTS.md"), "workspace", Some(".agents/AGENTS.md"), &mut seen_paths, &mut out);
+        try_push_rule_file(ws.join(".agent").join("AGENTS.md"), "workspace", Some(".agent/AGENTS.md"), &mut seen_paths, &mut out);
+
+        collect_markdown_rules_in_dir(&ws.join(".agents").join("rules"), "workspace", 0, &mut seen_paths, &mut out);
+        collect_markdown_rules_in_dir(&ws.join(".agent").join("rules"), "workspace", 0, &mut seen_paths, &mut out);
+        collect_markdown_rules_in_dir(&ws.join(".gemini").join("rules"), "workspace", 0, &mut seen_paths, &mut out);
+    }
+
+    if let Some(home) = home_dir {
+        try_push_rule_file(home.join(".gemini").join("AGENTS.md"), "global", Some("Global AGENTS.md"), &mut seen_paths, &mut out);
+        try_push_rule_file(home.join(".gemini").join("GEMINI.md"), "global", Some("Global GEMINI.md"), &mut seen_paths, &mut out);
+        try_push_rule_file(home.join(".gemini").join("config").join("AGENTS.md"), "global", Some("Antigravity AGENTS.md"), &mut seen_paths, &mut out);
+        try_push_rule_file(home.join(".gemini").join("config").join("GEMINI.md"), "global", Some("Antigravity GEMINI.md"), &mut seen_paths, &mut out);
+
+        collect_markdown_rules_in_dir(&home.join(".gemini").join("config").join("rules"), "global", 0, &mut seen_paths, &mut out);
+        collect_markdown_rules_in_dir(&home.join(".gemini").join("rules"), "global", 0, &mut seen_paths, &mut out);
+
+        let plugins_dir = home.join(".gemini").join("config").join("plugins");
+        if let Ok(plugin_entries) = std::fs::read_dir(&plugins_dir) {
+            for entry in plugin_entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    let plugin_name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("plugin")
+                        .to_string();
+                    let rules_dir = p.join("rules");
+                    if rules_dir.is_dir() {
+                        collect_markdown_rules_in_dir(&rules_dir, "plugin", 0, &mut seen_paths, &mut out);
+                    }
+                    let root_agents = p.join("AGENTS.md");
+                    if root_agents.is_file() {
+                        let label = format!("{} (AGENTS.md)", plugin_name);
+                        try_push_rule_file(root_agents, "plugin", Some(&label), &mut seen_paths, &mut out);
+                    }
+                }
+            }
+        }
+    }
+
+    out.sort_by(|a, b| {
+        let rank = |s: &str| match s {
+            "workspace" => 0,
+            "global" => 1,
+            _ => 2,
+        };
+        rank(&a.scope)
+            .cmp(&rank(&b.scope))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
+}
+
+#[tauri::command]
+pub async fn list_context_rules(workspace_path: Option<String>) -> Result<Vec<ContextRuleItem>, String> {
+    tokio::task::spawn_blocking(move || {
+        let ws_path_buf = workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !is_unsafe_windows_unc_or_device_path(s) && !has_unsafe_windows_path_segment(s))
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir());
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .ok()
+            .map(PathBuf::from);
+        Ok(collect_context_rules(ws_path_buf.as_deref(), home.as_deref()))
+    })
+    .await
+    .map_err(|e| format!("Failed to list context rules: {}", e))?
+}
+
 #[tauri::command]
 pub async fn save_clipboard_image(
     workspace_path: Option<String>,
@@ -2636,5 +2901,52 @@ mod tests {
         assert!(ads_err.is_err());
 
         let _ = std::fs::remove_dir_all(&temp_ws);
+    }
+
+    #[test]
+    fn test_collect_context_rules_workspace_global_and_plugins() {
+        let tmp = std::env::temp_dir().join(format!("gemini_rules_test_{}", uuid::Uuid::new_v4()));
+        let ws = tmp.join("ws");
+        let home = tmp.join("home");
+        std::fs::create_dir_all(ws.join(".agents").join("rules")).unwrap();
+        std::fs::create_dir_all(home.join(".gemini").join("config").join("rules")).unwrap();
+        std::fs::create_dir_all(home.join(".gemini").join("config").join("plugins").join("bio").join("rules")).unwrap();
+
+        std::fs::write(ws.join("AGENTS.md"), "# Workspace Agent Rules\nAlways test.").unwrap();
+        std::fs::write(
+            ws.join(".agents").join("rules").join("release.md"),
+            "---\nname: release-checklist\ndescription: Manual release checks\ntrigger: manual\n---\nRun cargo test before tagging.",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".gemini").join("config").join("rules").join("style.md"),
+            "Prefer concise functions.",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".gemini").join("config").join("plugins").join("bio").join("rules").join("AGENTS.md"),
+            "Use interactive sidecars.",
+        )
+        .unwrap();
+
+        let rules = collect_context_rules(Some(&ws), Some(&home));
+        assert!(rules.iter().any(|r| r.scope == "workspace" && r.name == "AGENTS.md"));
+        let release = rules.iter().find(|r| r.name == "release-checklist").unwrap();
+        assert_eq!(release.scope, "workspace");
+        assert_eq!(release.trigger.as_deref(), Some("manual"));
+        assert_eq!(release.description.as_deref(), Some("Manual release checks"));
+        assert!(release.content.contains("Run cargo test"));
+        assert!(rules.iter().any(|r| r.scope == "global" && r.name == "style"));
+        assert!(rules.iter().any(|r| r.scope == "plugin" && r.content.contains("interactive sidecars")));
+
+        // Verify 24 KB UTF-8 safe rule truncation and UNC/ADS rejection
+        let long_unicode = "α".repeat(15_000);
+        let truncated_rule = truncate_rule_content_utf8(&long_unicode, MAX_RULE_CONTENT_BYTES);
+        assert!(truncated_rule.ends_with("...[truncated at 24 KB]"));
+        assert!(truncated_rule.len() <= MAX_RULE_CONTENT_BYTES + 32);
+        assert!(parse_context_rule_file(Path::new(r"\\evil-server\share\AGENTS.md"), "workspace", None).is_none());
+        assert!(parse_context_rule_file(Path::new("C:\\repo\\file.md:Zone.Identifier"), "workspace", None).is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

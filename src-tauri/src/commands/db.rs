@@ -1,5 +1,5 @@
 use crate::commands::AppState;
-use crate::database::{Message, PromptTemplate, SearchResult, Session, Workspace};
+use crate::database::{Message, PromptTemplate, SearchResult, Session, SessionMentionMatch, Workspace};
 use tauri::State;
 
 #[tauri::command]
@@ -220,6 +220,23 @@ pub fn get_prompts(state: State<AppState>) -> Result<Vec<PromptTemplate>, String
 #[tauri::command]
 pub fn search_history(state: State<AppState>, query: String) -> Result<Vec<SearchResult>, String> {
     state.db.search_fts(&query)
+}
+
+#[tauri::command]
+pub fn search_mention_sessions(
+    state: State<AppState>,
+    workspace_id: Option<String>,
+    query: String,
+) -> Result<Vec<SessionMentionMatch>, String> {
+    state.db.search_mention_sessions(workspace_id.as_deref(), &query, 20)
+}
+
+#[tauri::command]
+pub fn get_session_context_excerpt(
+    state: State<AppState>,
+    session_id: String,
+) -> Result<Option<String>, String> {
+    state.db.get_session_context_excerpt(&session_id, 8000)
 }
 
 pub fn format_session_export(session_id: &str, messages: &[Message], format: &str) -> Result<String, String> {

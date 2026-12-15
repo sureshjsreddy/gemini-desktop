@@ -34,6 +34,7 @@
   import { debugDoctorStore } from "$lib/stores/debugDoctorStore.svelte";
   import { createAcpEventBridge } from "$lib/stores/acpBridge";
   import { getAppVersion, APP_VERSION_FALLBACK } from "$lib/version";
+  import { resolveDualEngineSlashPromptExpansion } from "$lib/utils/engineModels";
 
   const LAST_WORKSPACE_KEY = "gemini_desktop_last_workspace_id";
 
@@ -673,6 +674,7 @@
     const isToolsCommand = lowerPrompt === "/tools";
     const isPluginsCommand = lowerPrompt === "/plugins";
     const isModelCommand = lowerPrompt === "/model";
+    const dualEngineExpanded = resolveDualEngineSlashPromptExpansion(trimmedPrompt, activeEngine);
 
     let promptToSend = prompt;
     let displayPrompt = prompt;
@@ -695,6 +697,8 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
     } else if (isModelCommand) {
       promptToSend = `Please tell me which model you are currently running as, along with your context limits and primary capabilities.`;
       displayPrompt = "🧠 /model: Query active model capabilities";
+    } else if (dualEngineExpanded) {
+      promptToSend = dualEngineExpanded;
     }
 
     // Extract file/external attachments (images, audio, spreadsheets, PDFs, Office docs) for native ACP blocks
@@ -1089,6 +1093,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
         rewindTargetMessageId = targetId ?? null;
         modalManager.open("rewind");
       }}
+      onOpenTemplatesModal={() => modalManager.open("templates")}
       onForkSession={handleForkSession}
       sessionResetNotice={activeSessionId ? (sessionResetNotices[activeSessionId] ?? null) : null}
       onDismissSessionResetNotice={() => {

@@ -3,7 +3,7 @@ type: product_standard
 title: Integrated Terminal Drawer, PowerShell Workspace Execution & Session Sync
 domain: product
 status: approved
-version: 1.4.0
+version: 1.5.0
 authority:
   level: official
   confidence: high
@@ -13,6 +13,7 @@ owner:
 applies_to:
   - terminal
   - src/lib/components/TerminalDrawer.svelte
+  - src/lib/stores/terminalContextStore.svelte.ts
   - src-tauri/src/commands/terminal.rs
 
 rule:
@@ -22,6 +23,7 @@ do:
   - "Invoke `powershell.exe -NoProfile -NonInteractive -Command` on Windows without `-ExecutionPolicy Bypass`."
   - "Prepend detected `find_agy_executable()` and `find_gemini_executable()` directories to `PATH` and inject `.env`/`.env.local` on every command."
   - "Enforce `fallback_safe_terminal_dir` (active workspace -> `%USERPROFILE%` -> `%LOCALAPPDATA%\\GeminiDesktop`) and adapt quick actions + Reload button (`restart_gemini_session`) to active engine."
+  - "Record executed command logs into `terminalContextStore` (8 KB tail cap) and expose a per-log **Attach** action (`gemini-attach-context`) for `@terminal:` chat context chips."
 
 dont:
   - "Do not pass `-ExecutionPolicy Bypass` to PowerShell (triggers CrowdStrike Falcon MITRE T1059.001 IOA)."

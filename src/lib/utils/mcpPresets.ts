@@ -31,6 +31,19 @@ export function isAkboCliVersionOutdated(
 export function buildMcpPresets(workspacePath?: string): McpPreset[] {
   return [
     {
+      id: "chrome-devtools",
+      label: "Chrome DevTools",
+      description:
+        "Inspect live Chrome v144+ tabs, console/network & performance traces (enable chrome://inspect/#remote-debugging)",
+      icon: "🌐",
+      config: {
+        key: "chrome-devtools",
+        command: "npx",
+        args: ["-y", "chrome-devtools-mcp@latest"],
+        env: {},
+      },
+    },
+    {
       id: "playwright",
       label: "Playwright Browser",
       description: "Headless/headed browser automation, screenshots, and DOM inspection",

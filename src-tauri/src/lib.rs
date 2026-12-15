@@ -153,7 +153,10 @@ pub fn run() {
             list_agy_agents,
             save_custom_agent_definition,
             delete_custom_agent_definition,
-            open_agents_directory
+            open_agents_directory,
+            list_context_rules,
+            search_mention_sessions,
+            get_session_context_excerpt
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
