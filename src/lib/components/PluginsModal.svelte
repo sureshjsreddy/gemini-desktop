@@ -247,13 +247,27 @@
     }
   });
 
+  function resolvePluginTargetName(plugin: AgyPluginInfo): string {
+    const duplicateCount = plugins.filter((p) => p.name === plugin.name).length;
+    const src = plugin.source?.trim();
+    if (
+      duplicateCount > 1 &&
+      src &&
+      !["local", "user", "custom"].includes(src.toLowerCase())
+    ) {
+      return `${plugin.name}@${src}`;
+    }
+    return plugin.name;
+  }
+
   async function handleTogglePlugin(plugin: AgyPluginInfo) {
     isSubmitting = true;
     statusMessage = null;
     const targetState = !plugin.enabled;
+    const targetName = resolvePluginTargetName(plugin);
     try {
       const res = await invoke<AgyPluginOpResult>("toggle_agy_plugin", {
-        name: plugin.name,
+        name: targetName,
         enabled: targetState,
       });
       if (res.success) {
@@ -279,9 +293,10 @@
 
     isSubmitting = true;
     statusMessage = null;
+    const targetName = resolvePluginTargetName(plugin);
     try {
       const res = await invoke<AgyPluginOpResult>("uninstall_agy_plugin", {
-        name: plugin.name,
+        name: targetName,
       });
       if (res.success) {
         statusMessage = { text: res.message, type: "success" };
@@ -568,13 +583,36 @@
             class="px-6 py-2.5 text-xs border-b space-y-1.5 {validationResult.success ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' : 'bg-amber-500/10 text-amber-200 border-amber-500/30'}"
           >
             <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2 font-semibold">
+              <div class="flex items-center gap-2 font-semibold flex-wrap">
                 {#if validationResult.success}
                   <CheckCircle2 size={14} class="text-emerald-400 shrink-0" />
                   <span>Validation Passed ({validationResult.target})</span>
                 {:else}
                   <AlertCircle size={14} class="text-amber-400 shrink-0" />
                   <span>Validation Issues Found ({validationResult.target})</span>
+                {/if}
+                {#if validationResult.strict}
+                  <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                    --strict
+                  </span>
+                {/if}
+                {#if (validationResult.errors?.length ?? 0) > 0}
+                  {@const errCount = validationResult.errors?.length ?? 0}
+                  <span class="px-1.5 py-0.5 rounded text-[10px] bg-rose-500/20 text-rose-300">
+                    {errCount} error{errCount === 1 ? "" : "s"}
+                  </span>
+                {/if}
+                {#if (validationResult.warnings?.length ?? 0) > 0}
+                  {@const warnCount = validationResult.warnings?.length ?? 0}
+                  <span class="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-300">
+                    {warnCount} warning{warnCount === 1 ? "" : "s"}
+                  </span>
+                {/if}
+                {#if (validationResult.notes?.length ?? 0) > 0}
+                  {@const noteCount = validationResult.notes?.length ?? 0}
+                  <span class="px-1.5 py-0.5 rounded text-[10px] bg-sky-500/20 text-sky-300">
+                    {noteCount} note{noteCount === 1 ? "" : "s"}
+                  </span>
                 {/if}
               </div>
               <button
@@ -589,7 +627,7 @@
             {#if validationResult.issues.length > 0}
               <ul class="list-disc pl-5 space-y-0.5 text-[11px] font-mono">
                 {#each validationResult.issues as issue}
-                  <li class={issue.startsWith("[error]") ? "text-rose-300" : issue.startsWith("[note]") ? "text-sky-300" : ""}>{issue}</li>
+                  <li class={issue.startsWith("[error]") ? "text-rose-300" : issue.startsWith("[warning]") ? "text-amber-300" : issue.startsWith("[note]") ? "text-sky-300" : ""}>{issue}</li>
                 {/each}
               </ul>
             {:else if validationResult.rawOutput}
@@ -617,7 +655,7 @@
               </div>
             {:else}
               <div class="grid grid-cols-1 gap-3">
-                {#each filteredPlugins as plugin (plugin.name)}
+                {#each filteredPlugins as plugin (`${plugin.name}@${plugin.source || ''}`)}
                   <div
                     class="p-4 rounded-xl border border-theme-default bg-surface hover:border-accent-theme/30 transition-all flex flex-col gap-3"
                   >

@@ -6,6 +6,7 @@
     WorkspaceContextProbe,
     AgyAgentPersona,
   } from "$lib/types";
+  import { modalManager } from "$lib/modal.svelte";
   import {
     X,
     Plus,
@@ -1217,9 +1218,18 @@
                       <label for="ws-agent-persona" class="block text-primary-theme font-medium">
                         Agent Persona (<code class="font-mono text-[10px] text-purple-400">--agent</code>)
                       </label>
-                      {#if isLoadingPersonas}
-                        <span class="text-[10px] text-muted-theme">Scanning…</span>
-                      {/if}
+                      <div class="flex items-center gap-2">
+                        {#if isLoadingPersonas}
+                          <span class="text-[10px] text-muted-theme">Scanning…</span>
+                        {/if}
+                        <button
+                          type="button"
+                          onclick={() => modalManager.open("agents")}
+                          class="text-[10px] text-accent-theme hover:underline cursor-pointer"
+                        >
+                          Manage /agents
+                        </button>
+                      </div>
                     </div>
                     <input
                       id="ws-agent-persona"

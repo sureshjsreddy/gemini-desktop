@@ -23,6 +23,7 @@
     Cpu,
     Sliders,
     Package,
+    Bot,
   } from "lucide-svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
   import { engineStore } from "$lib/stores/engineStore.svelte";
@@ -57,6 +58,7 @@
     onOpenCliSetup,
     onOpenCliSettings,
     onOpenPluginsModal,
+    onOpenAgentsModal,
   }: {
     isOpen?: boolean;
     workspaces: Workspace[];
@@ -86,6 +88,7 @@
     onOpenCliSetup?: () => void;
     onOpenCliSettings?: () => void;
     onOpenPluginsModal?: () => void;
+    onOpenAgentsModal?: () => void;
   } = $props();
 
   let showWorkspaceMenu = $state(false);
@@ -215,6 +218,20 @@
             aria-label="Plugins and extensions"
           >
             <Package size={15} />
+          </button>
+        </Tooltip>
+      {/if}
+
+      <!-- Agents & Personas -->
+      {#if onOpenAgentsModal && engineStore.getDescriptor(activeEngine).capabilities.supportsAgentPersona}
+        <Tooltip text="Agents & Custom Personas (/agents)" position="right">
+          <button
+            type="button"
+            onclick={onOpenAgentsModal}
+            class="w-8 h-8 rounded-lg flex items-center justify-center text-secondary-theme hover:text-indigo-400 hover:bg-surface transition-colors cursor-pointer"
+            aria-label="Agents and custom personas"
+          >
+            <Bot size={15} />
           </button>
         </Tooltip>
       {/if}
@@ -678,6 +695,27 @@
                   <span class="text-[9px] font-mono px-1.5 py-0.2 rounded bg-purple-500/15 text-purple-400 border border-purple-500/30">agy</span>
                 </div>
                 <div class="text-[10px] text-muted-theme">Bundles, skills & custom tools</div>
+              </div>
+            </button>
+          {/if}
+
+          <!-- Agents & Personas -->
+          {#if onOpenAgentsModal && engineStore.getDescriptor(activeEngine).capabilities.supportsAgentPersona}
+            <button
+              type="button"
+              onclick={() => {
+                showToolsMenu = false;
+                onOpenAgentsModal();
+              }}
+              class="w-full px-3 py-2 text-left flex items-center gap-2.5 hover:bg-surface-hover text-secondary-theme hover:text-primary-theme transition-colors cursor-pointer"
+            >
+              <Bot size={14} class="text-indigo-400 shrink-0" />
+              <div class="truncate flex-1">
+                <div class="font-medium text-primary-theme flex items-center justify-between">
+                  <span>Agents & Personas</span>
+                  <span class="text-[10px] font-mono text-muted-theme">/agents</span>
+                </div>
+                <div class="text-[10px] text-muted-theme">Browse & edit agent.md personas</div>
               </div>
             </button>
           {/if}

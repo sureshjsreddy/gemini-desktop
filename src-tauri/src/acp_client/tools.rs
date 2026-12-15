@@ -432,6 +432,47 @@ pub fn resolve_human_friendly_tool_title(
                 return format!("MCP: {}", tool);
             }
         }
+
+        // 6. Subagent & Swarm orchestration tools
+        if matches!(
+            t_name_lower.as_str(),
+            "invoke_subagent" | "define_subagent" | "manage_subagents" | "send_message" | "swarm" | "run_workflow"
+        ) || t_name_lower.contains("subagent")
+        {
+            if t_name_lower == "swarm" {
+                let action = p.get("action").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let worker = p.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let title = p.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if !worker.is_empty() && !action.is_empty() {
+                    return format!("Swarm {}: @{}", action, worker);
+                }
+                if !title.is_empty() {
+                    return format!("Swarm: {}", crate::commands::truncate_utf8_with_ellipsis(title, 44));
+                }
+                if !action.is_empty() {
+                    return format!("Swarm: {}", action);
+                }
+            }
+            if t_name_lower == "send_message" {
+                if let Some(recipient) = p.get("Recipient").or_else(|| p.get("recipient")).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                    return format!("Message -> {}", crate::commands::truncate_utf8_with_ellipsis(recipient, 36));
+                }
+            }
+            let role = p.get("Role").or_else(|| p.get("role")).or_else(|| p.get("Name")).or_else(|| p.get("name")).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+            let type_name = p.get("TypeName").or_else(|| p.get("type")).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+            match (role, type_name) {
+                (Some(r), Some(t)) => {
+                    return format!("{} ({})", crate::commands::truncate_utf8_with_ellipsis(r, 36), t);
+                }
+                (Some(r), None) => {
+                    return crate::commands::truncate_utf8_with_ellipsis(r, 48);
+                }
+                (None, Some(t)) => {
+                    return format!("Subagent: {}", t);
+                }
+                _ => {}
+            }
+        }
     }
 
     // If raw_title is not a machine ID, use it!
@@ -445,6 +486,12 @@ pub fn resolve_human_friendly_tool_title(
         "read_file" | "view_file" | "fs/read_text_file" => "Read File".to_string(),
         "edit_file" | "write_file" | "fs/write_text_file" => "Edit File".to_string(),
         "search_files" | "grep_search" | "find_by_name" => "Search Files".to_string(),
+        "invoke_subagent" => "Invoke Subagent".to_string(),
+        "define_subagent" => "Define Subagent".to_string(),
+        "manage_subagents" => "Manage Subagents".to_string(),
+        "send_message" => "Agent Message".to_string(),
+        "swarm" => "Swarm Coordinator".to_string(),
+        "run_workflow" => "Run Workflow".to_string(),
         _ => {
             if !tool_name.is_empty() && tool_name != "tool" {
                 tool_name.replace('_', " ")
@@ -495,6 +542,14 @@ pub fn generate_concise_tool_summary(
 
     if t_name_lower.contains("search") || t_name_lower.contains("grep") || t_name_lower.contains("find") || t_name_lower.contains("list") {
         return format!("🔍 Searched: {}", title_clean);
+    }
+
+    if matches!(
+        t_name_lower.as_str(),
+        "invoke_subagent" | "define_subagent" | "manage_subagents" | "swarm" | "run_workflow"
+    ) || t_name_lower.contains("subagent")
+    {
+        return format!("🤖 Subagent: {}", title_clean);
     }
 
     format!("✅ Completed: {}", title_clean)

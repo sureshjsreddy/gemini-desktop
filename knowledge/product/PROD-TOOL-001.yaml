@@ -3,7 +3,7 @@ type: product_standard
 title: Interactive Tool Permission Approval & Safe System Execution
 domain: product
 status: approved
-version: 2.2.0
+version: 2.3.0
 authority:
   level: official
   confidence: high
@@ -16,13 +16,15 @@ applies_to:
   - src/lib/components/ToolCallGroup.svelte
   - src/lib/components/ToolCallNode.svelte
   - src/lib/components/ToolPermissionCard.svelte
+  - src/lib/components/ChatPromptComposer.svelte
   - src/lib/components/ChatSlashPopover.svelte
+  - src/lib/components/AgentsModal.svelte
   - src/lib/components/RewindModal.svelte
   - src/lib/utils/approvalModes.ts
   - src/lib/utils/permissionDiffs.ts
   - src/lib/utils/acpErrors.ts
   - src/lib/utils/toolSteps.ts
-  - src-tauri/src/acp_client.rs
+  - src-tauri/src/acp_client/**
 
 rule:
   "Tool permissions follow Policy Engine approval modes (`default`, `auto_edit`, `yolo`, `plan`) configured exclusively in `WorkspaceModal.svelte`; UI mode badges remain non-interactive display pills."
@@ -30,12 +32,12 @@ rule:
 do:
   - "Default new workspaces/sessions to `default` (Ask Permission), sync runtime mode via `session/set_mode`, and pass engine CLI mode flags + `--skip-trust`."
   - "Preserve JSON-RPC `request_id` types (`serde_json::Value` / `number | string`) in `ToolPermissionPayload` and `respond_tool_permission` (`agy` sends string IDs; `gemini` sends numbers), extracting MCP `server_name`/`tool_name` metadata via `extract_permission_tool_name`."
-  - "Render diff previews (`extractPermissionPreviewData`), decoded `file:///` locations (`formatPermissionLocation`), `autoReview` escalation trigger badges (`extractAutoReviewEscalationTrigger`), actionable error banners (`acpErrors.ts`), live `streamingRetryNotice` banners (`ChatView.svelte`), thinking-only timers (`beginThinkingSegment`/`pauseThinkingSegment`), and live step duration (`ToolCallNode.svelte`); gate error panels strictly on `step.error && step.status === \"failed\"`."
-  - "Filter slash commands in `ChatSlashPopover.svelte` by `active_cli_engine` (`/plugins`, `/usage` for `agy`; `/compress` for `gemini`)."
+  - "Render hunk-aware `--`/`++` diff previews (`extractPermissionPreviewData`), decoded `file:///` / `file://C:/...` locations (`formatPermissionLocation`), `autoReview` escalation trigger badges (`extractAutoReviewEscalationTrigger`), **Sensitive Target** and **One-time only** badges (`restrictsPersistentPermissionGrant`), actionable error banners (`acpErrors.ts`), live `streamingRetryNotice` banners (`ChatView.svelte`), thinking-only timers (`beginThinkingSegment`/`pauseThinkingSegment`), live step duration & dedicated subagent/swarm cards (`extractSubagentMeta` + `Subagents (N)` filter in `ToolCallNode.svelte` / `ToolCallGroup.svelte`); gate error panels strictly on `step.error && step.status === \"failed\"`."
+  - "Filter slash commands in `ChatPromptComposer.svelte` / `ChatSlashPopover.svelte` by `active_cli_engine` (`/plugins`, `/agents`, `/quota`, conditional `/usage` via `supportsAcpUsageCommand` for `agy`; `/compress` for `gemini`) and route local modal commands via `getDirectModalSlashActionIds` / `resolveDirectSubmitSlashCommand`."
 
 dont:
   - "Do not allow clicking header/composer mode pills or permission prompts to switch approval modes; changes belong in `WorkspaceModal.svelte`."
-  - "Do not auto-approve `auto_edit` calls when `shouldAutoApproveInAutoEdit` / `should_auto_approve_in_auto_edit` detects sensitive paths, `Ask` reasons, or `autoReview` escalations."
+  - "Do not auto-approve `auto_edit` calls or permit persistent `allow_always` / `proceed_always*` grants when `shouldAutoApproveInAutoEdit`, `filter_permission_options_for_request`, or `restrictsPersistentPermissionGrant` detects sensitive/root/wildcard paths, NTFS ADS/DOS reserved names, wildcard shell commands, `Ask`/`force_ask` reasons, `read_file`-to-write escalations, or `autoReview` escalations."
   - "Do not auto-execute unconfirmed destructive commands in `default` mode or use deprecated `tools.exclude` config."
 
 reason:

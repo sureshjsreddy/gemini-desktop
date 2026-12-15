@@ -838,6 +838,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
       content: finalText,
       tool_calls_json: toolCalls ? JSON.stringify(toolCalls) : undefined,
       token_count: Math.ceil(finalText.length / 4),
+      acp_message_id: stream.acpMessageId || undefined,
       created_at: new Date().toISOString(),
     };
     await invoke("save_message", { msg: assistantMsg });
@@ -951,6 +952,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
   async function handleSaveWorkspace(ws: Workspace, switchToWorkspace = false) {
     const isNew = !workspaces.some((w) => w.id === ws.id);
     const oldMode = activeWorkspace?.approval_mode;
+    const oldAgent = activeWorkspace?.agent_name;
     await invoke("save_workspace", { workspace: ws });
     workspaces = await invoke<Workspace[]>("get_workspaces");
     if (isNew || switchToWorkspace) {
@@ -958,13 +960,13 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
     } else if (activeWorkspace?.id === ws.id) {
       activeWorkspace = ws;
       await loadWorkspaceFiles(ws.id);
-      if (oldMode !== ws.approval_mode) {
+      if (oldMode !== ws.approval_mode || (oldAgent || "") !== (ws.agent_name || "")) {
         const anyStreaming = Object.values(streamStates).some((s) => s.isStreaming);
         if (!anyStreaming) {
           try {
             await invoke("restart_gemini_session");
           } catch (e) {
-            console.warn("Failed to reset session on mode switch:", e);
+            console.warn("Failed to reset session on mode/agent switch:", e);
           }
         }
       }
@@ -1022,6 +1024,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
     onOpenThemeModal={() => modalManager.open("theme")}
     onOpenMcpModal={() => modalManager.open("mcp")}
     onOpenPluginsModal={() => modalManager.open("plugins")}
+    onOpenAgentsModal={() => modalManager.open("agents")}
     onOpenCliSetup={() => modalManager.open("cli-setup")}
     onOpenCliSettings={() => modalManager.open("cli-settings")}
     onToggleTerminal={() => (showTerminalDrawer = !showTerminalDrawer)}
@@ -1234,6 +1237,28 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
     {/await}
   {/if}
 
+  {#if modalManager.isOpen("agents")}
+    {#await import("$lib/components/AgentsModal.svelte") then { default: AgentsModal }}
+      <AgentsModal
+        isOpen={true}
+        {activeWorkspace}
+        {activeEngine}
+        onClose={() => modalManager.close()}
+        onSelectActiveAgent={async (agentName) => {
+          if (!activeWorkspace) return;
+          const updated: Workspace = { ...activeWorkspace, agent_name: agentName };
+          await invoke("save_workspace", { workspace: updated });
+          workspaces = await invoke<Workspace[]>("get_workspaces");
+          activeWorkspace = updated;
+          const anyStreaming = Object.values(streamStates).some((s) => s.isStreaming);
+          if (!anyStreaming) {
+            await invoke("restart_gemini_session").catch(() => {});
+          }
+        }}
+      />
+    {/await}
+  {/if}
+
   {#if modalManager.isOpen("cli-setup")}
     {#await import("$lib/components/CliSetupModal.svelte") then { default: CliSetupModal }}
       <CliSetupModal
@@ -1285,6 +1310,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
         onOpenDebugDoctor={() => debugDoctorStore.checkClipboard(true, activeWorkspace?.path)}
         onOpenMcp={() => modalManager.open("mcp")}
         onOpenPlugins={() => modalManager.open("plugins")}
+        onOpenAgents={() => modalManager.open("agents")}
         onOpenCliSettings={() => modalManager.open("cli-settings")}
         onOpenCliSetup={() => modalManager.open("cli-setup")}
         onOpenTheme={() => modalManager.open("theme")}

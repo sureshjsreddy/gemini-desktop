@@ -5,6 +5,8 @@ import {
   sanitizeModelForEngine,
   getEffectiveModel,
   formatContextLimitLabel,
+  supportsAcpUsageCommand,
+  resolveDirectSubmitSlashCommand,
 } from "../src/lib/utils/engineModels.ts";
 import { parseDebugError } from "../src/lib/utils/debugParser.ts";
 import { isHiddenOrIgnored, isNodeVisible } from "../src/lib/utils/fileFilters.ts";
@@ -43,6 +45,9 @@ import {
   beginThinkingSegment,
   pauseThinkingSegment,
   finalizeThinkingDurationMs,
+  classifyToolStep,
+  extractSubagentMeta,
+  resolveHumanFriendlyTitle,
 } from "../src/lib/utils/toolSteps.ts";
 import {
   toWorkspaceRelativeGitPath,
@@ -55,6 +60,9 @@ import {
   extractPermissionPreviewData,
   extractAutoReviewEscalationTrigger,
   shouldAutoApproveInAutoEdit,
+  isSensitivePermissionPath,
+  hasUnsafeWindowsPathSegment,
+  restrictsPersistentPermissionGrant,
 } from "../src/lib/utils/permissionDiffs.ts";
 import { parseAcpErrorNotice, isSafeHttpsUrl } from "../src/lib/utils/acpErrors.ts";
 import { resolveEffectiveTheme } from "../src/lib/utils/themeResolver.ts";
@@ -102,6 +110,22 @@ test("engineModels: cross-engine sanitization & fallback labels", () => {
   assert.equal(getEffectiveModel("gemini-3.8-flash", "gemini"), "gemini-3.8-flash");
   assert.equal(formatContextLimitLabel(1048576), "1049k ctx");
   assert.equal(formatContextLimitLabel(null), "");
+
+  // agy ACP /usage passthrough gating (1.5.31+)
+  assert.equal(supportsAcpUsageCommand("agy", "1.5.31", []), true);
+  assert.equal(supportsAcpUsageCommand("agy", "1.5.30", []), false);
+  assert.equal(supportsAcpUsageCommand("agy", "1.5.30", [{ name: "usage" }]), true);
+  assert.equal(supportsAcpUsageCommand("agy", "1.5.31", [{ name: "compact" }]), false);
+  assert.equal(supportsAcpUsageCommand("gemini", "0.72.0", []), false);
+
+  // Local modal slash command interception (never forwarded as regular chat text)
+  assert.equal(resolveDirectSubmitSlashCommand("/agents", true), "agents");
+  assert.equal(resolveDirectSubmitSlashCommand(" /plugins ", false), "plugins");
+  assert.equal(resolveDirectSubmitSlashCommand("/mcp", false), "mcp");
+  assert.equal(resolveDirectSubmitSlashCommand("/usage", false), "usage");
+  assert.equal(resolveDirectSubmitSlashCommand("/usage", true), null);
+  assert.equal(resolveDirectSubmitSlashCommand("/compact", true), null);
+  assert.equal(resolveDirectSubmitSlashCommand("/agents explain this", true), null);
 });
 
 test("debugParser: parses stack trace error frame", () => {
@@ -518,6 +542,40 @@ test("turnProgress: Living Now Capsule narrative, ACP milestones, and 1-Line Wor
   assert.equal(milestoneOnlyReceipt.headline, "3/3 tasks completed");
   assert.equal(milestoneOnlyReceipt.milestoneDone, 3);
   assert.equal(milestoneOnlyReceipt.milestoneTotal, 3);
+
+  // 6. Subagent & swarm tool calls extract metadata, classify as 'subagent', and surface receipt counts
+  const subStep = {
+    id: "sub-1",
+    title: "",
+    tool_name: "invoke_subagent",
+    status: "in_progress",
+    parameters: {
+      TypeName: "research",
+      Role: "Auth Tracer",
+      Workspace: "branch",
+      Model: "flash",
+      Prompt: "Trace auth token expiry paths",
+    },
+  };
+  assert.equal(classifyToolStep(subStep), "subagent");
+  const subMeta = extractSubagentMeta(subStep);
+  assert.equal(subMeta?.role, "Auth Tracer");
+  assert.equal(subMeta?.typeName, "research");
+  assert.equal(subMeta?.workspaceMode, "branch");
+  assert.equal(subMeta?.model, "flash");
+  assert.equal(resolveHumanFriendlyTitle(subStep), "Auth Tracer (research)");
+
+  const subFocus = buildLiveWorkFocus([subStep], true);
+  assert.equal(subFocus?.verb, "Delegating");
+  assert.equal(subFocus?.target, "Auth Tracer (research)");
+
+  const subImpact = extractImpactChips([{ ...subStep, status: "completed" }]);
+  assert.equal(subImpact.chips[0].kind, "subagent_summary");
+  assert.equal(subImpact.chips[0].label, "1 subagent");
+
+  const subReceipt = buildTurnReceiptSummary([{ ...subStep, status: "completed" }], []);
+  assert.equal(subReceipt.subagentCount, 1);
+  assert.equal(subReceipt.headline, "1 subagent");
 });
 
 test("gitStatus: maps repo-relative paths, monorepo subpaths, and priority badges cleanly", () => {
@@ -602,6 +660,48 @@ test("permissionDiffs formats file URIs and extracts per-hunk diffs cleanly", ()
     formatPermissionLocation("file://server/share/doc.txt"),
     "file://server/share/doc.txt",
   );
+  assert.equal(
+    formatPermissionLocation("file://C:/repo/app%20file.ts"),
+    "C:/repo/app file.ts",
+  );
+  assert.equal(isSensitivePermissionPath("file://C:/repo/src/index.ts"), false);
+  assert.equal(isSensitivePermissionPath("file://C:/repo/src/index.ts:42"), false);
+  assert.equal(isSensitivePermissionPath("file://C:/repo/.env.local"), true);
+  assert.equal(isSensitivePermissionPath("file://remote-server/share/doc.txt"), true);
+  assert.equal(isSensitivePermissionPath("file://localhost/c$/Windows/win.ini"), true);
+  assert.equal(isSensitivePermissionPath("C:/repo/file.txt:Zone.Identifier"), true);
+  assert.equal(isSensitivePermissionPath("C:/repo/NUL.json"), true);
+  assert.equal(isSensitivePermissionPath("C:/repo/file.txt."), true);
+  assert.equal(isSensitivePermissionPath("C:/repo/dir /file.txt"), true);
+  assert.equal(isSensitivePermissionPath('"C:/repo/file.txt "'), true);
+  assert.equal(hasUnsafeWindowsPathSegment("src/main.rs"), false);
+  assert.equal(hasUnsafeWindowsPathSegment("C:/repo/foo:$DATA"), true);
+
+  assert.equal(
+    restrictsPersistentPermissionGrant({
+      tool_name: "run_command",
+      kind: "execute",
+      parameters: { CommandLine: "git *" },
+    }),
+    true,
+  );
+  assert.equal(
+    restrictsPersistentPermissionGrant({
+      tool_name: "edit_file",
+      kind: "edit",
+      parameters: { path: "src/app.ts" },
+    }),
+    false,
+  );
+
+  // Deleted lines starting with -- and added lines starting with ++ inside hunks must not be treated as headers
+  const doublePrefixPreview = extractPermissionPreviewData(undefined, {
+    path: "query.sql",
+    diff: "--- a/query.sql\n+++ b/query.sql\n@@ -1,2 +1,2 @@\n--- deleted comment\n---removed-flag\n+++addedCount\n+++ added comment\n",
+  });
+  assert.equal(doublePrefixPreview.diffs.length, 1);
+  assert.equal(doublePrefixPreview.diffs[0].removedCount, 2);
+  assert.equal(doublePrefixPreview.diffs[0].addedCount, 2);
 
   // 2. Multi-hunk ACP content diff + text block (agy 1.5.22 edit_file format)
   const preview = extractPermissionPreviewData(
@@ -975,6 +1075,31 @@ test("diffViewer resolves workspace paths across Windows/POSIX and parses unifie
       ["delete", 11, undefined, "const oldVal = 2;"],
       ["add", undefined, 11, "const newVal = 3;"],
       ["add", undefined, 12, "const extra = 4;"],
+    ]
+  );
+
+  // Deleted -- lines (---...) and added ++ lines (+++...) inside hunks must be preserved with accurate line numbers
+  const doublePrefixDiff = parseUnifiedDiff([
+    "diff --git a/query.sql b/query.sql",
+    "index 111..222 100644",
+    "--- a/query.sql",
+    "+++ b/query.sql",
+    "@@ -1,3 +1,3 @@",
+    "--- old sql comment",
+    "---old-flag",
+    "+++addedCount",
+    "+++ new sql comment",
+    " keep",
+  ].join("\n"));
+  assert.deepEqual(
+    doublePrefixDiff.map((l) => [l.type, l.oldLine, l.newLine, l.content]),
+    [
+      ["header", undefined, undefined, "@@ -1,3 +1,3 @@"],
+      ["delete", 1, undefined, "-- old sql comment"],
+      ["delete", 2, undefined, "--old-flag"],
+      ["add", undefined, 1, "++addedCount"],
+      ["add", undefined, 2, "++ new sql comment"],
+      ["context", 3, 3, "keep"],
     ]
   );
 });

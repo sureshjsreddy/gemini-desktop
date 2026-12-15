@@ -115,6 +115,9 @@ pub fn run() {
             get_engines_catalog,
             test_agy_cli,
             launch_agy_login,
+            get_agy_login_status,
+            logout_agy,
+            get_acp_runtime_info,
             update_or_install_agy_cli,
             check_cli_path_status,
             add_cli_to_user_path,
@@ -147,7 +150,10 @@ pub fn run() {
             list_agy_conversations,
             compact_agy_conversations,
             clean_agy_conversations,
-            list_agy_agents
+            list_agy_agents,
+            save_custom_agent_definition,
+            delete_custom_agent_definition,
+            open_agents_directory
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

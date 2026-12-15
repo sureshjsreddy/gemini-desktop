@@ -85,6 +85,12 @@ pub fn save_mcp_config_internal(
     std::fs::write(&file_path, pretty_str)
         .map_err(|e| format!("Failed to write settings file {}: {}", path_str, e))?;
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o600));
+    }
+
     Ok(McpConfigResponse {
         file_path: path_str,
         mcp_servers,
@@ -281,10 +287,6 @@ fn build_acp_mcp_entry(
     let mut entry_map = serde_json::Map::new();
     entry_map.insert("name".to_string(), serde_json::Value::String(name.to_string()));
 
-    if cfg_obj.get("eager").and_then(|v| v.as_bool()) == Some(true) {
-        entry_map.insert("eager".to_string(), serde_json::Value::Bool(true));
-    }
-
     // Streamable HTTP / SSE transport
     if let Some(url_val) = cfg_obj.get("url").or_else(|| cfg_obj.get("serverUrl")) {
         entry_map.insert("type".to_string(), serde_json::Value::String("http".to_string()));
@@ -361,19 +363,58 @@ fn build_acp_mcp_entry(
     serde_json::Value::Object(entry_map)
 }
 
-/// Gathers all active, enabled MCP servers for an ACP session.
+/// Resolved active MCP servers and eager preload server names (`_meta.antigravity.eagerMcpServers`).
+#[derive(Debug, Clone, Default)]
+pub struct ActiveMcpSessionBundle {
+    pub servers: Vec<serde_json::Value>,
+    pub eager_server_names: Vec<String>,
+}
+
+/// Builds the `_meta` object for Antigravity ACP `session/new`, `session/resume`, and `session/fork`
+/// when custom instructions or eager MCP server preloading (`eagerMcpServers`) are active.
+pub fn build_agy_acp_session_meta(
+    system_prompt_append: Option<&str>,
+    eager_mcp_servers: &[String],
+) -> Option<serde_json::Value> {
+    let mut agy_meta = serde_json::Map::new();
+    if let Some(sys_prompt) = system_prompt_append {
+        agy_meta.insert(
+            "systemPrompt".to_string(),
+            serde_json::json!({ "append": sys_prompt }),
+        );
+    }
+    if !eager_mcp_servers.is_empty() {
+        agy_meta.insert(
+            "eagerMcpServers".to_string(),
+            serde_json::Value::Array(
+                eager_mcp_servers
+                    .iter()
+                    .cloned()
+                    .map(serde_json::Value::String)
+                    .collect(),
+            ),
+        );
+    }
+    if agy_meta.is_empty() {
+        None
+    } else {
+        Some(serde_json::json!({ "antigravity": agy_meta }))
+    }
+}
+
+/// Gathers all active, enabled MCP servers for an ACP session plus eager preload opt-ins.
 /// Resolves in order of precedence:
 /// 1. Plugins' mcp_config.json (when engine == "agy", relative paths resolved against plugin directory)
 /// 2. Global MCP configuration (settings.json for Gemini, mcp_config.json for Antigravity)
 /// 3. Workspace MCP configuration (overrides global/plugin settings; disabled: true explicitly suppresses the server)
-pub fn get_active_mcp_servers_for_session(
+pub fn get_active_mcp_bundle_for_session(
     workspace_path: Option<&str>,
     engine: &str,
-) -> Vec<serde_json::Value> {
+) -> ActiveMcpSessionBundle {
     use std::collections::HashMap;
 
     let is_agy = engine.trim().eq_ignore_ascii_case("agy");
-    let mut server_map: HashMap<String, serde_json::Value> = HashMap::new();
+    let mut server_map: HashMap<String, (serde_json::Value, bool)> = HashMap::new();
 
     // 1. If engine is Antigravity (agy), scan installed and enabled plugins
     if is_agy {
@@ -456,13 +497,14 @@ pub fn get_active_mcp_servers_for_session(
                                                 format!("{}_{}", plugin_name, raw_s_name)
                                             };
 
+                                            let is_eager = cfg_obj.get("eager").and_then(|v| v.as_bool()) == Some(true);
                                             let entry_val = build_acp_mcp_entry(
                                                 &namespaced_name,
                                                 cfg_obj,
                                                 Some(&plugin_dir),
                                                 Some(&plugin_dir_str),
                                             );
-                                            server_map.insert(namespaced_name, entry_val);
+                                            server_map.insert(namespaced_name, (entry_val, is_eager));
                                         }
                                     }
                                 }
@@ -484,8 +526,9 @@ pub fn get_active_mcp_servers_for_session(
                         continue;
                     }
 
+                    let is_eager = cfg_obj.get("eager").and_then(|v| v.as_bool()) == Some(true);
                     let entry_val = build_acp_mcp_entry(s_name, cfg_obj, None, None);
-                    server_map.insert(s_name.clone(), entry_val);
+                    server_map.insert(s_name.clone(), (entry_val, is_eager));
                 }
             }
         }
@@ -504,8 +547,9 @@ pub fn get_active_mcp_servers_for_session(
                                 continue;
                             }
 
+                            let is_eager = cfg_obj.get("eager").and_then(|v| v.as_bool()) == Some(true);
                             let entry_val = build_acp_mcp_entry(s_name, cfg_obj, None, Some(trimmed));
-                            server_map.insert(s_name.clone(), entry_val);
+                            server_map.insert(s_name.clone(), (entry_val, is_eager));
                         }
                     }
                 }
@@ -517,7 +561,29 @@ pub fn get_active_mcp_servers_for_session(
     let mut sorted_keys: Vec<String> = server_map.keys().cloned().collect();
     sorted_keys.sort();
 
-    sorted_keys.into_iter().filter_map(|k| server_map.remove(&k)).collect()
+    let mut servers = Vec::with_capacity(sorted_keys.len());
+    let mut eager_server_names = Vec::new();
+    for k in sorted_keys {
+        if let Some((entry_val, is_eager)) = server_map.remove(&k) {
+            if is_eager {
+                eager_server_names.push(k);
+            }
+            servers.push(entry_val);
+        }
+    }
+
+    ActiveMcpSessionBundle {
+        servers,
+        eager_server_names,
+    }
+}
+
+/// Gathers active ACP-compliant `McpServer` entries for a session.
+pub fn get_active_mcp_servers_for_session(
+    workspace_path: Option<&str>,
+    engine: &str,
+) -> Vec<serde_json::Value> {
+    get_active_mcp_bundle_for_session(workspace_path, engine).servers
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -817,20 +883,30 @@ mod tests {
         assert_eq!(active_entry["env"][0]["name"], "PORT");
         assert_eq!(active_entry["env"][0]["value"], "3000");
 
-        // 3. Setup workspace Antigravity config (.agents/mcp_config.json)
+        // 3. Setup workspace Antigravity config (.agents/mcp_config.json) with eager opt-in
         let ws_agy_servers = serde_json::json!({
             "agy_tool": {
                 "command": "npx",
                 "args": ["-y", "akbo-cli", "mcp"],
-                "env": {}
+                "env": {},
+                "eager": true
             }
         });
         save_mcp_config_internal(Some(&ws_str), Some("agy"), ws_agy_servers).unwrap();
 
-        let agy_servers = get_active_mcp_servers_for_session(Some(&ws_str), "agy");
-        assert!(agy_servers.iter().any(|s| s["name"] == "agy_tool"));
-        let agy_entry = agy_servers.iter().find(|s| s["name"] == "agy_tool").unwrap();
+        let agy_bundle = get_active_mcp_bundle_for_session(Some(&ws_str), "agy");
+        assert!(agy_bundle.servers.iter().any(|s| s["name"] == "agy_tool"));
+        assert!(agy_bundle.eager_server_names.contains(&"agy_tool".to_string()));
+        let agy_entry = agy_bundle.servers.iter().find(|s| s["name"] == "agy_tool").unwrap();
         assert!(agy_entry["env"].is_array());
+        assert!(agy_entry.get("eager").is_none());
+
+        let meta = build_agy_acp_session_meta(Some("Be concise"), &agy_bundle.eager_server_names).unwrap();
+        assert_eq!(meta["antigravity"]["systemPrompt"]["append"], "Be concise");
+        assert!(meta["antigravity"]["eagerMcpServers"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("agy_tool")));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -946,11 +1022,15 @@ W1125 09:37:06.200000 12 mcp_manager.go:100] mcp disabled by BAIC admin controls
         stdio_obj.insert("env".to_string(), serde_json::json!({ "PLUGIN_HOME": "${PLUGIN_ROOT}/cfg" }));
 
         let stdio_entry = build_acp_mcp_entry("demo_srv", &stdio_obj, Some(&plugin_dir), None);
-        assert_eq!(stdio_entry["eager"], true);
+        assert!(stdio_entry.get("eager").is_none());
         assert_eq!(stdio_entry["command"], r"C:\Plugins\demo-plugin/bin/server.exe");
         assert_eq!(stdio_entry["args"][1], r"C:\Plugins\demo-plugin/data");
         assert_eq!(stdio_entry["cwd"], r"C:\Plugins\demo-plugin");
         assert_eq!(stdio_entry["env"][0]["value"], r"C:\Plugins\demo-plugin/cfg");
+
+        assert!(build_agy_acp_session_meta(None, &[]).is_none());
+        let meta_only_eager = build_agy_acp_session_meta(None, &["demo_srv".to_string()]).unwrap();
+        assert_eq!(meta_only_eager["antigravity"]["eagerMcpServers"], serde_json::json!(["demo_srv"]));
 
         // HTTP entry with headers and without eager
         let mut http_obj = serde_json::Map::new();
@@ -962,5 +1042,42 @@ W1125 09:37:06.200000 12 mcp_manager.go:100] mcp disabled by BAIC admin controls
         assert_eq!(http_entry["url"], "https://mcp.example.com/sse");
         assert!(http_entry.get("eager").is_none());
         assert_eq!(http_entry["headers"][0]["name"], "Authorization");
+    }
+
+    #[test]
+    fn test_import_mcp_preserves_http_headers() {
+        let temp_ws = std::env::temp_dir().join(format!("gemini_mcp_hdr_{}", uuid::Uuid::new_v4()));
+        let gemini_dir = temp_ws.join(".gemini");
+        std::fs::create_dir_all(&gemini_dir).unwrap();
+        let gemini_settings = serde_json::json!({
+            "mcpServers": {
+                "remote_api": {
+                    "url": "https://api.example.com/mcp",
+                    "headers": {
+                        "Authorization": "Bearer topsecret",
+                        "X-Custom": "alpha"
+                    }
+                }
+            }
+        });
+        std::fs::write(
+            gemini_dir.join("settings.json"),
+            serde_json::to_string_pretty(&gemini_settings).unwrap(),
+        )
+        .unwrap();
+
+        let ws_str = temp_ws.to_string_lossy().to_string();
+        let res = import_mcp_from_gemini_internal(Some(&ws_str)).unwrap();
+        assert!(res.success);
+        assert_eq!(res.imported_count, 1);
+
+        let agy_cfg = get_mcp_config_internal(Some(&ws_str), Some("agy")).unwrap();
+        assert_eq!(
+            agy_cfg.mcp_servers["remote_api"]["headers"]["Authorization"],
+            "Bearer topsecret"
+        );
+        assert_eq!(agy_cfg.mcp_servers["remote_api"]["headers"]["X-Custom"], "alpha");
+
+        let _ = std::fs::remove_dir_all(&temp_ws);
     }
 }

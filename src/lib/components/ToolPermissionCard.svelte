@@ -4,6 +4,9 @@
     extractPermissionPreviewData,
     extractAutoReviewEscalationTrigger,
     formatPermissionLocation,
+    collectPermissionPaths,
+    isSensitivePermissionPath,
+    restrictsPersistentPermissionGrant,
   } from "$lib/utils/permissionDiffs";
   import {
     CheckCircle,
@@ -40,6 +43,12 @@
     (toolPermission.tool_name || "").toLowerCase().includes("askquestion") ||
     (toolPermission.tool_name || "").toLowerCase().includes("ask_question") ||
     (Array.isArray(toolPermission.questions) && toolPermission.questions.length > 0)
+  );
+  let hasSensitiveTarget = $derived(
+    collectPermissionPaths(toolPermission).some((p) => isSensitivePermissionPath(p))
+  );
+  let persistentRestricted = $derived(
+    restrictsPersistentPermissionGrant(toolPermission)
   );
 </script>
 
@@ -82,6 +91,16 @@
           {#if escalationTrigger}
             <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30">
               Auto Review: {escalationTrigger}
+            </span>
+          {/if}
+          {#if hasSensitiveTarget}
+            <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-500 dark:text-amber-300 border border-amber-500/40">
+              Sensitive Target
+            </span>
+          {/if}
+          {#if persistentRestricted && !isAskQuestion}
+            <span class="px-2 py-0.5 rounded text-[10px] font-medium bg-surface text-muted-theme border border-subtle">
+              One-time only
             </span>
           {/if}
         </div>

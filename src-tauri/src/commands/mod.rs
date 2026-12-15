@@ -34,6 +34,48 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use tokio::sync::Mutex;
 
+/// Strips ANSI CSI/OSC escape sequences and unsafe control characters from CLI text output.
+pub fn strip_ansi_and_control_chars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for n in chars.by_ref() {
+                        if ('@'..='~').contains(&n) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(n) = chars.next() {
+                        if n == '\x07' {
+                            break;
+                        }
+                        if n == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if c.is_control() && !matches!(c, '\n' | '\r' | '\t') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn strip_utf8_bom(s: &str) -> &str {
     s.trim_start_matches('\u{feff}')
 }
@@ -89,7 +131,9 @@ pub async fn check_gemini_env(state: tauri::State<'_, AppState>) -> Result<Gemin
 
             let version = if let Ok(ver_out) = ver_check {
                 if ver_out.status.success() {
-                    let v = String::from_utf8_lossy(&ver_out.stdout).trim().to_string();
+                    let v = strip_ansi_and_control_chars(&String::from_utf8_lossy(&ver_out.stdout))
+                        .trim()
+                        .to_string();
                     if v.is_empty() {
                         "installed".to_string()
                     } else {
@@ -137,5 +181,15 @@ mod tests {
         assert!(truncated_fa.ends_with("..."));
         assert_eq!(truncated_fa.chars().count(), 12);
         assert!(truncated_fa.contains('\u{200C}'));
+    }
+
+    #[test]
+    fn test_shared_ansi_stripping_across_cli_parsers() {
+        assert_eq!(
+            strip_ansi_and_control_chars("\x1b[32m1.5.31\x1b[0m\x07\n"),
+            "1.5.31\n"
+        );
+        let raw_commit = "\x1b[36m```text\nfeat: harden path guards\n```\x1b[0m";
+        assert_eq!(git::clean_commit_output(raw_commit), "feat: harden path guards");
     }
 }

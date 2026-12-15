@@ -12,12 +12,16 @@
     UserEnvVarStatus,
     UserEnvSyncResult,
     AgyUsageReport,
+    AgyLoginStatus,
+    AgentCapabilitiesState,
   } from "$lib/types";
   import { modalManager } from "$lib/modal.svelte";
   import EngineSwitcher from "$lib/components/EngineSwitcher.svelte";
   import CliPathStatusBanner from "$lib/components/CliPathStatusBanner.svelte";
   import ModalShell from "$lib/components/ModalShell.svelte";
   import { engineStore } from "$lib/stores/engineStore.svelte";
+  import { isSafeHttpsUrl } from "$lib/utils/acpErrors";
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import {
     type AuthDraftSnapshot,
     normalizeAuthDraft,
@@ -49,6 +53,7 @@
     FolderOpen,
     Trash2,
     LogIn,
+    LogOut,
     ArrowRight,
   } from "lucide-svelte";
 
@@ -129,7 +134,12 @@
   let isImportingPlugins = $state(false);
   let pluginImportResult = $state<{ success: boolean; message: string; output: string } | null>(null);
   let isLaunchingLogin = $state(false);
+  let isLoggingOutAgy = $state(false);
+  let agyNoBrowserLogin = $state(false);
   let loginResult = $state<CliInstallResult | null>(null);
+  let agyLoginStatus = $state<AgyLoginStatus | null>(null);
+  let isCheckingAgyLogin = $state(false);
+  let acpRuntimeCaps = $state<AgentCapabilitiesState | null>(null);
   let verifyAgyLiveAuth = $state(true);
   let usageReport = $state<AgyUsageReport | null>(null);
   let lastKnownUsageReport = $state<AgyUsageReport | null>(null);
@@ -218,6 +228,32 @@
     ]);
     if (activeEngine === "agy" && (enginesStatus?.agyInstalled || effectiveEnvStatus?.installed)) {
       loadAgyUsage();
+      loadAgyLoginStatus();
+    }
+    loadAcpRuntimeCaps();
+  }
+
+  async function loadAcpRuntimeCaps() {
+    try {
+      acpRuntimeCaps = await invoke<AgentCapabilitiesState>("get_acp_runtime_info");
+    } catch {
+      acpRuntimeCaps = null;
+    }
+  }
+
+  async function loadAgyLoginStatus() {
+    if (activeEngine !== "agy" || isCheckingAgyLogin) return;
+    isCheckingAgyLogin = true;
+    try {
+      agyLoginStatus = await invoke<AgyLoginStatus>("get_agy_login_status");
+    } catch (e: any) {
+      agyLoginStatus = {
+        signedIn: false,
+        summary: e?.toString() || "Unable to query agy login --status",
+        rawOutput: "",
+      };
+    } finally {
+      isCheckingAgyLogin = false;
     }
   }
 
@@ -227,7 +263,7 @@
     try {
       const res = await invoke<AgyUsageReport>("get_agy_usage");
       usageReport = res;
-      if (res.success && res.groups.length > 0) {
+      if (res.success && (res.groups.length > 0 || Boolean(res.description))) {
         lastKnownUsageReport = res;
       }
     } catch (e: any) {
@@ -312,6 +348,15 @@
     saveMessage = null;
     installResult = null;
     agyInstallResult = null;
+    if (eng !== "agy") {
+      usageReport = null;
+      lastKnownUsageReport = null;
+      agyLoginStatus = null;
+    } else if (enginesStatus?.agyInstalled || effectiveEnvStatus?.installed) {
+      loadAgyUsage();
+      loadAgyLoginStatus();
+    }
+    loadAcpRuntimeCaps();
   }
 
   async function handleUpdateOrInstallAgy() {
@@ -491,8 +536,18 @@
     isLaunchingLogin = true;
     loginResult = null;
     try {
-      const cmd = targetEngine === "agy" ? "launch_agy_login" : "launch_gemini_login";
-      loginResult = await invoke<CliInstallResult>(cmd);
+      if (targetEngine === "agy") {
+        loginResult = await invoke<CliInstallResult>("launch_agy_login", {
+          noBrowser: agyNoBrowserLogin,
+        });
+        usageReport = null;
+        lastKnownUsageReport = null;
+        setTimeout(() => {
+          loadAgyLoginStatus();
+        }, 1200);
+      } else {
+        loginResult = await invoke<CliInstallResult>("launch_gemini_login");
+      }
     } catch (e: any) {
       loginResult = {
         success: false,
@@ -501,6 +556,37 @@
     } finally {
       isLaunchingLogin = false;
     }
+  }
+
+  async function handleLogoutAgy() {
+    isLoggingOutAgy = true;
+    loginResult = null;
+    try {
+      const res = await invoke<CliInstallResult>("logout_agy");
+      loginResult = res;
+      usageReport = null;
+      lastKnownUsageReport = null;
+      await Promise.all([loadAgyLoginStatus(), loadAcpRuntimeCaps()]);
+    } catch (e: any) {
+      loginResult = {
+        success: false,
+        message: e?.toString() || "Failed to sign out of Antigravity CLI.",
+      };
+    } finally {
+      isLoggingOutAgy = false;
+    }
+  }
+
+  function extractHttpsUrlFromText(text?: string | null): string | null {
+    if (!text) return null;
+    const match = text.match(/https:\/\/[^\s)<>"']+/i);
+    if (!match) return null;
+    const candidate = match[0].replace(/[.,;:!?]+$/, "");
+    return isSafeHttpsUrl(candidate) ? candidate : null;
+  }
+
+  function formatRemainingAmount(amount: number): string {
+    return Number.isInteger(amount) ? String(amount) : amount.toFixed(1).replace(/\.0$/, "");
   }
 
   function handleCopyPath(path: string) {
@@ -973,24 +1059,66 @@
               <div class="p-4 rounded-lg border border-purple-500/30 bg-purple-500/5 space-y-3">
                 <div class="flex items-start justify-between gap-3">
                   <div class="space-y-1">
-                    <div class="text-xs font-semibold text-primary-theme flex items-center gap-2">
+                    <div class="text-xs font-semibold text-primary-theme flex items-center gap-2 flex-wrap">
                       <LogIn size={15} class="text-purple-400" />
-                      <span>Antigravity Account Sign-In (<code class="font-mono text-purple-300">agy acp --login</code>)</span>
+                      <span>Antigravity Account Sign-In (<code class="font-mono text-purple-300">agy login</code>)</span>
+                      {#if agyLoginStatus}
+                        <span class="text-[10px] px-2 py-0.5 rounded-full font-mono border {agyLoginStatus.signedIn ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-surface-elevated text-muted-theme border-subtle'}">
+                          {agyLoginStatus.signedIn ? "Signed In" : "Signed Out"}
+                        </span>
+                      {/if}
                     </div>
                     <p class="text-[11px] text-secondary-theme leading-relaxed">
-                      Recommended for Antigravity CLI: signs in via OAuth keyring and handles token refresh automatically. For corporate Vertex ADC or a personal API key, configure the overrides below.
+                      Signs in via Antigravity CLI keyring OAuth and handles token refresh automatically. For corporate Vertex ADC or a personal API key, configure the overrides below.
                     </p>
+                    {#if agyLoginStatus?.summary}
+                      <div class="text-[11px] font-mono text-primary-theme/90 pt-0.5">
+                        {agyLoginStatus.summary}
+                      </div>
+                    {/if}
                   </div>
-                  <button
-                    type="button"
-                    onclick={() => handleLaunchEngineLogin("agy")}
-                    disabled={isLaunchingLogin || !isActiveInstalled}
-                    class="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-medium text-xs transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shrink-0"
-                  >
-                    <LogIn size={13} />
-                    <span>{isLaunchingLogin ? "Launching..." : "Sign In (agy)"}</span>
-                  </button>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onclick={loadAgyLoginStatus}
+                      disabled={isCheckingAgyLogin || !isActiveInstalled}
+                      title="Refresh agy login --status"
+                      class="p-1.5 rounded-lg border border-subtle bg-surface-elevated hover:bg-surface-hover text-secondary-theme hover:text-primary-theme disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <RefreshCw size={13} class={isCheckingAgyLogin ? "animate-spin" : ""} />
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => handleLaunchEngineLogin("agy")}
+                      disabled={isLaunchingLogin || isLoggingOutAgy || !isActiveInstalled}
+                      class="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-medium text-xs transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                    >
+                      <LogIn size={13} />
+                      <span>{isLaunchingLogin ? "Launching..." : "Sign In"}</span>
+                    </button>
+                    {#if agyLoginStatus?.signedIn}
+                      <button
+                        type="button"
+                        onclick={handleLogoutAgy}
+                        disabled={isLoggingOutAgy || isLaunchingLogin || !isActiveInstalled}
+                        title="Sign out and clear saved Antigravity credentials (agy logout)"
+                        class="px-2.5 py-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 font-medium text-xs transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                      >
+                        <LogOut size={13} />
+                        <span>{isLoggingOutAgy ? "Signing out..." : "Sign Out"}</span>
+                      </button>
+                    {/if}
+                  </div>
                 </div>
+
+                <label class="inline-flex items-center gap-2 text-[11px] text-secondary-theme cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    bind:checked={agyNoBrowserLogin}
+                    class="rounded accent-purple-500 cursor-pointer"
+                  />
+                  <span>Use <code class="font-mono text-primary-theme">--no-browser</code> paste-code flow (headless / SSH terminals)</span>
+                </label>
 
                 {#if loginResult}
                   <div class="p-2.5 rounded-lg text-[11px] {loginResult.success ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300' : 'bg-rose-500/10 border border-rose-500/30 text-rose-300'}">
@@ -1525,6 +1653,44 @@
               {/each}
             </div>
 
+            {#if acpRuntimeCaps && (acpRuntimeCaps.agentName || acpRuntimeCaps.agentVersion || (acpRuntimeCaps.authMethods && acpRuntimeCaps.authMethods.length > 0))}
+              <div class="p-3 rounded-lg border border-subtle bg-surface-elevated space-y-2">
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="font-medium text-primary-theme">
+                    Live ACP Handshake: {acpRuntimeCaps.agentName || "ACP Server"}{acpRuntimeCaps.agentVersion ? ` v${acpRuntimeCaps.agentVersion}` : ""}
+                  </span>
+                  <div class="flex flex-wrap gap-1">
+                    {#each [
+                      ["resume", acpRuntimeCaps.supportsResume],
+                      ["fork", acpRuntimeCaps.supportsFork],
+                      ["load", acpRuntimeCaps.supportsLoad],
+                      ["list", acpRuntimeCaps.supportsList],
+                      ["logout", acpRuntimeCaps.supportsAuthLogout],
+                    ] as [capLabel, capEnabled]}
+                      {#if capEnabled}
+                        <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+                          {capLabel}
+                        </span>
+                      {/if}
+                    {/each}
+                  </div>
+                </div>
+                {#if acpRuntimeCaps.authMethods && acpRuntimeCaps.authMethods.length > 0}
+                  <div class="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-theme">
+                    <span>ACP Auth Methods:</span>
+                    {#each acpRuntimeCaps.authMethods as method}
+                      <span
+                        title={method.description || method.name}
+                        class="px-1.5 py-0.5 rounded bg-app border border-subtle font-mono text-secondary-theme"
+                      >
+                        {method.id}
+                      </span>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
+
             <!-- Detailed Test Output Box -->
             {#if testResult}
               <div class="p-3.5 rounded-lg border text-xs {testResult.success ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-rose-500/30 bg-rose-500/10'}">
@@ -1587,11 +1753,22 @@
                 </div>
 
                 {#if usageReport && !usageReport.success && usageReport.error}
+                  {@const usageActionUrl = extractHttpsUrlFromText(usageReport.error)}
                   <div class="p-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-300 text-xs flex items-start gap-2">
                     <AlertCircle size={14} class="text-rose-400 shrink-0 mt-0.5" />
-                    <div class="min-w-0">
+                    <div class="min-w-0 space-y-1.5">
                       <div class="font-medium">Quota refresh failed</div>
-                      <div class="text-[11px] opacity-90 mt-0.5">{usageReport.error}</div>
+                      <div class="text-[11px] opacity-90">{usageReport.error}</div>
+                      {#if usageActionUrl}
+                        <button
+                          type="button"
+                          onclick={() => openUrl(usageActionUrl)}
+                          class="inline-flex items-center gap-1 text-[11px] font-medium text-sky-300 hover:underline cursor-pointer"
+                        >
+                          <ExternalLink size={11} />
+                          <span>Open Account Eligibility / Appeal Link</span>
+                        </button>
+                      {/if}
                     </div>
                   </div>
                 {/if}
@@ -1602,10 +1779,17 @@
                       Showing last known quota snapshot
                     </div>
                   {/if}
-                  {#if displayedUsage.groups.length === 0}
-                    <div class="p-3 rounded-lg bg-surface-elevated border border-subtle text-xs text-muted-theme italic">
-                      No quota groups reported for the current Antigravity account.
+                  {#if displayedUsage.description}
+                    <div class="p-2.5 rounded-lg bg-surface-elevated border border-subtle text-[11px] text-secondary-theme leading-relaxed">
+                      {displayedUsage.description}
                     </div>
+                  {/if}
+                  {#if displayedUsage.groups.length === 0}
+                    {#if !displayedUsage.description}
+                      <div class="p-3 rounded-lg bg-surface-elevated border border-subtle text-xs text-muted-theme italic">
+                        Quota info unavailable for the current Antigravity account.
+                      </div>
+                    {/if}
                   {:else}
                     <div class="space-y-3">
                       {#each displayedUsage.groups as grp}
@@ -1616,33 +1800,53 @@
                               <div class="text-[11px] text-muted-theme">{grp.description}</div>
                             {/if}
                           </div>
-                          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            {#each grp.buckets as bucket}
-                              {@const pct = Math.max(0, Math.min(100, Math.round(bucket.remainingFraction * 100)))}
-                              <div class="p-2.5 rounded-lg bg-app border border-subtle space-y-1.5">
-                                <div class="flex items-center justify-between gap-2 text-xs">
-                                  <span class="font-medium text-primary-theme truncate">{bucket.name}</span>
-                                  <span class="font-mono font-semibold shrink-0 {pct > 50 ? 'text-emerald-400' : pct > 20 ? 'text-amber-400' : 'text-rose-400'}">
-                                    {pct}%
-                                  </span>
-                                </div>
-                                <div class="w-full h-1.5 rounded-full bg-surface-elevated overflow-hidden">
-                                  <div
-                                    class="h-full rounded-full transition-all duration-300 {pct > 50 ? 'bg-emerald-500' : pct > 20 ? 'bg-amber-500' : 'bg-rose-500'}"
-                                    style="width: {pct}%"
-                                  ></div>
-                                </div>
-                                {#if bucket.description}
-                                  <div class="text-[10px] text-muted-theme leading-snug">{bucket.description}</div>
-                                {/if}
-                                {#if bucket.resetTime}
-                                  <div class="text-[10px] font-mono text-secondary-theme opacity-80">
-                                    Resets: {new Date(bucket.resetTime).toLocaleString()}
+                          {#if grp.buckets.length === 0}
+                            <div class="p-2 rounded bg-app border border-subtle text-[11px] text-muted-theme italic">
+                              Informational quota group (no per-window metered buckets reported).
+                            </div>
+                          {:else}
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              {#each grp.buckets as bucket}
+                                {@const hasFraction = typeof bucket.remainingFraction === "number" && Number.isFinite(bucket.remainingFraction)}
+                                {@const hasAmount = typeof bucket.remainingAmount === "number" && Number.isFinite(bucket.remainingAmount)}
+                                {@const pct = hasFraction ? Math.max(0, Math.min(100, Math.round((bucket.remainingFraction as number) * 100))) : null}
+                                <div class="p-2.5 rounded-lg bg-app border border-subtle space-y-1.5">
+                                  <div class="flex items-center justify-between gap-2 text-xs">
+                                    <span class="font-medium text-primary-theme truncate">{bucket.name}</span>
+                                    {#if pct !== null}
+                                      <span class="font-mono font-semibold shrink-0 {pct > 50 ? 'text-emerald-400' : pct > 20 ? 'text-amber-400' : 'text-rose-400'}">
+                                        {pct}%
+                                      </span>
+                                    {:else if hasAmount}
+                                      <span class="font-mono font-semibold shrink-0 text-sky-400">
+                                        {formatRemainingAmount(bucket.remainingAmount as number)} remaining
+                                      </span>
+                                    {:else}
+                                      <span class="text-[11px] text-muted-theme italic shrink-0">
+                                        Quota info unavailable
+                                      </span>
+                                    {/if}
                                   </div>
-                                {/if}
-                              </div>
-                            {/each}
-                          </div>
+                                  {#if pct !== null}
+                                    <div class="w-full h-1.5 rounded-full bg-surface-elevated overflow-hidden">
+                                      <div
+                                        class="h-full rounded-full transition-all duration-300 {pct > 50 ? 'bg-emerald-500' : pct > 20 ? 'bg-amber-500' : 'bg-rose-500'}"
+                                        style="width: {pct}%"
+                                      ></div>
+                                    </div>
+                                  {/if}
+                                  {#if bucket.description}
+                                    <div class="text-[10px] text-muted-theme leading-snug">{bucket.description}</div>
+                                  {/if}
+                                  {#if bucket.resetTime}
+                                    <div class="text-[10px] font-mono text-secondary-theme opacity-80">
+                                      Resets: {new Date(bucket.resetTime).toLocaleString()}
+                                    </div>
+                                  {/if}
+                                </div>
+                              {/each}
+                            </div>
+                          {/if}
                         </div>
                       {/each}
                     </div>

@@ -78,6 +78,12 @@
   let orchEffort = $state("");
   let agyAutoCompactOverride = $state("");
   let agyDisableEmbeddedRipgrep = $state(false);
+  let agyUsageIndicatorContext = $state(false);
+  let agyUsageIndicatorQuota = $state(false);
+  let agyUsageIndicatorReset = $state(false);
+  let agyPermAllowText = $state("");
+  let agyPermAskText = $state("");
+  let agyPermDenyText = $state("");
 
   $effect(() => {
     if (isOpen) {
@@ -104,6 +110,13 @@
     orchEffort = typeof orch.effort === "string" ? orch.effort : "";
     agyAutoCompactOverride = res.agyAutoCompactOverride || "";
     agyDisableEmbeddedRipgrep = res.agyDisableEmbeddedRipgrep ?? false;
+    const indicators = res.usageIndicators || [];
+    agyUsageIndicatorContext = indicators.includes("context");
+    agyUsageIndicatorQuota = indicators.includes("quota");
+    agyUsageIndicatorReset = indicators.includes("reset");
+    agyPermAllowText = (res.permissions?.allow || []).join("\n");
+    agyPermAskText = (res.permissions?.ask || []).join("\n");
+    agyPermDenyText = (res.permissions?.deny || []).join("\n");
   }
 
   async function loadSettings() {
@@ -248,11 +261,28 @@
         }
       }
 
+      const parseRuleLines = (raw: string): string[] =>
+        raw
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0);
+
+      const selectedIndicators: string[] = [];
+      if (agyUsageIndicatorContext) selectedIndicators.push("context");
+      if (agyUsageIndicatorQuota) selectedIndicators.push("quota");
+      if (agyUsageIndicatorReset) selectedIndicators.push("reset");
+
       const payload: SaveGlobalCliSettingsPayload = activeEngine === "agy"
         ? {
             agyAgentMode: agyAgentMode.trim() || "auto",
             showThinking,
             orchestrator: orchestratorPayload,
+            usageIndicators: selectedIndicators,
+            permissions: {
+              allow: parseRuleLines(agyPermAllowText),
+              ask: parseRuleLines(agyPermAskText),
+              deny: parseRuleLines(agyPermDenyText),
+            },
             agyAutoCompactOverride: agyAutoCompactOverride.trim(),
             agyDisableEmbeddedRipgrep: agyDisableEmbeddedRipgrep,
           }
@@ -566,6 +596,74 @@
                     class="rounded accent-accent-theme"
                   />
                 </label>
+              </div>
+            </div>
+
+            <div class="p-4 rounded-lg border border-subtle bg-surface space-y-3">
+              <div>
+                <span class="text-xs font-semibold text-primary-theme">
+                  Usage Indicators (<code class="font-mono text-secondary-theme">usageIndicators</code>)
+                </span>
+                <p class="text-[11px] text-muted-theme mt-1 leading-relaxed">
+                  Opt-in prompt divider and status-line indicators introduced in Antigravity CLI 1.5.28+ (1.5.30+ shows context percentage aligned with compaction ceiling).
+                </p>
+              </div>
+              <div class="grid grid-cols-3 gap-2.5">
+                <label class="flex items-center justify-between p-2.5 rounded-lg border border-subtle bg-surface-elevated cursor-pointer">
+                  <span class="text-xs text-primary-theme font-medium">Context (<code>context</code>)</span>
+                  <input type="checkbox" bind:checked={agyUsageIndicatorContext} class="rounded accent-accent-theme" />
+                </label>
+                <label class="flex items-center justify-between p-2.5 rounded-lg border border-subtle bg-surface-elevated cursor-pointer">
+                  <span class="text-xs text-primary-theme font-medium">Quota (<code>quota</code>)</span>
+                  <input type="checkbox" bind:checked={agyUsageIndicatorQuota} class="rounded accent-accent-theme" />
+                </label>
+                <label class="flex items-center justify-between p-2.5 rounded-lg border border-subtle bg-surface-elevated cursor-pointer">
+                  <span class="text-xs text-primary-theme font-medium">Reset (<code>reset</code>)</span>
+                  <input type="checkbox" bind:checked={agyUsageIndicatorReset} class="rounded accent-accent-theme" />
+                </label>
+              </div>
+            </div>
+
+            <div class="p-4 rounded-lg border border-subtle bg-surface space-y-3">
+              <div>
+                <span class="text-xs font-semibold text-primary-theme">
+                  Saved Tool Permissions (<code class="font-mono text-secondary-theme">permissions</code>)
+                </span>
+                <p class="text-[11px] text-muted-theme mt-1 leading-relaxed">
+                  One pattern per line (<code class="font-mono">allow</code>, <code class="font-mono">ask</code>, <code class="font-mono">deny</code>) honored by <code class="font-mono">agy acp</code> since 1.5.30.
+                </p>
+              </div>
+              <div class="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label for="agy-perm-allow" class="block text-[11px] text-emerald-400 font-medium mb-1">Allow Rules</label>
+                  <textarea
+                    id="agy-perm-allow"
+                    bind:value={agyPermAllowText}
+                    rows="3"
+                    placeholder="run_command(git status)"
+                    class="w-full px-2.5 py-1.5 rounded-lg border border-theme-default bg-surface-elevated text-primary-theme text-[11px] font-mono focus:outline-none focus:border-accent-theme resize-y"
+                  ></textarea>
+                </div>
+                <div>
+                  <label for="agy-perm-ask" class="block text-[11px] text-amber-400 font-medium mb-1">Ask Rules</label>
+                  <textarea
+                    id="agy-perm-ask"
+                    bind:value={agyPermAskText}
+                    rows="3"
+                    placeholder="write_file(.env*)"
+                    class="w-full px-2.5 py-1.5 rounded-lg border border-theme-default bg-surface-elevated text-primary-theme text-[11px] font-mono focus:outline-none focus:border-accent-theme resize-y"
+                  ></textarea>
+                </div>
+                <div>
+                  <label for="agy-perm-deny" class="block text-[11px] text-rose-400 font-medium mb-1">Deny Rules</label>
+                  <textarea
+                    id="agy-perm-deny"
+                    bind:value={agyPermDenyText}
+                    rows="3"
+                    placeholder="run_command(rm -rf *)"
+                    class="w-full px-2.5 py-1.5 rounded-lg border border-theme-default bg-surface-elevated text-primary-theme text-[11px] font-mono focus:outline-none focus:border-accent-theme resize-y"
+                  ></textarea>
+                </div>
               </div>
             </div>
           {:else}
@@ -956,6 +1054,12 @@
                 {/if}
               </button>
             </div>
+
+            {#if rawJson.includes('"[REDACTED]"')}
+              <p class="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded px-2.5 py-1.5">
+                Sensitive proxy credentials (<code class="font-mono">[REDACTED]</code>) are masked in preview and safely preserved on disk when saved unless you replace them.
+              </p>
+            {/if}
 
             <textarea
               bind:value={rawJson}

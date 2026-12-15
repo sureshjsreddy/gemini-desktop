@@ -53,6 +53,14 @@ impl Default for SessionRetentionConfig {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PermissionsConfig {
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    pub ask: Vec<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalCliSettings {
@@ -70,6 +78,10 @@ pub struct GlobalCliSettings {
     pub show_thinking: Option<bool>,
     #[serde(default)]
     pub orchestrator: Option<serde_json::Value>,
+    #[serde(default)]
+    pub usage_indicators: Option<Vec<String>>,
+    #[serde(default)]
+    pub permissions: Option<PermissionsConfig>,
     #[serde(default)]
     pub agy_auto_compact_override: Option<String>,
     #[serde(default)]
@@ -92,6 +104,10 @@ pub struct SaveGlobalCliSettingsPayload {
     pub show_thinking: Option<bool>,
     #[serde(default)]
     pub orchestrator: Option<serde_json::Value>,
+    #[serde(default)]
+    pub usage_indicators: Option<Vec<String>>,
+    #[serde(default)]
+    pub permissions: Option<PermissionsConfig>,
     #[serde(default)]
     pub agy_auto_compact_override: Option<String>,
     #[serde(default)]
@@ -138,6 +154,8 @@ pub async fn get_global_cli_settings(
             agy_agent_mode: if engine == "agy" { Some("auto".to_string()) } else { None },
             show_thinking: if engine == "agy" { Some(true) } else { None },
             orchestrator: None,
+            usage_indicators: if engine == "agy" { Some(Vec::new()) } else { None },
+            permissions: Some(PermissionsConfig::default()),
             agy_auto_compact_override,
             agy_disable_embedded_ripgrep,
         });
@@ -211,6 +229,15 @@ pub async fn get_global_cli_settings(
         .map(|s| s.to_string());
     let show_thinking = parsed.get("showThinking").and_then(|v| v.as_bool());
     let orchestrator = parsed.get("orchestrator").cloned();
+    let usage_indicators = parse_usage_indicators(&parsed);
+    let permissions = parse_permissions_config(&parsed);
+
+    let redacted = redact_sensitive_cli_settings_for_display(&parsed);
+    let raw_json_for_display = if redacted != parsed {
+        serde_json::to_string_pretty(&redacted).unwrap_or(content)
+    } else {
+        content
+    };
 
     Ok(GlobalCliSettings {
         file_path: path_str,
@@ -219,13 +246,118 @@ pub async fn get_global_cli_settings(
         request_timeout_ms,
         file_filtering,
         session_retention,
-        raw_json: content,
+        raw_json: raw_json_for_display,
         agy_agent_mode,
         show_thinking,
         orchestrator,
+        usage_indicators,
+        permissions,
         agy_auto_compact_override,
         agy_disable_embedded_ripgrep,
     })
+}
+
+fn parse_string_list(val: Option<&serde_json::Value>) -> Vec<String> {
+    val.and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn parse_usage_indicators(parsed: &serde_json::Value) -> Option<Vec<String>> {
+    parsed.get("usageIndicators").map(|v| parse_string_list(Some(v)))
+}
+
+pub fn parse_permissions_config(parsed: &serde_json::Value) -> Option<PermissionsConfig> {
+    let perms = parsed.get("permissions")?;
+    Some(PermissionsConfig {
+        allow: parse_string_list(perms.get("allow")),
+        deny: parse_string_list(perms.get("deny")),
+        ask: parse_string_list(perms.get("ask")),
+    })
+}
+
+pub fn redact_sensitive_cli_settings_for_display(parsed: &serde_json::Value) -> serde_json::Value {
+    let mut cloned = parsed.clone();
+    if let Some(http_obj) = cloned.pointer_mut("/sandboxProxy/http").and_then(|v| v.as_object_mut()) {
+        if http_obj.get("password").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()) {
+            http_obj.insert("password".to_string(), serde_json::Value::String("[REDACTED]".to_string()));
+        }
+    }
+    cloned
+}
+
+/// Restores redacted `[REDACTED]` credentials inside `target_json` from `existing_on_disk`
+/// so editing unrelated Raw JSON keys never overwrites secrets with the literal placeholder.
+pub fn preserve_redacted_sensitive_cli_settings(
+    target_json: &mut serde_json::Value,
+    existing_on_disk: Option<&serde_json::Value>,
+) {
+    let Some(existing_pwd) = existing_on_disk
+        .and_then(|v| v.pointer("/sandboxProxy/http/password"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    if let Some(http_obj) = target_json
+        .pointer_mut("/sandboxProxy/http")
+        .and_then(|v| v.as_object_mut())
+    {
+        if http_obj.get("password").and_then(|v| v.as_str()) == Some("[REDACTED]") {
+            http_obj.insert(
+                "password".to_string(),
+                serde_json::Value::String(existing_pwd.to_string()),
+            );
+        }
+    }
+}
+
+/// Applies Antigravity (`agy`) structured `usageIndicators` and saved `permissions` rules onto `settings.json`.
+pub fn apply_agy_structured_settings(
+    target_json: &mut serde_json::Value,
+    payload: &SaveGlobalCliSettingsPayload,
+) {
+    if let Some(ref indicators) = payload.usage_indicators {
+        if let Some(obj) = target_json.as_object_mut() {
+            let clean: Vec<serde_json::Value> = indicators
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| serde_json::Value::String(s.to_string()))
+                .collect();
+            if clean.is_empty() {
+                obj.remove("usageIndicators");
+            } else {
+                obj.insert("usageIndicators".to_string(), serde_json::Value::Array(clean));
+            }
+        }
+    }
+
+    if let Some(ref perms) = payload.permissions {
+        let mut perm_obj = serde_json::Map::new();
+        for (key, list) in [("allow", &perms.allow), ("deny", &perms.deny), ("ask", &perms.ask)] {
+            let clean: Vec<serde_json::Value> = list
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| serde_json::Value::String(s.to_string()))
+                .collect();
+            if !clean.is_empty() {
+                perm_obj.insert(key.to_string(), serde_json::Value::Array(clean));
+            }
+        }
+        if let Some(obj) = target_json.as_object_mut() {
+            if perm_obj.is_empty() {
+                obj.remove("permissions");
+            } else {
+                obj.insert("permissions".to_string(), serde_json::Value::Object(perm_obj));
+            }
+        }
+    }
 }
 
 /// Extracts optional `model.requestTimeoutMs` from parsed CLI settings JSON, ignoring zero/invalid values.
@@ -314,26 +446,35 @@ pub async fn save_global_cli_settings(
         }
     }
 
+    let existing_on_disk = if file_path.exists() {
+        read_or_create_base_json(&file_path).ok()
+    } else {
+        None
+    };
+
     let mut target_json: serde_json::Value = if let Some(ref raw) = payload.raw_json {
         let trimmed = crate::commands::strip_utf8_bom(raw).trim();
         if !trimmed.is_empty() {
             serde_json::from_str(trimmed)
                 .map_err(|e| format!("Invalid JSON syntax in raw settings: {}", e))?
         } else {
-            read_or_create_base_json(&file_path)?
+            existing_on_disk.clone().unwrap_or_else(|| serde_json::json!({}))
         }
     } else {
-        read_or_create_base_json(&file_path)?
+        existing_on_disk.clone().unwrap_or_else(|| serde_json::json!({}))
     };
 
     if !target_json.is_object() {
         target_json = serde_json::json!({});
     }
 
+    preserve_redacted_sensitive_cli_settings(&mut target_json, existing_on_disk.as_ref());
+
     // Apply structured updates if raw_json wasn't explicitly overriding
     apply_gemini_structured_settings(&mut target_json, &payload);
 
     if engine == "agy" {
+        apply_agy_structured_settings(&mut target_json, &payload);
         if let Some(mode) = payload.agy_agent_mode {
             let trimmed = mode.trim();
             if !trimmed.is_empty() {
@@ -373,6 +514,12 @@ pub async fn save_global_cli_settings(
 
     std::fs::write(&file_path, &formatted)
         .map_err(|e| format!("Failed to write settings file {}: {}", path_str, e))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o600));
+    }
 
     get_global_cli_settings(state).await
 }
@@ -523,11 +670,12 @@ fn split_multi_space_columns(line: &str, max_cols: usize) -> Vec<String> {
 }
 
 pub fn parse_agy_conversations_list_output(output: &str) -> AgyConversationsListResult {
+    let clean_output = crate::commands::strip_ansi_and_control_chars(output);
     let mut total_count = 0usize;
     let mut total_size = "0 B".to_string();
     let mut items = Vec::new();
 
-    for raw_line in output.lines() {
+    for raw_line in clean_output.lines() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
@@ -697,8 +845,8 @@ pub async fn list_agy_conversations(
             .output()
             .map_err(|e| format!("Failed to run agy conversations list: {}", e))?;
 
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        let stdout = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stdout));
+        let stderr = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stderr));
         if !out.status.success() {
             let err_msg = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
             return Err(format!("agy conversations list failed: {}", err_msg));
@@ -734,8 +882,12 @@ pub async fn compact_agy_conversations(
             .output()
             .map_err(|e| format!("Failed to run agy conversations compact: {}", e))?;
 
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stdout))
+            .trim()
+            .to_string();
+        let stderr = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stderr))
+            .trim()
+            .to_string();
         let combined = [stdout.as_str(), stderr.as_str()]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -786,8 +938,12 @@ pub async fn clean_agy_conversations(
             .output()
             .map_err(|e| format!("Failed to run agy conversations clean: {}", e))?;
 
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stdout))
+            .trim()
+            .to_string();
+        let stderr = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stderr))
+            .trim()
+            .to_string();
         let combined = [stdout.as_str(), stderr.as_str()]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -957,6 +1113,8 @@ Showing 2 of 82 conversations (use --limit 0 to show all).";
             agy_agent_mode: None,
             show_thinking: None,
             orchestrator: None,
+            usage_indicators: None,
+            permissions: None,
             agy_auto_compact_override: None,
             agy_disable_embedded_ripgrep: None,
         };
@@ -976,6 +1134,8 @@ Showing 2 of 82 conversations (use --limit 0 to show all).";
             agy_agent_mode: None,
             show_thinking: None,
             orchestrator: None,
+            usage_indicators: None,
+            permissions: None,
             agy_auto_compact_override: None,
             agy_disable_embedded_ripgrep: None,
         };
@@ -999,5 +1159,67 @@ Showing 2 of 82 conversations (use --limit 0 to show all).";
             extract_request_timeout_ms(&serde_json::json!({ "model": { "requestTimeoutMs": 900_000 } })),
             Some(900_000)
         );
+    }
+
+    #[test]
+    fn test_apply_agy_structured_settings_usage_indicators_permissions_and_redaction() {
+        let mut settings = serde_json::json!({
+            "agentMode": "auto",
+            "sandboxProxy": {
+                "http": {
+                    "url": "http://proxy.corp:8080",
+                    "password": "secret-proxy-password"
+                }
+            }
+        });
+
+        let payload = SaveGlobalCliSettingsPayload {
+            chat_compression: None,
+            max_session_turns: None,
+            request_timeout_ms: None,
+            file_filtering: None,
+            session_retention: None,
+            raw_json: None,
+            agy_agent_mode: None,
+            show_thinking: None,
+            orchestrator: None,
+            usage_indicators: Some(vec!["context".to_string(), "quota".to_string(), "reset".to_string()]),
+            permissions: Some(PermissionsConfig {
+                allow: vec!["run_command(git status)".to_string()],
+                deny: vec!["run_command(rm -rf *)".to_string()],
+                ask: vec!["write_file(.env*)".to_string()],
+            }),
+            agy_auto_compact_override: None,
+            agy_disable_embedded_ripgrep: None,
+        };
+        apply_agy_structured_settings(&mut settings, &payload);
+        assert_eq!(
+            parse_usage_indicators(&settings).unwrap(),
+            vec!["context".to_string(), "quota".to_string(), "reset".to_string()]
+        );
+        let parsed_perms = parse_permissions_config(&settings).unwrap();
+        assert_eq!(parsed_perms.allow, vec!["run_command(git status)"]);
+        assert_eq!(parsed_perms.deny, vec!["run_command(rm -rf *)"]);
+        assert_eq!(parsed_perms.ask, vec!["write_file(.env*)"]);
+
+        let mut redacted = redact_sensitive_cli_settings_for_display(&settings);
+        assert_eq!(redacted["sandboxProxy"]["http"]["password"], "[REDACTED]");
+        assert_eq!(settings["sandboxProxy"]["http"]["password"], "secret-proxy-password");
+
+        // Saving redacted Raw JSON preserves the real secret on disk unless replaced
+        preserve_redacted_sensitive_cli_settings(&mut redacted, Some(&settings));
+        assert_eq!(redacted["sandboxProxy"]["http"]["password"], "secret-proxy-password");
+
+        let mut updated_secret = redact_sensitive_cli_settings_for_display(&settings);
+        updated_secret["sandboxProxy"]["http"]["password"] = serde_json::json!("new-secret");
+        preserve_redacted_sensitive_cli_settings(&mut updated_secret, Some(&settings));
+        assert_eq!(updated_secret["sandboxProxy"]["http"]["password"], "new-secret");
+
+        let ansi_list = parse_agy_conversations_list_output(
+            "\x1b[1mSaved conversations:\x1b[0m 1 (total 12 KB)\n\x1b[36mconv-1\x1b[0m  12 KB  2026-12-01 10:00  active  Demo chat",
+        );
+        assert_eq!(ansi_list.total_count, 1);
+        assert_eq!(ansi_list.items.len(), 1);
+        assert_eq!(ansi_list.items[0].id, "conv-1");
     }
 }

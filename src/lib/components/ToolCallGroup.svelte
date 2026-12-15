@@ -23,6 +23,7 @@
     FileSearch,
     Globe,
     Sparkles,
+    Bot,
     ChevronsUpDown,
     ChevronsDownUp,
   } from "lucide-svelte";
@@ -43,7 +44,7 @@
     onInspectFile?: (fileName: string) => void;
   } = $props();
 
-  type FilterMode = "all" | "files" | "commands" | "errors";
+  type FilterMode = "all" | "files" | "commands" | "subagents" | "errors";
 
   // Explicit user toggle overrides collapsed default
   let userExpanded = $state<boolean | null>(null);
@@ -111,6 +112,9 @@
   let commandStepsCount = $derived(
     actionableSteps.filter((s) => classifyToolStep(s) === "command").length,
   );
+  let subagentStepsCount = $derived(
+    actionableSteps.filter((s) => classifyToolStep(s) === "subagent").length,
+  );
   let failedCount = $derived(actionableSteps.filter((s) => s.status === "failed").length);
 
   let filteredSteps = $derived.by(() => {
@@ -119,6 +123,9 @@
     }
     if (filterMode === "commands") {
       return actionableSteps.filter((s) => classifyToolStep(s) === "command");
+    }
+    if (filterMode === "subagents") {
+      return actionableSteps.filter((s) => classifyToolStep(s) === "subagent");
     }
     if (filterMode === "errors") {
       return actionableSteps.filter((s) => s.status === "failed" || (!!s.error && s.status !== "completed"));
@@ -169,6 +176,8 @@
         return FileSearch;
       case "web":
         return Globe;
+      case "subagent":
+        return Bot;
       default:
         return Sparkles;
     }
@@ -246,6 +255,16 @@
               class="px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer border {filterMode === 'commands' ? 'bg-surface-elevated text-primary-theme border-subtle font-semibold shadow-2xs' : 'text-muted-theme hover:text-secondary-theme border-transparent'}"
             >
               Commands ({commandStepsCount})
+            </button>
+          {/if}
+          {#if subagentStepsCount > 0}
+            <button
+              type="button"
+              onclick={() => (filterMode = "subagents")}
+              class="px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer border flex items-center gap-1 {filterMode === 'subagents' ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30 font-semibold shadow-2xs' : 'text-indigo-400/80 hover:text-indigo-300 border-transparent'}"
+            >
+              <Bot size={11} />
+              <span>Subagents ({subagentStepsCount})</span>
             </button>
           {/if}
           {#if failedCount > 0}
@@ -422,6 +441,18 @@
                 class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] bg-rose-500/10 border border-rose-500/30 text-rose-300 hover:bg-rose-500/20 transition-colors cursor-pointer"
               >
                 <AlertCircle size={10} class="text-rose-400 shrink-0" />
+                <span>{chip.label}</span>
+              </button>
+            {:else if chip.kind === "subagent_summary"}
+              <button
+                type="button"
+                onclick={() => {
+                  filterMode = "subagents";
+                  userExpanded = true;
+                }}
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/25 transition-colors cursor-pointer"
+              >
+                <Bot size={10} class="text-indigo-400 shrink-0" />
                 <span>{chip.label}</span>
               </button>
             {:else if chip.kind === "command_ok"}

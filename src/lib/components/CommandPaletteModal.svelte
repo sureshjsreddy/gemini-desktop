@@ -14,6 +14,7 @@
     Cpu,
     Server,
     Package,
+    Bot,
     Sliders,
     Bug,
     FolderGit2,
@@ -52,6 +53,7 @@
     onOpenDebugDoctor,
     onOpenMcp,
     onOpenPlugins,
+    onOpenAgents,
     onOpenCliSettings,
     onOpenCliSetup,
     onOpenTheme,
@@ -73,6 +75,7 @@
     onOpenDebugDoctor?: () => void;
     onOpenMcp?: () => void;
     onOpenPlugins?: () => void;
+    onOpenAgents?: () => void;
     onOpenCliSettings?: () => void;
     onOpenCliSetup?: () => void;
     onOpenTheme?: () => void;
@@ -211,6 +214,21 @@
         iconClass: "text-purple-400",
         action: () => {
           onOpenPlugins();
+          onClose();
+        },
+      });
+    }
+
+    if (onOpenAgents) {
+      items.push({
+        id: "cmd-agents",
+        title: "Agents & Custom Personas (/agents)",
+        subtitle: "Browse, create, and switch .agents/agents & ~/.gemini/config/agents personas",
+        category: "Commands",
+        icon: Bot,
+        iconClass: "text-indigo-400",
+        action: () => {
+          onOpenAgents();
           onClose();
         },
       });

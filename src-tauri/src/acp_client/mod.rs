@@ -620,6 +620,22 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                         .unwrap_or_else(|| active_session_id.to_string());
 
                     let update_type = val.pointer("/params/update/sessionUpdate").and_then(|s| s.as_str());
+                    let stream_message_id = val.pointer("/params/update/messageId")
+                        .or_else(|| val.pointer("/params/update/message_id"))
+                        .or_else(|| val.pointer("/params/messageId"))
+                        .or_else(|| val.pointer("/params/message_id"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if matches!(update_type, Some("agent_message_chunk") | Some("agent_thought_chunk")) {
+                        if let Some(msg_id) = stream_message_id {
+                            let _ = app_handle.emit("acp-message-id", serde_json::json!({
+                                "sessionId": matched_session_id,
+                                "messageId": msg_id,
+                            }));
+                        }
+                    }
+
                     let mut delta = String::new();
 
                     // Check if this update represents tool execution progress
@@ -993,6 +1009,19 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                         || tool_name.to_lowercase().contains("ask_question")
                         || questions.is_some();
 
+                    let check_ctx = AutoEditCheck {
+                        tool_name: &tool_name,
+                        kind: kind.as_deref(),
+                        reason: reason.as_deref(),
+                        locations: locations.as_ref(),
+                        parameters: &parameters,
+                        content: content.as_ref(),
+                        auto_review: auto_review.as_ref(),
+                        is_ask_question,
+                    };
+                    let (options, _restricted_persistent) =
+                        filter_permission_options_for_request(options, &check_ctx);
+
                     // 1. YOLO Mode: Backend immediately auto-approves over stdin (0ms latency, immune to WebView2 background throttling)
                     // Never auto-approve interactive AskQuestion prompts so the user can actually answer.
                     if current_mode == "yolo" && !is_ask_question {
@@ -1013,16 +1042,7 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                     // 2. Auto-Edit Mode: Auto-approve safe workspace inspection and normal edits,
                     // while respecting autoReview escalations, Ask/force_ask reasons, and sensitive config paths.
                     if current_mode == "auto_edit"
-                        && should_auto_approve_in_auto_edit(AutoEditCheck {
-                            tool_name: &tool_name,
-                            kind: kind.as_deref(),
-                            reason: reason.as_deref(),
-                            locations: locations.as_ref(),
-                            parameters: &parameters,
-                            content: content.as_ref(),
-                            auto_review: auto_review.as_ref(),
-                            is_ask_question,
-                        })
+                        && should_auto_approve_in_auto_edit(check_ctx)
                     {
                         let response_payload = build_permission_response_payload(true, None, Some(options.clone()));
                         let acp_clone = acp_session.clone();

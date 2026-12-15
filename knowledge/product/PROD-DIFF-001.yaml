@@ -3,7 +3,7 @@ type: product_standard
 title: Session File Changes, In-Memory Snapshots & Visual Diff Standard
 domain: product
 status: approved
-version: 1.8.0
+version: 1.9.0
 authority:
   level: official
   confidence: high
@@ -26,7 +26,7 @@ do:
   - "Guard every ACP snapshot/manifest/event call (`tool_call`, `tool_call_update`, `request_permission`, `fs/write_text_file`, `session-files-updated`) behind `acp_session.is_track_file_changes_enabled()`."
   - "Track only mutating tools (`is_mutating_tool`: `write_file`, `edit_file`, `replace_file_content`, `apply_diff`, `patch_file`, `create_file`, `delete_file`, `append_to_file`, `fs/write_text_file`), ignoring read tools and markdown backticks."
   - "Use `git show HEAD:<rel_path>` as baseline in Git repos, repair false `did_not_exist` manifest entries against HEAD, purge clean entries, and verify `is_file_tracked_by_git` before ever deleting on revert."
-  - "Normalize Windows paths/`file:///` URIs (`normalize_file_uri_or_path`, rejecting remote UNC `file://server/...`), ignore CRLF/trailing whitespace (`compute_file_changes_internal`), cap snapshots at 10 MB (`MAX_SNAPSHOT_FILE_SIZE`), and skip binary diffs."
+  - "Normalize Windows paths and `file:///` / two-slash `file://C:/...` URIs (`normalize_file_uri_or_path` and `normalizeLocationUri`, rejecting remote UNC `file://server/...`), parse unified diffs with hunk-state awareness (`diffViewer.ts`, `permissionDiffs.ts`, `count_unified_diff_changes`) so deleted `--` and added `++` lines are never dropped, ignore CRLF/trailing whitespace (`compute_file_changes_internal`), cap snapshots at 10 MB (`MAX_SNAPSHOT_FILE_SIZE`), and skip binary diffs."
   - "Serialize snapshot manifest RMW and revert operations per session directory via `with_session_snapshot_lock` (`SESSION_SNAPSHOT_LOCKS`) using atomic temp-file writes; query summary-only diffs (`include_diffs: Some(false)`) when inspecting change counts and lazy-load full `diff_text` only when opening the modal."
   - "Isolate snapshots under `%LOCALAPPDATA%\\GeminiDesktop\\snapshots\\<session_id>\\` via `resolve_app_data_dir()` with `reverted_files` tracking (cleared if re-edited in a later turn) and purge the directory on session deletion."
 

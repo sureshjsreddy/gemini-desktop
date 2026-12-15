@@ -95,3 +95,79 @@ export function getRememberedWorkspaceModel(workspaceId: string, engineId: strin
     return null;
   }
 }
+
+/**
+ * Compares a semver-like CLI version string against a minimum `major.minor.patch` tuple.
+ */
+export function isCliVersionAtLeast(
+  rawVersion: string | null | undefined,
+  minMajor: number,
+  minMinor: number,
+  minPatch: number,
+): boolean {
+  if (!rawVersion) return false;
+  const match = rawVersion.trim().match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major !== minMajor) return major > minMajor;
+  if (minor !== minMinor) return minor > minMinor;
+  return patch >= minPatch;
+}
+
+/**
+ * Returns `true` when `/usage` should pass through to the active ACP session instead of
+ * opening the local Diagnostics modal (supported natively by `agy acp` in v1.5.31+).
+ */
+export function supportsAcpUsageCommand(
+  activeEngine: string | null | undefined,
+  cliVersion: string | null | undefined,
+  dynamicCommands: Array<{ name?: string | null }> | null | undefined,
+): boolean {
+  const dynList = dynamicCommands || [];
+  const hasDynamicUsage = dynList.some(
+    (d) => (d.name || "").replace(/^\//, "").trim().toLowerCase() === "usage",
+  );
+  if (hasDynamicUsage) return true;
+  if ((activeEngine || "").trim().toLowerCase() !== "agy") return false;
+  if (dynList.length > 0) return false;
+  return isCliVersionAtLeast(cliVersion, 1, 5, 31);
+}
+
+/**
+ * Returns built-in slash command IDs that should open local desktop UI panels/modals directly
+ * rather than being forwarded as plain prompt text to the CLI runtime.
+ */
+export function getDirectModalSlashActionIds(acpUsageSupported: boolean): string[] {
+  const base = [
+    "settings",
+    "setup",
+    "quota",
+    "mcp",
+    "plugins",
+    "agents",
+    "rewind",
+    "diff",
+    "terminal",
+    "doctor",
+    "clear",
+  ];
+  return acpUsageSupported ? base : [...base, "usage"];
+}
+
+/**
+ * Extracts a standalone direct-action slash command ID (e.g. `"/agents"`, `"/plugins"`, `"/mcp"`)
+ * when a bare command is submitted so UI modals open locally instead of hitting the agent chat stream.
+ */
+export function resolveDirectSubmitSlashCommand(
+  rawInput: string,
+  acpUsageSupported: boolean,
+): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed.startsWith("/")) return null;
+  const parts = trimmed.split(/\s+/);
+  if (parts.length !== 1 || trimmed !== parts[0]) return null;
+  const commandId = parts[0].replace(/^\//, "").toLowerCase();
+  return getDirectModalSlashActionIds(acpUsageSupported).includes(commandId) ? commandId : null;
+}

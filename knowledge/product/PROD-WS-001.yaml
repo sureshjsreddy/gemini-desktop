@@ -3,7 +3,7 @@ type: product_standard
 title: Workspace Context Profiles & Working Directory Isolation
 domain: product
 status: approved
-version: 1.11.0
+version: 1.12.0
 authority:
   level: official
   confidence: high
@@ -13,6 +13,7 @@ owner:
 applies_to:
   - workspace
   - src/lib/components/WorkspaceModal.svelte
+  - src/lib/components/AgentsModal.svelte
   - src/lib/utils/workspaceDraft.ts
   - src/lib/utils/approvalModes.ts
   - src-tauri/src/commands/workspace.rs
@@ -23,9 +24,9 @@ rule:
 
 do:
   - "Seed a single default `Personal` workspace, persist last active workspace ID across restarts, and cascade-delete sessions/messages on workspace deletion."
-  - "Validate paths via `validate_workspace_path` (must exist on disk; reject root drives `C:\\`, `C:\\Windows`, `Program Files`, and `%TEMP%`), reject `..` traversal in `read_workspace_dir_internal` even on nonexistent paths, offload `list_workspace_files`/`read_workspace_dir` to `spawn_blocking`, and default new profiles via `get_default_workspace_dir`."
+  - "Validate paths via `validate_workspace_path`, `is_unsafe_windows_unc_or_device_path`, and `has_unsafe_windows_path_segment` (must exist on disk; reject root drives `C:\\`, `C:\\Windows`, `Program Files`, `%TEMP%`, NTFS ADS, DOS reserved names, trailing dots/spaces, and loopback admin shares); preserve `#`/`?` inside real paths and decode `%XX` UTF-8 safely (`normalize_open_target`, `parse_target_line_col`, `percent_decode`, never expanding `~backup`); reject `..` traversal in `read_workspace_dir_internal` even on nonexistent paths; offload `list_workspace_files`/`read_workspace_dir` to `spawn_blocking`; and default new profiles via `get_default_workspace_dir`."
   - "Source model groups in `WorkspaceModal.svelte` exclusively from `engineStore.getDescriptor()`, translate modes (`approvalModes.ts`: `auto_edit` -> `--mode accept-edits` on `agy` / `--mode auto_edit` on `gemini`; `yolo` -> `--dangerously-skip-permissions`; `plan` -> `--mode plan`), and guard unsaved modal edits (`workspaceDraft.ts`)."
-  - "Probe workspace signals (`probe_workspace_context`, including global `~/.agents/skills` vs `~/.gemini/skills` precedence), list personas (`list_agy_agents`), sync `.gemini/skills/` -> `.agents/skills/` (`sync_workspace_skills_for_agy`), and guard unsaved modal edits (`workspaceDraft.ts`)."
+  - "Probe workspace signals (`probe_workspace_context`, including global `~/.agents/skills` vs `~/.gemini/skills` precedence), discover and manage agent personas (`list_agy_agents`, `collect_local_agent_personas` scanning `~/.gemini/config/agents/`, `.agents/agents/`, `<name>/agent.md`, and `agents.json` manifests; `save_custom_agent_definition` / `delete_custom_agent_definition` exposed in `AgentsModal.svelte` `/agents`), sync `.gemini/skills/` -> `.agents/skills/` (`sync_workspace_skills_for_agy`), and reset idle ACP sessions when switching `--agent` or approval mode."
   - "Support `rewind_turn` across both engines (reset ACP session, collect dirty files cleanly via `collect_rewind_target_files` reusing `git::parse_porcelain_v1` without scanning chat prose, prune SQLite messages transactionally, and restore prompt input)."
 
 dont:

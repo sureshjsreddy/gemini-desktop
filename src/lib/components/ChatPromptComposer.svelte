@@ -36,6 +36,11 @@
   } from "lucide-svelte";
   import { parseDebugError } from "$lib/utils/debugParser";
   import { resolvePromptHistoryNavigation } from "$lib/utils/promptHistory";
+  import {
+    supportsAcpUsageCommand,
+    getDirectModalSlashActionIds,
+    resolveDirectSubmitSlashCommand,
+  } from "$lib/utils/engineModels";
   import type { ParsedDebugError } from "$lib/types";
   import { tick, onMount, onDestroy } from "svelte";
 
@@ -107,6 +112,25 @@
   let slashMatchStart = $state(0);
   let slashSelectedIndex = $state(0);
   let dismissedSlashMatchStart: number | null = $state(null);
+
+  let activeCliVersion = $derived.by(() => {
+    const desc = engineStore.getDescriptor(activeEngine);
+    return (
+      desc.cliVersion ||
+      (engineStore.activeEngine === activeEngine ? engineStore.envStatus?.version : null) ||
+      null
+    );
+  });
+
+  let hasDynamicAcpUsage = $derived(
+    (dynamicCommands || []).some(
+      (d) => (d.name || "").replace(/^\//, "").trim().toLowerCase() === "usage",
+    ),
+  );
+
+  let acpUsageSupported = $derived(
+    supportsAcpUsageCommand(activeEngine, activeCliVersion, dynamicCommands),
+  );
 
   let availableSlashCommands = $derived.by(() => {
     const desc = engineStore.getDescriptor(activeEngine);
@@ -192,16 +216,50 @@
       });
     }
 
-    if (isAgy) {
+    if (caps.supportsAgentPersona || isAgy) {
       commands.push({
-        id: "usage",
-        label: "/usage",
-        insertText: "/usage",
-        title: "Account Quota & Limits",
-        description: "Inspect Antigravity 5-hour and weekly account quota usage",
+        id: "agents",
+        label: "/agents",
+        insertText: "/agents",
+        title: "Agents & Personas",
+        description: "Browse, create, and switch custom agent.md personas (--agent)",
         category: "tool",
         engine: activeEngine,
       });
+    }
+
+    if (isAgy) {
+      commands.push({
+        id: "quota",
+        label: "/quota",
+        insertText: "/quota",
+        title: "Quota & Diagnostics Panel",
+        description: "Open the local Antigravity quota and connection diagnostics modal",
+        category: "tool",
+        engine: activeEngine,
+      });
+
+      if (!acpUsageSupported) {
+        commands.push({
+          id: "usage",
+          label: "/usage",
+          insertText: "/usage",
+          title: "Account Quota & Limits",
+          description: "Inspect Antigravity 5-hour and weekly account quota usage",
+          category: "tool",
+          engine: activeEngine,
+        });
+      } else if (!hasDynamicAcpUsage) {
+        commands.push({
+          id: "acp-usage",
+          label: "/usage",
+          insertText: "/usage",
+          title: "Live Session & Quota Usage",
+          description: "Query ACP /usage for live context, cumulative tokens, and refreshed quota",
+          category: "tool",
+          engine: activeEngine,
+        });
+      }
     }
 
     commands.push({
@@ -554,15 +612,27 @@
           modalManager.open("mcp");
         }
         return true;
+      case "plugins":
+        modalManager.open("plugins");
+        return true;
+      case "agents":
+        modalManager.open("agents");
+        return true;
       case "settings":
         modalManager.open("cli-settings");
         return true;
       case "setup":
         modalManager.open("cli-setup");
         return true;
-      case "usage":
+      case "quota":
         modalManager.openWithTab("cli-setup", "diagnostics");
         return true;
+      case "usage":
+        if (!acpUsageSupported) {
+          modalManager.openWithTab("cli-setup", "diagnostics");
+          return true;
+        }
+        return false;
       case "doctor":
         if (onTriggerDebugDoctor) {
           onTriggerDebugDoctor();
@@ -588,7 +658,7 @@
     showSlashPopover = false;
     dismissedSlashMatchStart = null;
 
-    const directActionIds = ["settings", "setup", "usage", "mcp", "rewind", "diff", "terminal", "doctor", "clear", "compact", "compress"];
+    const directActionIds = [...getDirectModalSlashActionIds(acpUsageSupported), "compact", "compress"];
     if (isEnter && directActionIds.includes(option.id)) {
       if (executeSlashAction(option.id)) {
         inputPrompt = (textBefore + textAfter).trim();
@@ -801,15 +871,12 @@
     }
     historyIndex = -1;
 
-    if (trimmed.startsWith("/")) {
-      const parts = trimmed.split(/\s+/);
-      const commandId = parts[0].replace(/^\//, "").toLowerCase();
-      const directActions = ["settings", "setup", "usage", "mcp", "rewind", "diff", "terminal", "doctor", "clear"];
-      if (directActions.includes(commandId) && trimmed === parts[0]) {
-        inputPrompt = "";
-        executeSlashAction(commandId);
-        return;
-      }
+    const directCmd = resolveDirectSubmitSlashCommand(trimmed, acpUsageSupported);
+    if (directCmd) {
+      inputPrompt = "";
+      showSlashPopover = false;
+      executeSlashAction(directCmd);
+      return;
     }
 
     const submitAttachments = [...attachments];

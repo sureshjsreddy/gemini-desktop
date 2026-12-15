@@ -152,16 +152,25 @@ pub fn toggle_agy_plugin_internal(name: &str, enabled: bool) -> Result<AgyPlugin
         }
     };
 
+    let trimmed_name = name.trim();
+    if !is_safe_plugin_target_identifier(trimmed_name) {
+        return Err(format!("Invalid plugin name: {}", name));
+    }
+
     let action = if enabled { "enable" } else { "disable" };
     let output = crate::process_manager::ProcessSupervisor::build_cli_command(
         &bin,
-        &["plugin", action, name],
+        &["plugin", action, trimmed_name],
     )
     .output();
 
     let out = output.map_err(|e| format!("Failed to execute agy plugin {}: {}", action, e))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stdout))
+        .trim()
+        .to_string();
+    let stderr = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stderr))
+        .trim()
+        .to_string();
 
     if out.status.success() {
         Ok(AgyPluginOpResult {
@@ -583,8 +592,12 @@ pub fn install_agy_plugin_internal(target: &str) -> Result<AgyPluginOpResult, St
     .output();
 
     let out = output.map_err(|e| format!("Failed to execute agy plugin install: {}", e))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stdout))
+        .trim()
+        .to_string();
+    let stderr = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stderr))
+        .trim()
+        .to_string();
 
     if out.status.success() {
         Ok(AgyPluginOpResult {
@@ -619,9 +632,24 @@ fn is_safe_plugin_dir_name(raw: &str) -> bool {
         && !trimmed.contains("..")
 }
 
+/// Validates a plain plugin directory name (`my-plugin`) or `<plugin>@<marketplace>` selector.
+fn is_safe_plugin_target_identifier(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.chars().any(|c| c.is_whitespace()) {
+        return false;
+    }
+    if let Some((plugin_part, mp_part)) = trimmed.split_once('@') {
+        !mp_part.contains('@')
+            && is_safe_plugin_dir_name(plugin_part)
+            && is_safe_plugin_dir_name(mp_part)
+    } else {
+        is_safe_plugin_dir_name(trimmed)
+    }
+}
+
 pub fn uninstall_agy_plugin_internal(name: &str) -> Result<AgyPluginOpResult, String> {
     let trimmed_name = name.trim();
-    if !is_safe_plugin_dir_name(trimmed_name) {
+    if !is_safe_plugin_target_identifier(trimmed_name) {
         return Err(format!("Invalid plugin name for uninstall: {}", name));
     }
 
@@ -642,17 +670,23 @@ pub fn uninstall_agy_plugin_internal(name: &str) -> Result<AgyPluginOpResult, St
     .output();
 
     let out = output.map_err(|e| format!("Failed to execute agy plugin uninstall: {}", e))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stdout))
+        .trim()
+        .to_string();
+    let stderr = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stderr))
+        .trim()
+        .to_string();
 
-    // If directory still exists in ~/.gemini/config/plugins/<name>, ensure cleanup
+    // Only clean local custom folder ~/.gemini/config/plugins/<name> when not @marketplace-qualified
     let mut custom_dir_removed = false;
-    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-        let plugins_root = PathBuf::from(home).join(".gemini").join("config").join("plugins");
-        let p_dir = plugins_root.join(trimmed_name);
-        if p_dir.parent() == Some(plugins_root.as_path()) && p_dir.exists() {
-            let _ = std::fs::remove_dir_all(&p_dir);
-            custom_dir_removed = true;
+    if !trimmed_name.contains('@') && is_safe_plugin_dir_name(trimmed_name) {
+        if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+            let plugins_root = PathBuf::from(home).join(".gemini").join("config").join("plugins");
+            let p_dir = plugins_root.join(trimmed_name);
+            if p_dir.parent() == Some(plugins_root.as_path()) && p_dir.exists() {
+                let _ = std::fs::remove_dir_all(&p_dir);
+                custom_dir_removed = true;
+            }
         }
     }
 
@@ -818,8 +852,10 @@ pub fn parse_plugin_validation_output(
     stdout: &str,
     stderr: &str,
 ) -> AgyPluginValidationResult {
-    let trimmed_out = crate::commands::strip_utf8_bom(stdout).trim();
-    let trimmed_err = stderr.trim();
+    let clean_out = crate::commands::strip_ansi_and_control_chars(stdout);
+    let clean_err = crate::commands::strip_ansi_and_control_chars(stderr);
+    let trimmed_out = crate::commands::strip_utf8_bom(&clean_out).trim();
+    let trimmed_err = clean_err.trim();
 
     if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(trimmed_out) {
         let mut issues = Vec::new();
@@ -956,8 +992,12 @@ pub fn import_claude_plugins_via_agy_internal(force: bool) -> Result<AgyPluginOp
     let out = crate::process_manager::ProcessSupervisor::build_cli_command(&agy_bin, &args)
         .output()
         .map_err(|e| format!("Failed to execute agy plugin import claude: {}", e))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stdout))
+        .trim()
+        .to_string();
+    let stderr = crate::commands::strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stderr))
+        .trim()
+        .to_string();
     if out.status.success() {
         Ok(AgyPluginOpResult {
             success: true,
@@ -1945,5 +1985,21 @@ process.stdin.on('data', (chunk) => {
         assert!(uninstall_agy_plugin_internal("foo/bar").is_err());
         assert!(uninstall_agy_plugin_internal("foo\\bar").is_err());
         assert!(uninstall_agy_plugin_internal("   ").is_err());
+        assert!(uninstall_agy_plugin_internal("foo@../bar").is_err());
+        assert!(uninstall_agy_plugin_internal("foo@bar@baz").is_err());
+        assert!(is_safe_plugin_target_identifier("my-plugin"));
+        assert!(is_safe_plugin_target_identifier("my-plugin@antigravity-plugins-official"));
+        assert!(!is_safe_plugin_target_identifier("my-plugin@"));
+        assert!(!is_safe_plugin_target_identifier("@marketplace"));
+
+        let parsed = parse_plugin_validation_output(
+            "demo@official",
+            true,
+            true,
+            "\x1b[33m{\"warnings\":[\"Missing license\"]}\x1b[0m",
+            "",
+        );
+        assert!(!parsed.success);
+        assert_eq!(parsed.warnings, vec!["[warning] Missing license"]);
     }
 }

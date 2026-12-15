@@ -8,6 +8,7 @@ export type ModalType =
   | "rewind"
   | "cli-settings"
   | "plugins"
+  | "agents"
   | "palette";
 
 class ModalManager {

@@ -61,12 +61,24 @@ pub struct ToolPermissionPayload {
     pub auto_review: Option<Value>,
 }
 
+/// Auth method advertised by an ACP server during `initialize`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpAuthMethod {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
 /// Capabilities advertised by an ACP agent during `initialize`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCapabilitiesState {
     pub supports_resume: bool,
     pub supports_close: bool,
+    pub supports_load: bool,
+    pub supports_list: bool,
     pub supports_fork: bool,
     pub supports_image: bool,
     pub supports_audio: bool,
@@ -74,9 +86,13 @@ pub struct AgentCapabilitiesState {
     pub supports_additional_dirs: bool,
     pub supports_system_prompt_append: bool,
     pub supports_auto_review: bool,
+    pub supports_auth_logout: bool,
+    pub agent_name: Option<String>,
+    pub agent_version: Option<String>,
+    pub auth_methods: Vec<AcpAuthMethod>,
 }
 
-/// Extracts typed capability flags from an ACP `initialize` result payload.
+/// Extracts typed capability flags, server identity, and auth methods from an ACP `initialize` result payload.
 pub fn parse_agent_capabilities(init_result: &Value) -> AgentCapabilitiesState {
     let caps = init_result
         .get("agentCapabilities")
@@ -94,6 +110,21 @@ pub fn parse_agent_capabilities(init_result: &Value) -> AgentCapabilitiesState {
 
     let supports_close = session_caps
         .and_then(|s| s.get("close"))
+        .map(|v| !v.is_null() && v.as_bool() != Some(false))
+        .unwrap_or(false);
+
+    let supports_load = session_caps
+        .and_then(|s| s.get("load"))
+        .map(|v| !v.is_null() && v.as_bool() != Some(false))
+        .unwrap_or(false)
+        || caps
+            .get("loadSession")
+            .or_else(|| caps.get("load_session"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+    let supports_list = session_caps
+        .and_then(|s| s.get("list"))
         .map(|v| !v.is_null() && v.as_bool() != Some(false))
         .unwrap_or(false);
 
@@ -136,9 +167,66 @@ pub fn parse_agent_capabilities(init_result: &Value) -> AgentCapabilitiesState {
         .map(|v| !v.is_null() && v.as_bool() != Some(false))
         .unwrap_or(false);
 
+    let supports_auth_logout = caps
+        .pointer("/auth/logout")
+        .map(|v| !v.is_null() && v.as_bool() != Some(false))
+        .unwrap_or(false);
+
+    let agent_info = init_result
+        .get("agentInfo")
+        .or_else(|| init_result.get("agent_info"));
+    let agent_name = agent_info
+        .and_then(|i| i.get("name"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let agent_version = agent_info
+        .and_then(|i| i.get("version"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let auth_methods = init_result
+        .get("authMethods")
+        .or_else(|| init_result.get("auth_methods"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let id = item.get("id").and_then(|v| v.as_str())?.trim().to_string();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let name = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&id)
+                        .to_string();
+                    let description = item
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    Some(AcpAuthMethod {
+                        id,
+                        name,
+                        description,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     AgentCapabilitiesState {
         supports_resume,
         supports_close,
+        supports_load,
+        supports_list,
         supports_fork,
         supports_image,
         supports_audio,
@@ -146,6 +234,10 @@ pub fn parse_agent_capabilities(init_result: &Value) -> AgentCapabilitiesState {
         supports_additional_dirs,
         supports_system_prompt_append,
         supports_auto_review,
+        supports_auth_logout,
+        agent_name,
+        agent_version,
+        auth_methods,
     }
 }
 

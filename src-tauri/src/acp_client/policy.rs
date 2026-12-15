@@ -47,8 +47,55 @@ pub fn auto_review_requires_escalation(auto_review: Option<&Value>) -> bool {
     false
 }
 
-/// Returns `true` when `raw` references a sensitive secret, VCS internal, or CLI/IDE configuration path
-/// (e.g. `.env`, `.git`, `.vscode`, `.gemini`, `hooks.json`, `mcp_config.json`, `config.json`).
+fn strip_trailing_line_col_suffix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some((prefix, last_seg)) = trimmed.rsplit_once(['/', '\\']) {
+        if let Some((head, tail)) = strip_line_col_from_segment(last_seg) {
+            let _ = tail;
+            let keep_len = prefix.len() + 1 + head.len();
+            return &trimmed[..keep_len];
+        }
+        return trimmed;
+    }
+    if let Some((head, _)) = strip_line_col_from_segment(trimmed) {
+        return head;
+    }
+    trimmed
+}
+
+fn strip_line_col_from_segment(seg: &str) -> Option<(&str, &str)> {
+    // Strip optional drive prefix when scanning for trailing :line[:col]
+    let start_idx = if seg.len() >= 2 && seg.as_bytes()[0].is_ascii_alphabetic() && seg.as_bytes()[1] == b':' {
+        2
+    } else {
+        0
+    };
+    let rest = &seg[start_idx..];
+    let first_colon = rest.find(':')?;
+    let suffix = &rest[first_colon + 1..];
+    if suffix.is_empty() {
+        return None;
+    }
+    // Accept only :line or :line:col purely composed of ASCII digits (e.g. file.ts:42 or file.ts:42:10)
+    let mut parts = suffix.split(':');
+    let p1 = parts.next().unwrap_or("");
+    let p2 = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
+    if !p1.is_empty()
+        && p1.chars().all(|c| c.is_ascii_digit())
+        && p2.is_none_or(|col| !col.is_empty() && col.chars().all(|c| c.is_ascii_digit()))
+    {
+        let split_at = start_idx + first_colon;
+        Some((&seg[..split_at], suffix))
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when `raw` references a sensitive secret, VCS internal, CLI/IDE configuration path,
+/// or unsafe Windows path construct (UNC/device path, NTFS ADS, reserved DOS device name, trailing dots/spaces).
 pub fn is_sensitive_workspace_or_config_path(raw: &str) -> bool {
     let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`');
     if trimmed.is_empty() {
@@ -61,7 +108,11 @@ pub fn is_sensitive_workspace_or_config_path(raw: &str) -> bool {
         Some(p) => p,
         None => return true, // Remote UNC file://server URI
     };
-    let normalized = resolved.replace('\\', "/").to_lowercase();
+    let candidate_for_segment_check = strip_trailing_line_col_suffix(&resolved);
+    if crate::commands::workspace::has_unsafe_windows_path_segment(candidate_for_segment_check) {
+        return true;
+    }
+    let normalized = candidate_for_segment_check.replace('\\', "/").to_lowercase();
     let segments: Vec<&str> = normalized
         .split('/')
         .filter(|s| !s.is_empty())
@@ -250,34 +301,43 @@ fn lexically_normalize_path(path: &Path) -> Result<PathBuf, (i64, String)> {
     Ok(normalized)
 }
 
-/// Validates and resolves an ACP `fs/read_text_file` or `fs/write_text_file` path,
-/// rejecting remote UNC/device paths and sensitive internal VCS/CLI-config/secret paths.
-pub fn resolve_safe_acp_fs_path(
-    raw_path: &str,
-    workspace_dir: Option<&Path>,
-    for_write: bool,
-) -> Result<PathBuf, (i64, String)> {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() {
-        return Err((-32602, "Invalid params: empty path".to_string()));
+fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{}", rest));
     }
-    if crate::commands::workspace::is_unsafe_windows_unc_or_device_path(trimmed) {
-        return Err((-32602, format!("Blocked unsafe UNC or device path: {}", trimmed)));
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
     }
-    let normalized = crate::commands::session_diff::normalize_file_uri_or_path(trimmed)
-        .ok_or_else(|| (-32602, format!("Blocked unsupported URI or remote UNC path: {}", trimmed)))?;
+    path.to_path_buf()
+}
 
-    let raw_buf = if Path::new(&normalized).is_relative() {
-        if let Some(ws_dir) = workspace_dir {
-            ws_dir.join(&normalized)
-        } else {
-            PathBuf::from(&normalized)
+/// Resolves symlinks/junctions for existing targets or their deepest existing ancestor,
+/// preserving non-existent tail components for new-file write checks.
+fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
+    if path.exists() {
+        return std::fs::canonicalize(path).ok();
+    }
+    let mut cur = path;
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        if parent.exists() {
+            let mut resolved = std::fs::canonicalize(parent).ok()?;
+            for part in tail.iter().rev() {
+                resolved.push(part);
+            }
+            return Some(resolved);
         }
-    } else {
-        PathBuf::from(&normalized)
-    };
+        cur = parent;
+    }
+    None
+}
 
-    let path_buf = lexically_normalize_path(&raw_buf)?;
+fn check_protected_fs_path(path_buf: &Path, for_write: bool, raw_label: &str) -> Result<(), (i64, String)> {
     let norm_lower = path_buf.to_string_lossy().replace('\\', "/").to_lowercase();
     let segs: Vec<&str> = norm_lower.split('/').filter(|s| !s.is_empty()).collect();
 
@@ -312,19 +372,225 @@ pub fn resolve_safe_acp_fs_path(
         {
             return Err((
                 -32000,
-                format!("Refused direct fs/write_text_file to protected path: {}", trimmed),
+                format!("Refused direct fs/write_text_file to protected path: {}", raw_label),
             ));
         }
     } else if touches_cred_dir || is_oauth_creds {
         return Err((
             -32000,
-            format!("Refused direct fs/read_text_file from protected credential path: {}", trimmed),
+            format!("Refused direct fs/read_text_file from protected credential path: {}", raw_label),
         ));
+    }
+
+    Ok(())
+}
+
+/// Validates and resolves an ACP `fs/read_text_file` or `fs/write_text_file` path,
+/// rejecting remote UNC/device paths, Windows ADS/reserved DOS device names, symlink/junction escapes,
+/// and sensitive internal VCS/CLI-config/secret paths.
+pub fn resolve_safe_acp_fs_path(
+    raw_path: &str,
+    workspace_dir: Option<&Path>,
+    for_write: bool,
+) -> Result<PathBuf, (i64, String)> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err((-32602, "Invalid params: empty path".to_string()));
+    }
+    if crate::commands::workspace::is_unsafe_windows_unc_or_device_path(trimmed) {
+        return Err((-32602, format!("Blocked unsafe UNC or device path: {}", trimmed)));
+    }
+    let normalized = crate::commands::session_diff::normalize_file_uri_or_path(trimmed)
+        .ok_or_else(|| (-32602, format!("Blocked unsupported URI or remote UNC path: {}", trimmed)))?;
+    if crate::commands::workspace::has_unsafe_windows_path_segment(&normalized) {
+        return Err((
+            -32602,
+            format!("Blocked unsafe Windows path, reserved device name, or ADS: {}", trimmed),
+        ));
+    }
+
+    let raw_buf = if Path::new(&normalized).is_relative() {
+        if let Some(ws_dir) = workspace_dir {
+            ws_dir.join(&normalized)
+        } else {
+            PathBuf::from(&normalized)
+        }
+    } else {
+        PathBuf::from(&normalized)
+    };
+
+    let path_buf = lexically_normalize_path(&raw_buf)?;
+    check_protected_fs_path(&path_buf, for_write, trimmed)?;
+
+    if let Some(canon_target) = canonicalize_best_effort(&path_buf) {
+        let canon_check = strip_windows_verbatim_prefix(&canon_target);
+        if crate::commands::workspace::is_unsafe_windows_unc_or_device_path(&canon_check.to_string_lossy())
+            || crate::commands::workspace::has_unsafe_windows_path_segment(&canon_check.to_string_lossy())
+        {
+            return Err((-32602, format!("Blocked unsafe canonical target: {}", trimmed)));
+        }
+        check_protected_fs_path(&canon_check, for_write, trimmed)?;
+
+        if let Some(ws_dir) = workspace_dir {
+            if let Ok(canon_ws) = std::fs::canonicalize(ws_dir) {
+                let lex_ws = lexically_normalize_path(ws_dir).unwrap_or_else(|_| ws_dir.to_path_buf());
+                if path_buf.starts_with(&lex_ws) && !canon_target.starts_with(&canon_ws) {
+                    return Err((
+                        -32000,
+                        format!("Refused symlink escape outside workspace: {}", trimmed),
+                    ));
+                }
+            }
+        }
     }
 
     Ok(path_buf)
 }
 
+
+fn is_persistent_allow_option(opt: &PermissionOption) -> bool {
+    let id_lower = opt.option_id.to_lowercase();
+    let kind_lower = opt.kind.to_lowercase();
+    if kind_lower.contains("reject") || id_lower.contains("cancel") || id_lower.contains("deny") {
+        return false;
+    }
+    kind_lower == "allow_always"
+        || id_lower.starts_with("proceed_always")
+        || id_lower.contains("always")
+}
+
+fn is_root_or_wildcard_path(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`');
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.contains('*') || trimmed.contains('?') {
+        return true;
+    }
+    let resolved = crate::commands::session_diff::normalize_file_uri_or_path(trimmed)
+        .unwrap_or_else(|| trimmed.to_string());
+    let norm = resolved.replace('\\', "/");
+    let no_trail = norm.trim_end_matches('/');
+    // '/', '\\', 'C:', 'C:/', '~', '.' alone
+    norm == "/"
+        || no_trail.is_empty()
+        || no_trail == "~"
+        || (no_trail.len() == 2 && no_trail.as_bytes()[0].is_ascii_alphabetic() && no_trail.as_bytes()[1] == b':')
+}
+
+fn is_mutating_or_exec_tool(tool_name: &str, kind: Option<&str>) -> bool {
+    let name_lower = tool_name.to_lowercase();
+    matches!(kind, Some("edit") | Some("delete") | Some("execute"))
+        || [
+            "write",
+            "edit",
+            "replace",
+            "patch",
+            "create",
+            "delete",
+            "remove",
+            "run_command",
+            "execute",
+            "shell",
+            "bash",
+            "powershell",
+            "terminal",
+        ]
+        .iter()
+        .any(|kw| name_lower.contains(kw))
+}
+
+fn extract_shell_command_param(parameters: &Value) -> Option<&str> {
+    let obj = parameters.as_object()?;
+    for key in ["CommandLine", "commandLine", "command", "cmd", "script"] {
+        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+            return Some(s);
+        }
+    }
+    None
+}
+
+fn has_malformed_or_wildcard_command(parameters: &Value) -> bool {
+    let Some(cmd_raw) = extract_shell_command_param(parameters) else {
+        return false;
+    };
+    let trimmed = cmd_raw.trim();
+    if trimmed.is_empty() || trimmed == "*" || trimmed == "**" || trimmed == "?" {
+        return true;
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    // Wildcard prefix/catch-all patterns like `git *`, `npm *`, `sh * *`
+    tokens.iter().any(|t| matches!(*t, "*" | "**" | "?"))
+}
+
+/// Returns `true` when persistent `"Always allow"` grants must be disallowed for this prompt
+/// (escalations, `force_ask`, sensitive/root/wildcard paths, wildcard shell rules, or `AskQuestion`).
+pub fn permission_restricts_persistent_grants(ctx: &AutoEditCheck<'_>) -> bool {
+    if ctx.is_ask_question
+        || auto_review_requires_escalation(ctx.auto_review)
+        || reason_signals_escalation(ctx.reason)
+    {
+        return true;
+    }
+    let paths = extract_permission_target_paths(ctx.locations, ctx.parameters, ctx.content);
+    if paths
+        .iter()
+        .any(|p| is_sensitive_workspace_or_config_path(p) || is_root_or_wildcard_path(p))
+    {
+        return true;
+    }
+    let is_exec = matches!(ctx.kind, Some("execute"))
+        || ["run_command", "execute", "shell", "bash", "powershell", "terminal"]
+            .iter()
+            .any(|kw| ctx.tool_name.to_lowercase().contains(kw));
+    if is_exec && has_malformed_or_wildcard_command(ctx.parameters) {
+        return true;
+    }
+    false
+}
+
+/// Strips unsafe persistent `"Always allow"` options from an ACP permission prompt,
+/// also rejecting `read_file`-scoped persistent options when the tool performs writes/executions,
+/// while ensuring at least one one-time `"Allow once"` option remains when needed.
+pub fn filter_permission_options_for_request(
+    options: Vec<PermissionOption>,
+    ctx: &AutoEditCheck<'_>,
+) -> (Vec<PermissionOption>, bool) {
+    let restrict_all_persistent = permission_restricts_persistent_grants(ctx);
+    let is_write_or_exec = is_mutating_or_exec_tool(ctx.tool_name, ctx.kind);
+    let mut stripped_any = false;
+    let mut filtered = Vec::with_capacity(options.len());
+
+    for opt in options {
+        if is_persistent_allow_option(&opt) {
+            let opt_lower = format!("{} {}", opt.option_id, opt.name).to_lowercase();
+            let read_scoped_on_write = is_write_or_exec
+                && (opt_lower.contains("read_file") || opt_lower.contains("allow reading"));
+            if restrict_all_persistent || read_scoped_on_write {
+                stripped_any = true;
+                continue;
+            }
+        }
+        filtered.push(opt);
+    }
+
+    if stripped_any
+        && !filtered
+            .iter()
+            .any(|o| !is_persistent_allow_option(o) && (o.kind.contains("allow") || o.option_id.starts_with("proceed_")))
+    {
+        filtered.insert(
+            0,
+            PermissionOption {
+                option_id: "proceed_once".to_string(),
+                name: "Allow once".to_string(),
+                kind: "allow_once".to_string(),
+            },
+        );
+    }
+
+    (filtered, stripped_any)
+}
 
 /// Builds the official ACP permission response JSON matching Gemini CLI's Zod schema.
 /// When allowed: outcome is "selected" with a valid ToolConfirmationOutcome ("proceed_once", "proceed_always", etc.)
@@ -357,9 +623,9 @@ pub fn build_permission_response_with_answer(
                 if opts.iter().any(|o| o.option_id == oid) {
                     oid
                 } else {
+                    // When stored_options were explicitly filtered/stored, never accept an unlisted proceed_always* id
                     match oid.as_str() {
-                        "proceed_once" | "proceed_always" | "proceed_always_and_save"
-                        | "proceed_always_server" | "proceed_always_tool" => oid,
+                        "proceed_once" => oid,
                         _ => opts.iter()
                             .find(|o| o.kind.contains("allow") || o.option_id.contains("allow") || o.option_id.contains("proceed"))
                             .map(|o| o.option_id.clone())

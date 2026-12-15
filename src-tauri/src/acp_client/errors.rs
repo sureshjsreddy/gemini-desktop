@@ -163,6 +163,22 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_url,
             can_select_another_model: true,
         }
+    } else if lower.contains("zero duration")
+        || lower.contains("unsupported media")
+        || lower.contains("invalid media")
+        || (lower.contains("attachment") && lower.contains("limit"))
+    {
+        AcpErrorClassification {
+            category: "generic".to_string(),
+            headline: format!(
+                "Media attachment rejected: {} (check format support, duration, and inline size limits)",
+                combined
+            ),
+            details: String::new(),
+            action_url,
+            action_label: None,
+            can_select_another_model: true,
+        }
     } else {
         AcpErrorClassification {
             category: "generic".to_string(),

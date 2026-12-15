@@ -3,7 +3,7 @@ type: product_feature
 title: "Visual Studio Git Changes Tool Window, Staging & AI Conventional Commits Standard"
 domain: product
 status: approved
-version: 1.7.0
+version: 1.8.0
 authority:
   level: official
   confidence: high
@@ -24,7 +24,7 @@ do:
   - "Run `git` via shared `run_git_command_with_envs` (`hide_window` `CREATE_NO_WINDOW`, `GIT_TERMINAL_PROMPT=0` on remote ops) and shared `is_file_tracked_by_git`; consolidate `git_get_status` via `git status --porcelain=v1 --branch -uall` (`parse_porcelain_branch_line`), resolving monorepo root via `git rev-parse --show-toplevel` (normalizing MSYS2 Windows paths)."
   - "Reject `..` traversal segments in `git_undo_change` before deleting untracked files/directories, surface actionable errors for `git_not_found`, `dubious_ownership` (`git_trust_repository`), and non-git folders (`git_init_repo`), and require confirmation before destructive undo actions."
   - "Enforce staged-priority commits (`git commit -m` if staged > 0 else `git commit -a -m`), auto-fallback `git push -u origin <branch>` on missing upstream, and refresh status via `SolutionExplorer.svelte` (single source of truth)."
-  - "Generate Conventional Commit messages via active engine adapter (`generate_commit_message_with_llm_for_engine`) with local heuristic fallback."
+  - "Generate Conventional Commit messages via active engine adapter (`generate_commit_message_with_llm_for_engine`) with local heuristic fallback, sanitizing output via shared `commands::strip_ansi_and_control_chars` (`clean_commit_output`) and counting hunk-aware `--`/`++` lines in `count_unified_diff_changes`."
 
 dont:
   - "Do not add `libgit2`/native C Git bindings, run `git` without `GIT_TERMINAL_PROMPT=0` on push/pull, or duplicate disconnected `gitStatus` state."

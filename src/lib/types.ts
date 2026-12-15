@@ -30,6 +30,7 @@ export interface Message {
   content: string;
   tool_calls_json?: string;
   token_count: number;
+  acp_message_id?: string | null;
   created_at: string;
 }
 
@@ -212,6 +213,7 @@ export interface SessionStreamState {
   steeringHints?: string[];
   isSteering?: boolean;
   started_at?: number;
+  acpMessageId?: string;
   contextUsage?: ContextUsageStats;
   queuedPrompts?: QueuedPromptItem[];
 }
@@ -451,6 +453,12 @@ export interface GitStatusResult {
   error_message?: string;
 }
 
+export interface AgyPermissionsConfig {
+  allow: string[];
+  deny: string[];
+  ask: string[];
+}
+
 export interface GlobalCliSettings {
   filePath: string;
   chatCompression: ChatCompressionConfig;
@@ -462,6 +470,8 @@ export interface GlobalCliSettings {
   agyAgentMode?: string;
   showThinking?: boolean;
   orchestrator?: Record<string, any> | null;
+  usageIndicators?: string[] | null;
+  permissions?: AgyPermissionsConfig | null;
   agyAutoCompactOverride?: string;
   agyDisableEmbeddedRipgrep?: boolean;
 }
@@ -476,6 +486,8 @@ export interface SaveGlobalCliSettingsPayload {
   agyAgentMode?: string;
   showThinking?: boolean;
   orchestrator?: Record<string, any> | null;
+  usageIndicators?: string[] | null;
+  permissions?: AgyPermissionsConfig | null;
   agyAutoCompactOverride?: string;
   agyDisableEmbeddedRipgrep?: boolean;
 }
@@ -491,9 +503,17 @@ export interface AgyPluginValidationResult {
   rawOutput: string;
 }
 
+export interface AcpAuthMethod {
+  id: string;
+  name: string;
+  description?: string | null;
+}
+
 export interface AgentCapabilitiesState {
   supportsResume: boolean;
   supportsClose?: boolean;
+  supportsLoad?: boolean;
+  supportsList?: boolean;
   supportsFork?: boolean;
   supportsImage: boolean;
   supportsAudio?: boolean;
@@ -501,6 +521,10 @@ export interface AgentCapabilitiesState {
   supportsAdditionalDirs: boolean;
   supportsSystemPromptAppend: boolean;
   supportsAutoReview?: boolean;
+  supportsAuthLogout?: boolean;
+  agentName?: string | null;
+  agentVersion?: string | null;
+  authMethods?: AcpAuthMethod[];
 }
 
 export interface ContinuationResult {
@@ -649,7 +673,8 @@ export interface AgyUsageBucket {
   name: string;
   description: string;
   window: string;
-  remainingFraction: number;
+  remainingFraction?: number | null;
+  remainingAmount?: number | null;
   resetTime?: string | null;
 }
 
@@ -665,6 +690,12 @@ export interface AgyUsageReport {
   groups: AgyUsageGroup[];
   error?: string | null;
   fetchedAt: string;
+}
+
+export interface AgyLoginStatus {
+  signedIn: boolean;
+  summary: string;
+  rawOutput: string;
 }
 
 export interface AgyConversationItem {
@@ -692,6 +723,14 @@ export interface AgyAgentPersona {
   name: string;
   description?: string | null;
   source: string;
+  scope?: string | null;
+  filePath?: string | null;
+  model?: string | null;
+  tools?: string[];
+  subagent?: boolean | null;
+  mainAgent?: boolean | null;
+  commandExecutionPolicy?: string | null;
+  body?: string | null;
 }
 
 

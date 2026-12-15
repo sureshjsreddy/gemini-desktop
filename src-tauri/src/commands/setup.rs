@@ -42,7 +42,8 @@ pub struct AgyUsageBucket {
     pub name: String,
     pub description: String,
     pub window: String,
-    pub remaining_fraction: f64,
+    pub remaining_fraction: Option<f64>,
+    pub remaining_amount: Option<f64>,
     pub reset_time: Option<String>,
 }
 
@@ -688,8 +689,41 @@ pub struct CliModelDiscoveryResult {
     pub cli_version: Option<String>,
 }
 
+/// Applies Antigravity CLI auth and GCP/Vertex environment variables from saved configuration.
+fn apply_agy_auth_envs(cmd: &mut std::process::Command, cfg: &GeminiAuthConfig) {
+    if cfg.agy_adc_auth == Some(true) {
+        cmd.env("AGY_ADC_AUTH", "true");
+    }
+    if cfg.auth_mode == "vertex_ai" {
+        if let Some(proj) = resolve_effective_google_cloud_project(cfg.google_cloud_project.as_deref()) {
+            cmd.env("GOOGLE_GENAI_USE_VERTEXAI", "true");
+            cmd.env("GOOGLE_CLOUD_PROJECT", proj);
+        }
+        if let Some(ref loc) = cfg.google_cloud_location {
+            let trimmed = loc.trim();
+            if !trimmed.is_empty() {
+                cmd.env("GOOGLE_CLOUD_LOCATION", trimmed);
+            }
+        }
+        if let Some(ref creds) = cfg.google_app_credentials {
+            let trimmed = creds.trim();
+            if !trimmed.is_empty() {
+                cmd.env("GOOGLE_APPLICATION_CREDENTIALS", trimmed);
+            }
+        }
+    } else if let Some(ref key) = cfg.api_key {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            cmd.env("GEMINI_API_KEY", trimmed);
+        }
+    }
+}
+
+pub use crate::commands::strip_ansi_and_control_chars;
+
 pub fn parse_cli_models_json(stdout: &str) -> Vec<CliModelInfo> {
-    let trimmed = stdout.trim();
+    let stripped = strip_ansi_and_control_chars(stdout);
+    let trimmed = stripped.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
@@ -842,9 +876,15 @@ pub async fn discover_gemini_models(
         };
 
         let cli_version = get_cli_binary_version(&bin);
+        let effective_config = get_gemini_auth_config(state.clone()).await.ok();
 
         return tokio::task::spawn_blocking(move || {
             let mut cmd = crate::process_manager::ProcessSupervisor::build_cli_command(&bin, &["models"]);
+            cmd.current_dir(crate::process_manager::ProcessSupervisor::fallback_safe_dir());
+            cmd.env("CI", "true");
+            if let Some(ref cfg) = effective_config {
+                apply_agy_auth_envs(&mut cmd, cfg);
+            }
 
             cmd.stdout(std::process::Stdio::piped());
             cmd.stderr(std::process::Stdio::piped());
@@ -1707,31 +1747,7 @@ pub async fn test_agy_cli(
             cmd.env("CI", "true");
             if inject_auth {
                 if let Some(ref cfg) = effective_config {
-                    if cfg.agy_adc_auth == Some(true) {
-                        cmd.env("AGY_ADC_AUTH", "true");
-                    }
-                    if cfg.auth_mode == "vertex_ai" {
-                        if let Some(ref proj) = cfg.google_cloud_project {
-                            if !proj.trim().is_empty() {
-                                cmd.env("GOOGLE_GENAI_USE_VERTEXAI", "true");
-                                cmd.env("GOOGLE_CLOUD_PROJECT", proj.trim());
-                            }
-                        }
-                        if let Some(ref loc) = cfg.google_cloud_location {
-                            if !loc.trim().is_empty() {
-                                cmd.env("GOOGLE_CLOUD_LOCATION", loc.trim());
-                            }
-                        }
-                        if let Some(ref creds) = cfg.google_app_credentials {
-                            if !creds.trim().is_empty() {
-                                cmd.env("GOOGLE_APPLICATION_CREDENTIALS", creds.trim());
-                            }
-                        }
-                    } else if let Some(ref key) = cfg.api_key {
-                        if !key.trim().is_empty() {
-                            cmd.env("GEMINI_API_KEY", key.trim());
-                        }
-                    }
+                    apply_agy_auth_envs(&mut cmd, cfg);
                 }
             }
             cmd.output()
@@ -1918,8 +1934,12 @@ pub fn parse_agy_usage_json(stdout: &str, stderr: &str, exit_success: bool) -> A
                             .get("remaining_fraction")
                             .or_else(|| b.get("remainingFraction"))
                             .and_then(|v| v.as_f64())
-                            .map(|f| f.clamp(0.0, 1.0))
-                            .unwrap_or(0.0);
+                            .map(|f| f.clamp(0.0, 1.0));
+                        let remaining_amount = b
+                            .get("remaining_amount")
+                            .or_else(|| b.get("remainingAmount"))
+                            .and_then(|v| v.as_f64())
+                            .map(|n| n.max(0.0));
                         let reset_time = b
                             .get("reset_time")
                             .or_else(|| b.get("resetTime"))
@@ -1933,6 +1953,7 @@ pub fn parse_agy_usage_json(stdout: &str, stderr: &str, exit_success: bool) -> A
                             description: desc,
                             window,
                             remaining_fraction,
+                            remaining_amount,
                             reset_time,
                         });
                     }
@@ -1997,30 +2018,7 @@ pub async fn get_agy_usage(state: State<'_, AppState>) -> Result<AgyUsageReport,
         cmd.current_dir(crate::process_manager::ProcessSupervisor::fallback_safe_dir());
         cmd.env("CI", "true");
         if let Some(ref cfg) = effective_config {
-            if cfg.agy_adc_auth == Some(true) {
-                cmd.env("AGY_ADC_AUTH", "true");
-            }
-            if cfg.auth_mode == "vertex_ai" {
-                if let Some(ref proj) = cfg.google_cloud_project {
-                    if !proj.trim().is_empty() {
-                        cmd.env("GOOGLE_CLOUD_PROJECT", proj.trim());
-                    }
-                }
-                if let Some(ref loc) = cfg.google_cloud_location {
-                    if !loc.trim().is_empty() {
-                        cmd.env("GOOGLE_CLOUD_LOCATION", loc.trim());
-                    }
-                }
-                if let Some(ref creds) = cfg.google_app_credentials {
-                    if !creds.trim().is_empty() {
-                        cmd.env("GOOGLE_APPLICATION_CREDENTIALS", creds.trim());
-                    }
-                }
-            } else if let Some(ref key) = cfg.api_key {
-                if !key.trim().is_empty() {
-                    cmd.env("GEMINI_API_KEY", key.trim());
-                }
-            }
+            apply_agy_auth_envs(&mut cmd, cfg);
         }
 
         match cmd.output() {
@@ -2042,33 +2040,181 @@ pub async fn get_agy_usage(state: State<'_, AppState>) -> Result<AgyUsageReport,
     .map_err(|e| e.to_string())?
 }
 
-/// Launches Antigravity CLI's interactive authentication flow (`agy acp --login`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyLoginStatus {
+    pub signed_in: bool,
+    pub summary: String,
+    pub raw_output: String,
+}
+
+pub fn parse_agy_login_status_output(stdout: &str, stderr: &str, exit_success: bool) -> AgyLoginStatus {
+    let clean_out = strip_ansi_and_control_chars(stdout).trim().to_string();
+    let clean_err = strip_ansi_and_control_chars(stderr).trim().to_string();
+    let combined = if !clean_out.is_empty() && !clean_err.is_empty() {
+        format!("{}\n{}", clean_out, clean_err)
+    } else if !clean_out.is_empty() {
+        clean_out.clone()
+    } else {
+        clean_err.clone()
+    };
+    let lower = combined.to_lowercase();
+    let signed_in = exit_success
+        && !lower.contains("not signed in")
+        && !lower.contains("not logged in")
+        && !lower.contains("signed out");
+    let first_line = combined
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_string();
+    let summary = if !first_line.is_empty() {
+        first_line
+    } else if signed_in {
+        "Signed in to Antigravity CLI".to_string()
+    } else {
+        "Not signed in".to_string()
+    };
+
+    AgyLoginStatus {
+        signed_in,
+        summary,
+        raw_output: combined,
+    }
+}
+
 #[tauri::command]
-pub async fn launch_agy_login() -> Result<CliInstallResult, String> {
+pub async fn get_agy_login_status() -> Result<AgyLoginStatus, String> {
+    tokio::task::spawn_blocking(|| {
+        let bin = match crate::process_manager::find_agy_executable() {
+            Some(p) => p,
+            None => {
+                return Ok(AgyLoginStatus {
+                    signed_in: false,
+                    summary: "Antigravity CLI (agy) executable not found on PATH.".to_string(),
+                    raw_output: String::new(),
+                });
+            }
+        };
+
+        let mut cmd = crate::process_manager::ProcessSupervisor::build_cli_command(&bin, &["login", "--status"]);
+        cmd.current_dir(crate::process_manager::ProcessSupervisor::fallback_safe_dir());
+        cmd.env("CI", "true");
+        match cmd.output() {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                Ok(parse_agy_login_status_output(&stdout, &stderr, out.status.success()))
+            }
+            Err(e) => Err(format!("Failed to run agy login --status: {}", e)),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Launches Antigravity CLI's top-level authentication flow (`agy login [--no-browser]`).
+#[tauri::command]
+pub async fn launch_agy_login(no_browser: Option<bool>) -> Result<CliInstallResult, String> {
     let bin = crate::process_manager::find_agy_executable()
         .ok_or_else(|| "Antigravity CLI (agy) executable not found on PATH.".to_string())?;
     let path_str = bin.to_string_lossy().to_string();
     let ver = get_cli_binary_version(&bin);
+    let safe_dir = crate::process_manager::ProcessSupervisor::fallback_safe_dir();
+    let use_no_browser = no_browser.unwrap_or(false);
 
     #[cfg(target_os = "windows")]
     {
-        Command::new("cmd.exe")
-            .args(["/c", "start", "Antigravity CLI Login", &path_str, "acp", "--login"])
+        let mut cmd = Command::new("cmd.exe");
+        cmd.current_dir(&safe_dir);
+        let mut args = vec!["/c", "start", "Antigravity CLI Login", &path_str, "login"];
+        if use_no_browser {
+            args.push("--no-browser");
+        }
+        cmd.args(&args)
             .spawn()
-            .map_err(|e| format!("Failed to launch agy acp --login: {}", e))?;
+            .map_err(|e| format!("Failed to launch agy login: {}", e))?;
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        Command::new(&path_str)
-            .args(["acp", "--login"])
-            .spawn()
-            .map_err(|e| format!("Failed to launch agy acp --login: {}", e))?;
+        let mut cmd = Command::new(&path_str);
+        cmd.current_dir(&safe_dir);
+        cmd.arg("login");
+        if use_no_browser {
+            cmd.arg("--no-browser");
+        }
+        cmd.spawn()
+            .map_err(|e| format!("Failed to launch agy login: {}", e))?;
+    }
+
+    let flag_hint = if use_no_browser { " --no-browser" } else { "" };
+    Ok(CliInstallResult {
+        success: true,
+        message: format!(
+            "Opened Antigravity CLI sign-in window (`agy login{}`). Complete authentication, then refresh status or run Diagnostics.",
+            flag_hint
+        ),
+        installed_path: Some(path_str),
+        version: ver,
+    })
+}
+
+/// Signs out of Antigravity CLI (`agy logout`) and clears any active `agy` ACP session state.
+#[tauri::command]
+pub async fn logout_agy(state: State<'_, AppState>) -> Result<CliInstallResult, String> {
+    let bin = crate::process_manager::find_agy_executable()
+        .ok_or_else(|| "Antigravity CLI (agy) executable not found on PATH.".to_string())?;
+    let path_str = bin.to_string_lossy().to_string();
+    let ver = get_cli_binary_version(&bin);
+    let bin_clone = bin.clone();
+
+    let (exit_success, combined_out) = tokio::task::spawn_blocking(move || {
+        let mut cmd = crate::process_manager::ProcessSupervisor::build_cli_command(&bin_clone, &["logout"]);
+        cmd.current_dir(crate::process_manager::ProcessSupervisor::fallback_safe_dir());
+        cmd.env("CI", "true");
+        let out = cmd.output().map_err(|e| format!("Failed to run agy logout: {}", e))?;
+        let stdout = strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stdout)).trim().to_string();
+        let stderr = strip_ansi_and_control_chars(&String::from_utf8_lossy(&out.stderr)).trim().to_string();
+        let text = if !stdout.is_empty() && !stderr.is_empty() {
+            format!("{}\n{}", stdout, stderr)
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            stderr
+        };
+        Ok::<(bool, String), String>((out.status.success(), text))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Ensure active agy ACP session/MCP caches are recycled cleanly on logout
+    let active_engine = state
+        .db
+        .get_setting("active_cli_engine")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "gemini".to_string());
+    if active_engine.eq_ignore_ascii_case("agy") {
+        let mut ws_guard = state.active_process_workspace.lock().await;
+        let mut child_guard = state.active_child.lock().await;
+        if let Some(old_child) = child_guard.take() {
+            crate::process_manager::ProcessSupervisor::terminate_child(old_child);
+        }
+        *ws_guard = None;
+        state.acp_session.clear_sessions();
     }
 
     Ok(CliInstallResult {
-        success: true,
-        message: "Opened Antigravity CLI sign-in window (`agy acp --login`). Complete authentication, then test connection or discover models.".to_string(),
+        success: exit_success,
+        message: if !combined_out.is_empty() {
+            combined_out
+        } else if exit_success {
+            "Signed out of Antigravity CLI and cleared active session credentials.".to_string()
+        } else {
+            "Antigravity CLI sign-out failed.".to_string()
+        },
         installed_path: Some(path_str),
         version: ver,
     })
@@ -2738,7 +2884,53 @@ mod tests {
         assert_eq!(report.groups.len(), 1);
         assert_eq!(report.groups[0].buckets.len(), 2);
         assert_eq!(report.groups[0].buckets[0].window, "weekly");
-        assert!((report.groups[0].buckets[1].remaining_fraction - 0.85).abs() < 1e-6);
+        assert!((report.groups[0].buckets[1].remaining_fraction.unwrap() - 0.85).abs() < 1e-6);
+        assert_eq!(report.groups[0].buckets[1].remaining_amount, None);
+
+        // Count-based remaining_amount and omitted remaining_fraction (agy 1.5.28 / 1.5.29),
+        // plus informational group with empty buckets (agy 1.5.30)
+        let counted_and_info_json = r#"{
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "description": "Shared Workspace Pool",
+                    "groups": [
+                        {
+                            "name": "Counted Credits",
+                            "description": "Prepaid balance",
+                            "buckets": [
+                                {
+                                    "id": "credits-count",
+                                    "name": "Remaining Requests",
+                                    "window": "monthly",
+                                    "remaining_amount": 42
+                                },
+                                {
+                                    "id": "unavailable-bucket",
+                                    "name": "Unknown Metric",
+                                    "window": "daily"
+                                }
+                            ]
+                        },
+                        {
+                            "name": "Shared Enterprise Group",
+                            "description": "Managed by workspace tier",
+                            "buckets": []
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let counted_report = parse_agy_usage_json(counted_and_info_json, "", true);
+        assert!(counted_report.success);
+        assert_eq!(counted_report.description.as_deref(), Some("Shared Workspace Pool"));
+        assert_eq!(counted_report.groups.len(), 2);
+        assert_eq!(counted_report.groups[0].buckets[0].remaining_fraction, None);
+        assert_eq!(counted_report.groups[0].buckets[0].remaining_amount, Some(42.0));
+        assert_eq!(counted_report.groups[0].buckets[1].remaining_fraction, None);
+        assert_eq!(counted_report.groups[0].buckets[1].remaining_amount, None);
+        assert!(counted_report.groups[1].buckets.is_empty());
 
         let empty_json = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}"#;
         let empty_report = parse_agy_usage_json(empty_json, "", true);
@@ -2816,5 +3008,19 @@ mod tests {
         assert_eq!(parsed_json.len(), 1);
         assert_eq!(parsed_json[0].input_token_limit, Some(131072));
         assert_eq!(parsed_json[0].output_token_limit, None);
+
+        let ansi_models = parse_cli_models_json(
+            "\x1b[2mFetching available models...\x1b[0m\n\x1b[36mgemini-4-hydrogen-high\x1b[0m\tGemini 4 Hydrogen (High)\n",
+        );
+        assert_eq!(ansi_models.len(), 1);
+        assert_eq!(ansi_models[0].id, "gemini-4-hydrogen-high");
+
+        let logged_in = parse_agy_login_status_output("Signed in as user@example.com (Google OAuth).\n", "", true);
+        assert!(logged_in.signed_in);
+        assert!(logged_in.summary.contains("user@example.com"));
+
+        let logged_out = parse_agy_login_status_output("Not signed in.\n", "", false);
+        assert!(!logged_out.signed_in);
+        assert_eq!(logged_out.summary, "Not signed in.");
     }
 }

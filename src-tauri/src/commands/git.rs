@@ -1193,17 +1193,11 @@ pub async fn git_get_file_diff(
                 if trimmed.is_empty() {
                     diff_text = "No substantive code changes detected.\nOnly whitespace, indentation, or line-ending (CRLF/LF) differences exist between this file and the Git baseline.".to_string();
                 } else {
-                    for line in stdout_str.lines() {
-                        if line.starts_with("deleted file mode") {
-                            is_deleted = true;
-                        } else if line.starts_with("new file mode") {
-                            is_new = true;
-                        } else if line.starts_with('+') && !line.starts_with("+++") {
-                            additions += 1;
-                        } else if line.starts_with('-') && !line.starts_with("---") {
-                            deletions += 1;
-                        }
-                    }
+                    let (adds, dels, new_flag, deleted_flag) = count_unified_diff_changes(&stdout_str);
+                    additions = adds;
+                    deletions = dels;
+                    is_new = new_flag;
+                    is_deleted = deleted_flag;
                     diff_text = stdout_str.to_string();
                 }
             }
@@ -1439,7 +1433,8 @@ pub fn extract_commit_context(hint: &str) -> (Option<String>, Option<String>, Op
 }
 
 pub fn clean_commit_output(raw: &str) -> String {
-    let mut text = raw.trim();
+    let cleaned = crate::commands::strip_ansi_and_control_chars(raw);
+    let mut text = cleaned.trim();
     if text.starts_with("```") {
         if let Some(first_newline) = text.find('\n') {
             text = text[first_newline + 1..].trim();
@@ -2430,4 +2425,135 @@ mod tests {
             Some((None, 0, 0))
         );
     }
+
+    #[test]
+    fn test_count_unified_diff_changes_preserves_double_prefix_lines() {
+        let diff = "\
+diff --git a/query.sql b/query.sql
+index 111..222 100644
+--- a/query.sql
++++ b/query.sql
+@@ -1,3 +1,3 @@
+--- old sql comment
+---flag-removed
++++added-with-plus
++++ new sql comment
+ keep line
+";
+        let (adds, dels, is_new, is_deleted) = count_unified_diff_changes(diff);
+        assert_eq!(adds, 2);
+        assert_eq!(dels, 2);
+        assert!(!is_new);
+        assert!(!is_deleted);
+    }
+}
+
+/// Counts added/deleted lines and mode flags in a unified diff while treating
+/// hunk body lines starting with `--` or `++` (`---...` / `+++...`) as real changes.
+pub fn count_unified_diff_changes(diff_str: &str) -> (usize, usize, bool, bool) {
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    let mut is_new = false;
+    let mut is_deleted = false;
+    let mut in_hunk = false;
+    let mut at_file_header = true;
+    let mut old_remaining: Option<usize> = Some(0);
+    let mut new_remaining: Option<usize> = Some(0);
+
+    let parse_count = |spec: &str| -> usize {
+        if let Some((_, count_str)) = spec.split_once(',') {
+            count_str.parse::<usize>().unwrap_or(1)
+        } else {
+            1
+        }
+    };
+
+    for line in diff_str.lines() {
+        if line.starts_with("diff --git") {
+            in_hunk = false;
+            at_file_header = true;
+            old_remaining = Some(0);
+            new_remaining = Some(0);
+            continue;
+        }
+        if line.starts_with("\\ No newline at end of file") {
+            continue;
+        }
+
+        let in_active_hunk = in_hunk
+            && (old_remaining.is_none_or(|r| r > 0) || new_remaining.is_none_or(|r| r > 0));
+        if !in_active_hunk {
+            if line.starts_with("deleted file mode") {
+                is_deleted = true;
+                at_file_header = true;
+                in_hunk = false;
+                continue;
+            }
+            if line.starts_with("new file mode") {
+                is_new = true;
+                at_file_header = true;
+                in_hunk = false;
+                continue;
+            }
+            if line.starts_with("index ")
+                || line.starts_with("similarity index")
+                || line.starts_with("rename from")
+                || line.starts_with("rename to")
+            {
+                at_file_header = true;
+                in_hunk = false;
+                continue;
+            }
+            if (line == "---" || line.starts_with("--- ")) && (at_file_header || in_hunk) {
+                at_file_header = true;
+                in_hunk = false;
+                continue;
+            }
+            if (line == "+++" || line.starts_with("+++ ")) && at_file_header {
+                at_file_header = false;
+                continue;
+            }
+        }
+
+        if let Some(after_at) = line.strip_prefix("@@ -") {
+            if let Some(end_idx) = after_at.find(" @@") {
+                let range_part = &after_at[..end_idx];
+                if let Some((old_spec, new_spec)) = range_part.split_once(" +") {
+                    old_remaining = Some(parse_count(old_spec));
+                    new_remaining = Some(parse_count(new_spec));
+                } else {
+                    old_remaining = None;
+                    new_remaining = None;
+                }
+            } else {
+                old_remaining = None;
+                new_remaining = None;
+            }
+            in_hunk = true;
+            at_file_header = false;
+            continue;
+        }
+
+        at_file_header = false;
+        if line.starts_with('+') {
+            additions += 1;
+            if let Some(ref mut r) = new_remaining {
+                *r = r.saturating_sub(1);
+            }
+        } else if line.starts_with('-') {
+            deletions += 1;
+            if let Some(ref mut r) = old_remaining {
+                *r = r.saturating_sub(1);
+            }
+        } else if line.starts_with(' ') {
+            if let Some(ref mut r) = old_remaining {
+                *r = r.saturating_sub(1);
+            }
+            if let Some(ref mut r) = new_remaining {
+                *r = r.saturating_sub(1);
+            }
+        }
+    }
+
+    (additions, deletions, is_new, is_deleted)
 }

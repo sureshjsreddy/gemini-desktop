@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.18.0] - 2026-12-15
+
+### Added
+- **Agents & Custom Personas (`/agents`) Studio + Subagent Timeline Cards (`AgentsModal.svelte`, `workspace.rs`, `toolSteps.ts`, `ToolCallNode.svelte`, `ToolCallGroup.svelte`, `acp_client/tools.rs`)**:
+  - Added **Agents & Custom Personas (`/agents`)** modal (`modalManager.open("agents")`), Sidebar/Command Palette entry points, and Workspace Settings shortcut to browse, search, filter by scope (`workspace`, `global`, `plugin`, `cli`), and switch active workspace `--agent` personas (triggering an idle ACP session reset on switch), plus a YAML/Markdown editor with starter presets (`Code Auditor`, `Test Verifier`, `Docs Researcher`) and Tauri CRUD commands (`save_custom_agent_definition`, `delete_custom_agent_definition`, `open_agents_directory`).
+  - Expanded `collect_local_agent_personas` and `parse_agent_markdown_metadata` to scan `~/.gemini/config/agents/`, `<name>/agent.md` nested folders, and `.agents/agents.json` / `~/.gemini/config/agents.json` manifests while parsing `tools`, `model`, `subagent`, `mainAgent`, `commandExecutionPolicy`, and prompt bodies.
+  - Added `"subagent"` classification (`extractSubagentMeta`), human-friendly titles (`resolve_human_friendly_tool_title`), indigo `Bot` cards with `swarm` / `TypeName` / `Workspace` / `Model` pills and **Delegated Prompt / Swarm Brief** previews in `ToolCallNode.svelte`, and a `Subagents (N)` filter pill & impact chip in `ToolCallGroup.svelte`.
+- **Antigravity CLI (`agy`) v1.5.26–v1.5.31 Protocol, Auth, Media & Settings Alignment**:
+  - **First-Class `agy login` / `logout_agy` & ACP Runtime Identity (`setup.rs`, `acp_client/types.rs`, `CliSetupModal.svelte`, `lib.rs`)**: Added top-level `launch_agy_login` (`agy login`, optional `--no-browser`), `get_agy_login_status` (`agy login --status`), and `logout_agy` (`agy logout` + clearing active `agy` sessions/children), parsed ACP `agentInfo.{name,version}`, `authMethods`, `loadSession`/`sessionCapabilities.{load,list}`, and `auth.logout` into `AgentCapabilitiesState`, and exposed `get_acp_runtime_info` in Setup Diagnostics.
+  - **Per-Turn ACP `session/fork` (`database.rs`, `commands/db.rs`, `acp_client/mod.rs`, `acpBridge.ts`, `+page.svelte`)**: Added `messages.acp_message_id` SQLite schema migration, `acp-message-id` streaming event capture, and `UpstreamAcpForkTarget::AtMessageId` dispatching `_meta.jetbrains.air.fork.messageId` on mid-conversation forks when supported.
+  - **Multimodal `video/*` Attachments & ISO BMFF Duration Check (`commands/session.rs`, `acp_client/errors.rs`)**: Added `video/*` attachment ingestion (`mp4`, `mov`, `webm`) with an 8 MiB limit, `check_mp4_mov_non_zero_duration` rejecting empty non-fragmented `mvhd` boxes (while permitting fragmented `mvex` streams), and specific ACP `-32602` media rejection error messages.
+  - **ACP `/usage` Passthrough & Structured `agy` Usage/Settings (`setup.rs`, `engineModels.ts`, `ChatPromptComposer.svelte`, `settings.rs`, `CliSettingsModal.svelte`)**: Routed `/usage` straight to ACP on `agy 1.5.31+` or dynamically advertised `usage` (`supportsAcpUsageCommand`) while keeping local `/quota`; extended `AgyUsageBucket` with `remaining_fraction: Option<f64>` and `remaining_amount: Option<f64>` plus informational empty-bucket groups; added structured `usageIndicators` and `permissions` (`allow`, `ask`, `deny`) UI editors; and injected `apply_agy_auth_envs` consistently into `discover_gemini_models` (`agy`), `test_agy_cli`, and `get_agy_usage`.
+  - **Eager MCP Session Metadata (`commands/mcp.rs`, `commands/session.rs`, `commands/db.rs`, `McpModal.svelte`)**: Removed non-standard `eager` fields from ACP `mcpServers` entries and moved eager server names into `_meta.antigravity.eagerMcpServers` via `ActiveMcpSessionBundle` and `build_agy_acp_session_meta` across `session/new`, `session/resume`, and `session/fork`.
+
+### Fixed & Hardened
+- **Windows Path, Symlink & Persistent Permission Hardening (`acp_client/policy.rs`, `acp_client/mod.rs`, `commands/workspace.rs`, `permissionDiffs.ts`, `ToolPermissionCard.svelte`)**:
+  - Added `has_unsafe_windows_path_segment` / `hasUnsafeWindowsPathSegment` blocking NTFS Alternate Data Streams (`:stream`, `:$DATA`), reserved DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), trailing dots/spaces, and loopback admin shares (`localhost\c$`, `file://localhost/c$/...`), and added `canonicalize_best_effort` in `resolve_safe_acp_fs_path` to stop symlink/junction escapes into protected directories or outside the active workspace.
+  - Added `filter_permission_options_for_request` and `restrictsPersistentPermissionGrant` stripping persistent `"Always allow"` (`allow_always` / `proceed_always*`) options on `autoReview` escalations, `Ask`/`force_ask` reasons, sensitive/root/wildcard path targets, wildcard shell commands, `AskQuestion` prompts, and `read_file`-scoped grants on mutating/exec prompts; tightened `build_permission_response_with_answer` to disallow unlisted `proceed_always*` IDs; and surfaced **Sensitive Target** and **One-time only** badges in `ToolPermissionCard.svelte`.
+- **Hunk-Aware Unified Diffs, Two-Slash `file://` URIs & Local `#`/`?`/`%XX` Links (`diffViewer.ts`, `permissionDiffs.ts`, `commands/git.rs`, `commands/session_diff.rs`, `commands/workspace.rs`)**:
+  - Updated unified diff parsing and `count_unified_diff_changes` to track hunk state so deleted `--` lines and added `++` lines are counted accurately.
+  - Added two-slash `file://C:/...` Windows drive normalization in `normalizeLocationUri`, `isSensitivePermissionPath`, and `normalize_file_uri_or_path`; prevented `~backup` false tilde expansion and parent-folder `#`/`?` truncation in `normalize_open_target` & `parse_target_line_col`; and upgraded `percent_decode` to single-pass UTF-8 decoding.
+- **Shared ANSI Stripping, Plugins `@marketplace` Disambiguation, MCP `0o600` & Settings Redaction (`commands/mod.rs`, `setup.rs`, `git.rs`, `plugins.rs`, `PluginsModal.svelte`, `mcp.rs`, `settings.rs`, `CliSettingsModal.svelte`)**:
+  - Consolidated `strip_ansi_and_control_chars` into `commands/mod.rs` and applied it across `check_gemini_env`, `clean_commit_output`, `parse_plugin_validation_output`, plugin ops, and `agy conversations` outputs.
+  - Added `<name>@<marketplace>` disambiguation (`is_safe_plugin_target_identifier`) and explicit error/warning/note count badges in `PluginsModal.svelte`, POSIX `0o600` permissions in `mcp.rs` & `settings.rs` (`save_mcp_config_internal`, `save_global_cli_settings`), and end-to-end `[REDACTED]` masking/preservation for `/sandboxProxy/http/password` in `get_global_cli_settings` / `preserve_redacted_sensitive_cli_settings` with a Raw JSON preview notice banner.
+- **Direct Slash Command Interception (`engineModels.ts`, `ChatPromptComposer.svelte`)**:
+  - Extracted shared `getDirectModalSlashActionIds` / `resolveDirectSubmitSlashCommand` helpers so `/agents` and `/plugins` always open their UI modals directly instead of submitting as plain chat messages.
+
+### Verification & Knowledge Base
+- Expanded `tests/pure-utils.test.mjs` (**18/18** test suites passing, adding `/agents` & `/plugins` slash-command routing, subagent `toolSteps` parsing, hunk diff `--`/`++`, two-slash `file://` URIs, Windows ADS/DOS devices, persistent grant restrictions, and `supportsAcpUsageCommand`) and Rust unit tests across `acp_client/`, `commands/db.rs`, `commands/setup.rs`, `commands/session.rs`, `commands/git.rs`, `commands/mcp.rs`, `commands/plugins.rs`, `commands/settings.rs`, `commands/workspace.rs`, and `commands/mod.rs` (**194/194** passing).
+- Verified `npm run check` (`0` errors, `0` warnings), `akbo validate . -j` (`29/29` units valid), `cargo clippy --no-deps`, and native Windows `npm run tauri build` (`v0.18.0`, `0` Rust compiler warnings).
+- Updated Knowledge Units across `knowledge/architecture/`, `knowledge/development/`, `knowledge/product/`, `knowledge/index.yaml`, and [`README.md`](README.md).
+
+---
+
 ## [0.17.2] - 2026-12-14
 
 ### Changed

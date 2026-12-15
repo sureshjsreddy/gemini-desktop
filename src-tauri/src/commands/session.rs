@@ -71,6 +71,7 @@ struct AcpSessionCreateCtx<'a> {
     active_engine: &'a str,
     ws_path_str: &'a str,
     active_mcp_servers: &'a [serde_json::Value],
+    eager_mcp_servers: &'a [String],
     supports_additional_dirs: bool,
     additional_dirs: Option<&'a str>,
     supports_system_prompt_append: bool,
@@ -100,19 +101,18 @@ async fn create_new_acp_session(
         );
     }
 
-    if ctx.supports_system_prompt_append {
-        if let Some(sys_prompt) = ctx.system_prompt_text {
-            new_session_map.insert(
-                "_meta".to_string(),
-                serde_json::json!({
-                    "antigravity": {
-                        "systemPrompt": {
-                            "append": sys_prompt
-                        }
-                    }
-                }),
-            );
-        }
+    let sys_prompt_opt = if ctx.supports_system_prompt_append {
+        ctx.system_prompt_text
+    } else {
+        None
+    };
+    let eager_list = if ctx.active_engine.eq_ignore_ascii_case("agy") {
+        ctx.eager_mcp_servers
+    } else {
+        &[]
+    };
+    if let Some(meta_val) = crate::commands::mcp::build_agy_acp_session_meta(sys_prompt_opt, eager_list) {
+        new_session_map.insert("_meta".to_string(), meta_val);
     }
 
     let res = state
@@ -302,10 +302,84 @@ pub fn check_image_dimensions_within_limit(
     Ok(dims)
 }
 
+#[cfg(test)]
 fn build_attachment_acp_block(
     att: &PromptAttachment,
     caps: &crate::acp_client::AgentCapabilitiesState,
 ) -> Option<serde_json::Value> {
+    build_attachment_acp_block_checked(att, caps).ok().flatten()
+}
+
+/// Checks ISO BMFF (`video/mp4`, `video/quicktime`) containers for non-fragmented zero-duration tracks (`mvhd` duration == 0 without `mvex`).
+pub fn check_mp4_mov_non_zero_duration(bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("Video file is empty.".to_string());
+    }
+    let mut pos = 0usize;
+    while pos + 8 <= bytes.len() {
+        let raw_size = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
+        let box_type = &bytes[pos + 4..pos + 8];
+        let (box_size, header_len) = if raw_size == 1 {
+            if pos + 16 > bytes.len() {
+                break;
+            }
+            let ext = u64::from_be_bytes([
+                bytes[pos + 8], bytes[pos + 9], bytes[pos + 10], bytes[pos + 11],
+                bytes[pos + 12], bytes[pos + 13], bytes[pos + 14], bytes[pos + 15],
+            ]) as usize;
+            (ext, 16)
+        } else if raw_size == 0 {
+            (bytes.len() - pos, 8)
+        } else {
+            (raw_size, 8)
+        };
+        if box_size < header_len || pos + box_size > bytes.len() {
+            break;
+        }
+        if box_type == b"moov" {
+            let mut inner = pos + header_len;
+            let moov_end = pos + box_size;
+            let mut has_mvex = false;
+            let mut mvhd_duration: Option<u64> = None;
+            while inner + 8 <= moov_end {
+                let c_size = u32::from_be_bytes([bytes[inner], bytes[inner + 1], bytes[inner + 2], bytes[inner + 3]]) as usize;
+                let c_type = &bytes[inner + 4..inner + 8];
+                if c_size < 8 || inner + c_size > moov_end {
+                    break;
+                }
+                if c_type == b"mvex" {
+                    has_mvex = true;
+                } else if c_type == b"mvhd" && c_size >= 28 {
+                    let version = bytes[inner + 8];
+                    if version == 0 {
+                        let dur = u32::from_be_bytes([
+                            bytes[inner + 24], bytes[inner + 25], bytes[inner + 26], bytes[inner + 27],
+                        ]) as u64;
+                        mvhd_duration = Some(dur);
+                    } else if version == 1 && c_size >= 40 {
+                        let dur = u64::from_be_bytes([
+                            bytes[inner + 32], bytes[inner + 33], bytes[inner + 34], bytes[inner + 35],
+                            bytes[inner + 36], bytes[inner + 37], bytes[inner + 38], bytes[inner + 39],
+                        ]);
+                        mvhd_duration = Some(dur);
+                    }
+                }
+                inner += c_size;
+            }
+            if !has_mvex && mvhd_duration == Some(0) {
+                return Err("Video file has zero duration (empty MP4/MOV recording).".to_string());
+            }
+            return Ok(());
+        }
+        pos += box_size;
+    }
+    Ok(())
+}
+
+fn build_attachment_acp_block_checked(
+    att: &PromptAttachment,
+    caps: &crate::acp_client::AgentCapabilitiesState,
+) -> Result<Option<serde_json::Value>, String> {
     let att_path = std::path::PathBuf::from(&att.path);
     let ext = att_path
         .extension()
@@ -339,6 +413,15 @@ fn build_attachment_acp_block(
         _ => None,
     };
 
+    let inferred_video_mime = match ext.as_str() {
+        "mp4" | "m4v" => Some("video/mp4"),
+        "mov" => Some("video/quicktime"),
+        "webm" => Some("video/webm"),
+        "mkv" => Some("video/x-matroska"),
+        "avi" => Some("video/x-msvideo"),
+        _ => None,
+    };
+
     let inferred_text_doc_mime = match ext.as_str() {
         "csv" => Some("text/csv"),
         "tsv" => Some("text/tab-separated-values"),
@@ -361,6 +444,7 @@ fn build_attachment_acp_block(
 
     let mime = explicit_mime.unwrap_or_else(|| {
         inferred_image_mime
+            .or(inferred_video_mime)
             .or(inferred_audio_mime)
             .or(inferred_binary_doc_mime)
             .or(inferred_text_doc_mime)
@@ -368,80 +452,132 @@ fn build_attachment_acp_block(
             .to_string()
     });
 
+    build_attachment_acp_block_with_mime(
+        &att_path,
+        &mime,
+        inferred_text_doc_mime.is_some(),
+        inferred_binary_doc_mime.is_some(),
+        caps,
+    )
+}
+
+fn build_attachment_acp_block_with_mime(
+    att_path: &std::path::Path,
+    mime: &str,
+    is_text_doc: bool,
+    is_binary_doc: bool,
+    caps: &crate::acp_client::AgentCapabilitiesState,
+) -> Result<Option<serde_json::Value>, String> {
     if mime.starts_with("image/") {
         if !caps.supports_image {
-            return None;
+            return Ok(None);
         }
-        let bytes = std::fs::read(&att_path).ok()?;
+        let bytes = std::fs::read(att_path).map_err(|e| format!("Failed to read image {:?}: {}", att_path.file_name().unwrap_or_default(), e))?;
+        if bytes.is_empty() {
+            return Err("Attached image file is empty.".to_string());
+        }
         if bytes.len() > 10 * 1024 * 1024 {
-            return None;
+            return Err("Attached image exceeds the 10 MiB inline attachment limit.".to_string());
         }
-        if check_image_dimensions_within_limit(&bytes, &mime, 32_768).is_err() {
-            return None;
-        }
+        check_image_dimensions_within_limit(&bytes, mime, 32_768)?;
         let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-        return Some(serde_json::json!({
+        return Ok(Some(serde_json::json!({
             "type": "image",
             "data": encoded,
             "mimeType": mime,
-        }));
+        })));
     }
 
     if mime.starts_with("audio/") {
         if !caps.supports_audio {
-            return None;
+            return Ok(None);
         }
-        let bytes = std::fs::read(&att_path).ok()?;
-        if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
-            return None;
+        let bytes = std::fs::read(att_path).map_err(|e| format!("Failed to read audio {:?}: {}", att_path.file_name().unwrap_or_default(), e))?;
+        if bytes.is_empty() {
+            return Err("Attached audio file is empty.".to_string());
+        }
+        if bytes.len() > 10 * 1024 * 1024 {
+            return Err("Attached audio exceeds the 10 MiB inline attachment limit.".to_string());
         }
         let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-        return Some(serde_json::json!({
+        return Ok(Some(serde_json::json!({
             "type": "audio",
             "data": encoded,
             "mimeType": mime,
-        }));
+        })));
     }
 
-    if caps.supports_embedded_context && (inferred_text_doc_mime.is_some() || inferred_binary_doc_mime.is_some()) {
+    let build_file_uri = || -> String {
         let uri_norm = att_path.to_string_lossy().replace('\\', "/");
-        let uri = if uri_norm.starts_with('/') {
+        if uri_norm.starts_with('/') {
             format!("file://{}", uri_norm)
         } else {
             format!("file:///{}", uri_norm)
-        };
-        if inferred_text_doc_mime.is_some() {
-            let meta = std::fs::metadata(&att_path).ok()?;
-            if meta.len() > 512 * 1024 {
-                return None;
+        }
+    };
+
+    if mime.starts_with("video/") {
+        if !caps.supports_embedded_context {
+            return Ok(None);
+        }
+        let bytes = std::fs::read(att_path).map_err(|e| format!("Failed to read video {:?}: {}", att_path.file_name().unwrap_or_default(), e))?;
+        if bytes.is_empty() {
+            return Err("Attached video file is empty.".to_string());
+        }
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err("Attached video exceeds the 8 MiB inline attachment limit.".to_string());
+        }
+        if matches!(mime, "video/mp4" | "video/quicktime") {
+            check_mp4_mov_non_zero_duration(&bytes)?;
+        }
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+        return Ok(Some(serde_json::json!({
+            "type": "resource",
+            "resource": {
+                "uri": build_file_uri(),
+                "mimeType": mime,
+                "blob": encoded,
             }
-            let text = std::fs::read_to_string(&att_path).ok()?;
-            return Some(serde_json::json!({
+        })));
+    }
+
+    if caps.supports_embedded_context && (is_text_doc || is_binary_doc) {
+        let uri = build_file_uri();
+        if is_text_doc {
+            let meta = match std::fs::metadata(att_path) {
+                Ok(m) => m,
+                Err(_) => return Ok(None),
+            };
+            if meta.len() > 512 * 1024 {
+                return Err("Attached text document exceeds the 512 KiB inline limit.".to_string());
+            }
+            let text = std::fs::read_to_string(att_path).map_err(|e| format!("Failed to read text document: {}", e))?;
+            return Ok(Some(serde_json::json!({
                 "type": "resource",
                 "resource": {
                     "uri": uri,
                     "mimeType": mime,
                     "text": text,
                 }
-            }));
+            })));
         } else {
-            let bytes = std::fs::read(&att_path).ok()?;
-            if bytes.is_empty() || bytes.len() > 4 * 1024 * 1024 {
-                return None;
+            let bytes = std::fs::read(att_path).map_err(|e| format!("Failed to read document {:?}: {}", att_path.file_name().unwrap_or_default(), e))?;
+            if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
+                return Err("Attached document is empty or exceeds the 8 MiB inline limit.".to_string());
             }
             let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-            return Some(serde_json::json!({
+            return Ok(Some(serde_json::json!({
                 "type": "resource",
                 "resource": {
                     "uri": uri,
                     "mimeType": mime,
                     "blob": encoded,
                 }
-            }));
+            })));
         }
     }
 
-    None
+    Ok(None)
 }
 
 /// Builds a compact, bounded prior-turn context recap when ACP `session/resume` fails
@@ -506,6 +642,13 @@ pub fn build_resume_fallback_context_prefix(
 }
 
 #[tauri::command]
+pub fn get_acp_runtime_info(
+    state: State<AppState>,
+) -> crate::acp_client::AgentCapabilitiesState {
+    state.acp_session.get_agent_capabilities()
+}
+
+#[tauri::command]
 pub async fn send_prompt(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -531,6 +674,7 @@ pub async fn send_prompt(
         content: prompt.clone(),
         tool_calls_json: None,
         token_count: 0,
+        acp_message_id: None,
         created_at: now.clone(),
     };
     state.db.save_message(user_msg)?;
@@ -612,6 +756,7 @@ pub async fn send_prompt(
                     content: fallback_text.clone(),
                     tool_calls_json: None,
                     token_count: 50,
+                    acp_message_id: None,
                     created_at: Utc::now().to_rfc3339(),
                 };
                 let _ = state.db.save_message(assistant_msg);
@@ -793,6 +938,7 @@ pub async fn send_prompt(
                     content: fallback_text.clone(),
                     tool_calls_json: None,
                     token_count: 50,
+                    acp_message_id: None,
                     created_at: Utc::now().to_rfc3339(),
                 };
                 let _ = state.db.save_message(assistant_msg);
@@ -818,14 +964,15 @@ pub async fn send_prompt(
     let mut acp_session_res_val: Option<serde_json::Value> = None;
 
     // 4. Establish session context & send prompt over ACP (preferring session/resume when supported)
-    let active_mcp_servers = crate::commands::mcp::get_active_mcp_servers_for_session(
+    let mcp_bundle = crate::commands::mcp::get_active_mcp_bundle_for_session(
         ws.as_ref().map(|w| w.path.as_str()),
         &active_engine,
     );
     let session_create_ctx = AcpSessionCreateCtx {
         active_engine: &active_engine,
         ws_path_str: &ws_path_str,
-        active_mcp_servers: &active_mcp_servers,
+        active_mcp_servers: &mcp_bundle.servers,
+        eager_mcp_servers: &mcp_bundle.eager_server_names,
         supports_additional_dirs: caps.supports_additional_dirs,
         additional_dirs: additional_dirs.as_deref(),
         supports_system_prompt_append: engine_desc.capabilities.supports_system_prompt_append
@@ -842,11 +989,16 @@ pub async fn send_prompt(
                 if let Ok(Some(db_session)) = state.db.get_session(&session_id) {
                     if let (Some(saved_acp_id), Some(saved_engine)) = (db_session.acp_session_id, db_session.acp_engine) {
                         if !saved_acp_id.trim().is_empty() && saved_engine == active_engine {
-                            let resume_params = serde_json::json!({
-                                "sessionId": saved_acp_id,
-                                "cwd": ws_path_str,
-                                "mcpServers": active_mcp_servers.clone(),
-                            });
+                            let mut resume_map = serde_json::Map::new();
+                            resume_map.insert("sessionId".to_string(), serde_json::json!(saved_acp_id));
+                            resume_map.insert("cwd".to_string(), serde_json::json!(ws_path_str));
+                            resume_map.insert("mcpServers".to_string(), serde_json::Value::Array(mcp_bundle.servers.clone()));
+                            if active_engine.eq_ignore_ascii_case("agy") {
+                                if let Some(meta_val) = crate::commands::mcp::build_agy_acp_session_meta(None, &mcp_bundle.eager_server_names) {
+                                    resume_map.insert("_meta".to_string(), meta_val);
+                                }
+                            }
+                            let resume_params = serde_json::Value::Object(resume_map);
                             match state.acp_session.send_request_with_response("session/resume", resume_params).await {
                                 Ok(res) => {
                                     let sid = res.get("sessionId")
@@ -967,7 +1119,7 @@ pub async fn send_prompt(
 
     if let Some(att_list) = attachments.as_ref() {
         for att in att_list {
-            if let Some(block) = build_attachment_acp_block(att, &caps) {
+            if let Some(block) = build_attachment_acp_block_checked(att, &caps)? {
                 prompt_blocks.push(block);
             }
         }
@@ -1466,6 +1618,7 @@ pub async fn create_continuation_session(
         token_count: (brief.len() / 4) as i64,
         tool_calls_json: None,
         content: brief,
+        acp_message_id: None,
         created_at: Utc::now().to_rfc3339(),
     };
     state.db.save_message(continuation_message.clone())?;
@@ -1504,6 +1657,7 @@ mod tests {
                 content: "Continuation brief".to_string(),
                 tool_calls_json: None,
                 token_count: 50,
+                acp_message_id: None,
                 created_at: "2026-10-28T12:00:00Z".to_string(),
             },
         };
@@ -1730,6 +1884,7 @@ mod tests {
             content: "Hi,\nCreate a dummy file test3.abc".to_string(),
             tool_calls_json: None,
             token_count: 10,
+            acp_message_id: None,
             created_at: "2026-10-25T10:02:00Z".to_string(),
         };
 
@@ -1746,6 +1901,7 @@ mod tests {
                 }
             ]).to_string()),
             token_count: 20,
+            acp_message_id: None,
             created_at: "2026-10-25T10:02:05Z".to_string(),
         };
 
@@ -1806,6 +1962,7 @@ mod tests {
                 content: "First question about architecture".to_string(),
                 tool_calls_json: None,
                 token_count: 10,
+                acp_message_id: None,
                 created_at: "2026-01-01T00:00:00Z".to_string(),
             },
             Message {
@@ -1815,6 +1972,7 @@ mod tests {
                 content: "Answer explaining Tauri backend".to_string(),
                 tool_calls_json: None,
                 token_count: 20,
+                acp_message_id: None,
                 created_at: "2026-01-01T00:01:00Z".to_string(),
             },
             Message {
@@ -1824,6 +1982,7 @@ mod tests {
                 content: "Current new question".to_string(),
                 tool_calls_json: None,
                 token_count: 5,
+                acp_message_id: None,
                 created_at: "2026-01-01T00:02:00Z".to_string(),
             },
         ];
@@ -1852,6 +2011,7 @@ mod tests {
                 content: "Old turn that should be dropped".to_string(),
                 tool_calls_json: None,
                 token_count: 10,
+                acp_message_id: None,
                 created_at: "2026-01-01T00:00:00Z".to_string(),
             },
             Message {
@@ -1861,6 +2021,7 @@ mod tests {
                 content: "A".repeat(400),
                 tool_calls_json: None,
                 token_count: 100,
+                acp_message_id: None,
                 created_at: "2026-01-01T00:01:00Z".to_string(),
             },
             Message {
@@ -1870,6 +2031,7 @@ mod tests {
                 content: "Recent prior question".to_string(),
                 tool_calls_json: None,
                 token_count: 10,
+                acp_message_id: None,
                 created_at: "2026-01-01T00:02:00Z".to_string(),
             },
         ];
@@ -1959,6 +2121,64 @@ mod tests {
         assert_eq!(audio_block["type"], "audio");
         assert_eq!(audio_block["mimeType"], "audio/mpeg");
 
+        // Video attachment support (agy 1.5.27) + zero-duration MP4/MOV rejection (agy 1.5.31)
+        let mut valid_mp4 = Vec::new();
+        valid_mp4.extend_from_slice(&16u32.to_be_bytes());
+        valid_mp4.extend_from_slice(b"ftypmp42");
+        valid_mp4.extend_from_slice(&[0u8; 4]);
+        let mut mvhd_box = vec![0u8; 28];
+        mvhd_box[0..4].copy_from_slice(&28u32.to_be_bytes());
+        mvhd_box[4..8].copy_from_slice(b"mvhd");
+        mvhd_box[24..28].copy_from_slice(&5000u32.to_be_bytes());
+        let mut moov_box = Vec::new();
+        moov_box.extend_from_slice(&((8 + mvhd_box.len()) as u32).to_be_bytes());
+        moov_box.extend_from_slice(b"moov");
+        moov_box.extend_from_slice(&mvhd_box);
+        valid_mp4.extend_from_slice(&moov_box);
+
+        let valid_mp4_path = tmp_dir.join("clip.mp4");
+        std::fs::write(&valid_mp4_path, &valid_mp4).unwrap();
+        let video_block = build_attachment_acp_block_checked(
+            &PromptAttachment { path: valid_mp4_path.to_string_lossy().to_string(), mime_type: None, name: Some("clip.mp4".to_string()) },
+            &caps,
+        ).unwrap().expect("expected video resource block");
+        assert_eq!(video_block["type"], "resource");
+        assert_eq!(video_block["resource"]["mimeType"], "video/mp4");
+        assert!(video_block["resource"]["blob"].as_str().is_some());
+
+        let mut zero_mp4 = Vec::new();
+        zero_mp4.extend_from_slice(&16u32.to_be_bytes());
+        zero_mp4.extend_from_slice(b"ftypmp42");
+        zero_mp4.extend_from_slice(&[0u8; 4]);
+        let mut zero_mvhd = vec![0u8; 28];
+        zero_mvhd[0..4].copy_from_slice(&28u32.to_be_bytes());
+        zero_mvhd[4..8].copy_from_slice(b"mvhd");
+        let mut zero_moov = Vec::new();
+        zero_moov.extend_from_slice(&((8 + zero_mvhd.len()) as u32).to_be_bytes());
+        zero_moov.extend_from_slice(b"moov");
+        zero_moov.extend_from_slice(&zero_mvhd);
+        zero_mp4.extend_from_slice(&zero_moov);
+
+        let zero_mp4_path = tmp_dir.join("empty.mp4");
+        std::fs::write(&zero_mp4_path, &zero_mp4).unwrap();
+        assert!(build_attachment_acp_block_checked(
+            &PromptAttachment { path: zero_mp4_path.to_string_lossy().to_string(), mime_type: None, name: Some("empty.mp4".to_string()) },
+            &caps,
+        ).is_err());
+
+        let mut frag_moov = Vec::new();
+        let mvex_box = [0, 0, 0, 8, b'm', b'v', b'e', b'x'];
+        frag_moov.extend_from_slice(&((8 + zero_mvhd.len() + mvex_box.len()) as u32).to_be_bytes());
+        frag_moov.extend_from_slice(b"moov");
+        frag_moov.extend_from_slice(&zero_mvhd);
+        frag_moov.extend_from_slice(&mvex_box);
+        let mut frag_mp4 = Vec::new();
+        frag_mp4.extend_from_slice(&16u32.to_be_bytes());
+        frag_mp4.extend_from_slice(b"ftypmp42");
+        frag_mp4.extend_from_slice(&[0u8; 4]);
+        frag_mp4.extend_from_slice(&frag_moov);
+        assert!(check_mp4_mov_non_zero_duration(&frag_mp4).is_ok());
+
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
@@ -1979,6 +2199,7 @@ mod tests {
                 content: "Check package.json and update readme".to_string(),
                 tool_calls_json: None,
                 token_count: 10,
+                acp_message_id: None,
                 created_at: "2020-01-01T00:00:00Z".to_string(),
             },
             Message {
@@ -1993,6 +2214,7 @@ mod tests {
                     .to_string(),
                 ),
                 token_count: 10,
+                acp_message_id: None,
                 created_at: "2020-01-01T00:00:05Z".to_string(),
             },
         ];

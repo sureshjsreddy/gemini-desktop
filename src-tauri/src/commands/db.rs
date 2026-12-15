@@ -32,21 +32,52 @@ pub fn rename_session(state: State<AppState>, session_id: String, title: String)
     state.db.rename_session(&session_id, &title)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpstreamAcpForkTarget {
+    None,
+    FullTail,
+    AtMessageId(String),
+}
+
+/// Resolves whether `fork_session` can branch via upstream ACP `session/fork`:
+/// - `FullTail` for full-session forks (`None` or the latest message),
+/// - `AtMessageId` for mid-history forks targeting a turn with a persisted upstream `acp_message_id` (`_meta.jetbrains.air.fork`),
+/// - `None` when unsupported or when no upstream `acp_message_id` was recorded for the target turn.
+pub fn resolve_upstream_acp_fork_target(
+    existing_msgs: &[Message],
+    up_to_message_id: Option<&str>,
+    supports_fork: bool,
+) -> UpstreamAcpForkTarget {
+    if !supports_fork {
+        return UpstreamAcpForkTarget::None;
+    }
+    match (up_to_message_id, existing_msgs.last()) {
+        (None, _) => UpstreamAcpForkTarget::FullTail,
+        (Some(target_id), Some(last)) if target_id == last.id => UpstreamAcpForkTarget::FullTail,
+        (Some(target_id), Some(_)) => existing_msgs
+            .iter()
+            .find(|m| m.id == target_id)
+            .and_then(|m| m.acp_message_id.as_deref())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| UpstreamAcpForkTarget::AtMessageId(id.to_string()))
+            .unwrap_or(UpstreamAcpForkTarget::None),
+        _ => UpstreamAcpForkTarget::None,
+    }
+}
+
 /// Determines whether `fork_session` can branch an upstream live ACP trajectory via `session/fork`
-/// instead of truncating mid-history locally and replaying context.
+/// (either full-tail or per-turn via `_meta.jetbrains.air.fork.messageId`).
+#[cfg(test)]
 pub fn should_use_upstream_acp_fork(
     existing_msgs: &[Message],
     up_to_message_id: Option<&str>,
     supports_fork: bool,
 ) -> bool {
-    if !supports_fork {
-        return false;
-    }
-    match (up_to_message_id, existing_msgs.last()) {
-        (None, _) => true,
-        (Some(target_id), Some(last)) => target_id == last.id,
-        _ => false,
-    }
+    !matches!(
+        resolve_upstream_acp_fork_target(existing_msgs, up_to_message_id, supports_fork),
+        UpstreamAcpForkTarget::None
+    )
 }
 
 #[tauri::command]
@@ -58,7 +89,7 @@ pub async fn fork_session(
 ) -> Result<Session, String> {
     let orig_session = state.db.get_session(&session_id)?;
     let existing_msgs = state.db.list_messages(&session_id)?;
-    let is_full_tail_fork = should_use_upstream_acp_fork(
+    let fork_target = resolve_upstream_acp_fork_target(
         &existing_msgs,
         up_to_message_id.as_deref(),
         state.acp_session.get_agent_capabilities().supports_fork,
@@ -68,7 +99,8 @@ pub async fn fork_session(
         .db
         .fork_session(&session_id, up_to_message_id.as_deref(), custom_title.as_deref())?;
 
-    if is_full_tail_fork {
+    let mut upstream_fork_succeeded = false;
+    if fork_target != UpstreamAcpForkTarget::None {
         let active_engine = state
             .db
             .get_setting("active_cli_engine")
@@ -95,15 +127,42 @@ pub async fn fork_session(
                 .and_then(|list| list.into_iter().find(|w| w.id == forked.workspace_id))
                 .map(|w| w.path)
                 .unwrap_or_else(|| ".".to_string());
-            let active_mcp_servers = crate::commands::mcp::get_active_mcp_servers_for_session(
+            let mcp_bundle = crate::commands::mcp::get_active_mcp_bundle_for_session(
                 Some(ws_path_str.as_str()),
                 &active_engine,
             );
-            let fork_params = serde_json::json!({
-                "sessionId": source_acp_id,
-                "cwd": ws_path_str,
-                "mcpServers": active_mcp_servers,
-            });
+            let mut fork_map = serde_json::Map::new();
+            fork_map.insert("sessionId".to_string(), serde_json::json!(source_acp_id));
+            fork_map.insert("cwd".to_string(), serde_json::json!(ws_path_str));
+            fork_map.insert("mcpServers".to_string(), serde_json::Value::Array(mcp_bundle.servers));
+
+            let mut meta_obj = serde_json::Map::new();
+            if active_engine.eq_ignore_ascii_case("agy") {
+                if let Some(serde_json::Value::Object(agy_meta)) =
+                    crate::commands::mcp::build_agy_acp_session_meta(None, &mcp_bundle.eager_server_names)
+                {
+                    for (k, v) in agy_meta {
+                        meta_obj.insert(k, v);
+                    }
+                }
+            }
+            if let UpstreamAcpForkTarget::AtMessageId(ref fork_msg_id) = fork_target {
+                meta_obj.insert(
+                    "jetbrains".to_string(),
+                    serde_json::json!({
+                        "air": {
+                            "fork": {
+                                "messageId": fork_msg_id
+                            }
+                        }
+                    }),
+                );
+            }
+            if !meta_obj.is_empty() {
+                fork_map.insert("_meta".to_string(), serde_json::Value::Object(meta_obj));
+            }
+
+            let fork_params = serde_json::Value::Object(fork_map);
             if let Ok(res) = state
                 .acp_session
                 .send_request_with_response("session/fork", fork_params)
@@ -115,6 +174,7 @@ pub async fn fork_session(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
+                    upstream_fork_succeeded = true;
                     state.acp_session.register_session_mapping(&forked.id, new_acp_id);
                     let _ = state.db.update_session_acp_binding(
                         &forked.id,
@@ -126,6 +186,10 @@ pub async fn fork_session(
                 }
             }
         }
+    }
+
+    if !upstream_fork_succeeded {
+        let _ = state.db.clear_session_acp_message_ids(&forked.id);
     }
 
     Ok(forked)
@@ -204,6 +268,7 @@ mod tests {
                 content: "Explain Rust borrowing".to_string(),
                 tool_calls_json: None,
                 token_count: 5,
+                acp_message_id: None,
                 created_at: "2026-09-23T12:00:00Z".to_string(),
             },
             Message {
@@ -213,6 +278,7 @@ mod tests {
                 content: "Borrowing allows references without transfer of ownership.".to_string(),
                 tool_calls_json: None,
                 token_count: 10,
+                acp_message_id: None,
                 created_at: "2026-09-23T12:00:05Z".to_string(),
             },
         ];
@@ -246,6 +312,7 @@ mod tests {
                 content: "hi".to_string(),
                 tool_calls_json: None,
                 token_count: 1,
+                acp_message_id: None,
                 created_at: "2026-12-07T00:00:00Z".to_string(),
             },
             Message {
@@ -255,11 +322,49 @@ mod tests {
                 content: "hello".to_string(),
                 tool_calls_json: None,
                 token_count: 2,
+                acp_message_id: Some("acp-step-2".to_string()),
                 created_at: "2026-12-07T00:00:01Z".to_string(),
             },
+            Message {
+                id: "m3".to_string(),
+                session_id: "s1".to_string(),
+                role: "user".to_string(),
+                content: "second".to_string(),
+                tool_calls_json: None,
+                token_count: 1,
+                acp_message_id: None,
+                created_at: "2026-12-07T00:00:02Z".to_string(),
+            },
+            Message {
+                id: "m4".to_string(),
+                session_id: "s1".to_string(),
+                role: "assistant".to_string(),
+                content: "second reply".to_string(),
+                tool_calls_json: None,
+                token_count: 2,
+                acp_message_id: None,
+                created_at: "2026-12-07T00:00:03Z".to_string(),
+            },
         ];
+        assert_eq!(
+            resolve_upstream_acp_fork_target(&msgs, None, true),
+            UpstreamAcpForkTarget::FullTail
+        );
+        assert_eq!(
+            resolve_upstream_acp_fork_target(&msgs, Some("m4"), true),
+            UpstreamAcpForkTarget::FullTail
+        );
+        assert_eq!(
+            resolve_upstream_acp_fork_target(&msgs, Some("m2"), true),
+            UpstreamAcpForkTarget::AtMessageId("acp-step-2".to_string())
+        );
+        assert_eq!(
+            resolve_upstream_acp_fork_target(&msgs, Some("m1"), true),
+            UpstreamAcpForkTarget::None
+        );
         assert!(should_use_upstream_acp_fork(&msgs, None, true));
         assert!(should_use_upstream_acp_fork(&msgs, Some("m2"), true));
+        assert!(should_use_upstream_acp_fork(&msgs, Some("m4"), true));
         assert!(!should_use_upstream_acp_fork(&msgs, Some("m1"), true));
         assert!(!should_use_upstream_acp_fork(&msgs, Some("missing"), true));
         assert!(!should_use_upstream_acp_fork(&msgs, None, false));

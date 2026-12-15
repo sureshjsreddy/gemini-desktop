@@ -887,8 +887,8 @@
             {#if activeEngine === "agy"}
               <div class="flex items-center justify-between p-3 bg-app border border-subtle rounded-lg">
                 <div>
-                  <div class="font-medium text-primary-theme">Eager Preload (<code>eager: true</code>)</div>
-                  <p class="text-[11px] text-muted-theme">Connect eagerly during ACP session startup even before lazy tool discovery.</p>
+                  <div class="font-medium text-primary-theme">Eager Preload (<code>_meta.antigravity.eagerMcpServers</code>)</div>
+                  <p class="text-[11px] text-muted-theme">Opt in via ACP <code>eagerMcpServers</code> to preload tool schemas at startup instead of lazy <code>call_mcp_tool</code> discovery.</p>
                 </div>
                 <input
                   type="checkbox"

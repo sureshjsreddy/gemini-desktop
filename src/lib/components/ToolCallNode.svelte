@@ -1,6 +1,11 @@
 <script lang="ts">
   import type { ToolExecutionStep } from "$lib/types";
-  import { resolveHumanFriendlyTitle, formatDuration, stripToolEmojiPrefix } from "$lib/utils/toolSteps";
+  import {
+    resolveHumanFriendlyTitle,
+    formatDuration,
+    stripToolEmojiPrefix,
+    extractSubagentMeta,
+  } from "$lib/utils/toolSteps";
   import {
     ChevronRight,
     CheckCircle2,
@@ -12,6 +17,7 @@
     Wrench,
     Copy,
     Check,
+    Bot,
   } from "lucide-svelte";
 
   let {
@@ -41,7 +47,10 @@
     userExpanded = !isOpen;
   }
 
+  let subagentMeta = $derived(extractSubagentMeta(step));
+
   function getToolIcon(name: string, title?: string) {
+    if (subagentMeta !== null) return Bot;
     const combined = `${name || ""} ${title || ""}`.toLowerCase();
     if (combined.includes("terminal") || combined.includes("bash") || combined.includes("command") || combined.includes("shell") || combined.includes("exec")) {
       return Terminal;
@@ -107,7 +116,7 @@
   });
 </script>
 
-<div class="my-1.5 rounded-xl border border-subtle bg-surface/60 overflow-hidden text-xs transition-all shadow-xs">
+<div class="my-1.5 rounded-xl border {subagentMeta ? 'border-indigo-500/30 bg-indigo-500/5' : 'border-subtle bg-surface/60'} overflow-hidden text-xs transition-all shadow-xs">
   <!-- Single-line Summary Header (Always Visible) -->
   <button
     type="button"
@@ -133,10 +142,31 @@
 
       <!-- Tool Category Icon & Title -->
       <div class="flex items-center gap-1.5 truncate min-w-0">
-        <ToolIcon size={13} class="text-secondary-theme shrink-0" />
+        <ToolIcon size={13} class="{subagentMeta ? 'text-indigo-400' : 'text-secondary-theme'} shrink-0" />
         <span class="font-mono font-medium text-primary-theme truncate">
           {displayTitle}
         </span>
+        {#if subagentMeta}
+          {#if subagentMeta.actionKind === "swarm"}
+            <span class="px-1.5 py-0.2 rounded text-[10px] font-sans bg-purple-500/15 text-purple-300 border border-purple-500/30 shrink-0">
+              swarm
+            </span>
+          {:else if subagentMeta.typeName}
+            <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 shrink-0">
+              {subagentMeta.typeName}
+            </span>
+          {/if}
+          {#if subagentMeta.workspaceMode && subagentMeta.workspaceMode !== "inherit"}
+            <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30 shrink-0">
+              {subagentMeta.workspaceMode}
+            </span>
+          {/if}
+          {#if subagentMeta.model && subagentMeta.model !== "inherit"}
+            <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-surface text-muted-theme border border-subtle shrink-0">
+              {subagentMeta.model}
+            </span>
+          {/if}
+        {/if}
       </div>
     </div>
 
@@ -164,6 +194,16 @@
   <!-- Expanded Details Section (Hidden by default once completed) -->
   {#if isOpen}
     <div class="px-3.5 py-2.5 border-t border-subtle bg-code/40 text-[11px] font-mono space-y-2.5">
+      {#if subagentMeta?.brief}
+        <div>
+          <div class="text-indigo-300 mb-1 font-sans font-semibold uppercase text-[10px] tracking-wider">
+            {subagentMeta.actionKind === "swarm" ? "Swarm Brief" : "Delegated Prompt"}
+          </div>
+          <div class="p-2 rounded-lg bg-surface-elevated/70 text-primary-theme font-sans text-xs whitespace-pre-wrap leading-relaxed border border-indigo-500/20 max-h-36 overflow-y-auto">
+            {subagentMeta.brief}
+          </div>
+        </div>
+      {/if}
       {#if formattedParams}
         <div>
           <div class="flex items-center justify-between text-muted-theme mb-1">

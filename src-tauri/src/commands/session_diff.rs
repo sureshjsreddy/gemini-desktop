@@ -106,10 +106,17 @@ pub fn normalize_file_uri_or_path(raw: &str) -> Option<String> {
     if lower.starts_with("file://") {
         let after_scheme = &trimmed["file://".len()..];
         let after_scheme_lower = after_scheme.to_lowercase();
+        let after_bytes = after_scheme.as_bytes();
+        let is_two_slash_windows_drive = after_bytes.len() >= 3
+            && after_bytes[0].is_ascii_alphabetic()
+            && after_bytes[1] == b':'
+            && (after_bytes[2] == b'/' || after_bytes[2] == b'\\');
         let rest = if let Some(stripped) = after_scheme.strip_prefix('/') {
             stripped
         } else if after_scheme_lower.starts_with("localhost/") {
             &after_scheme["localhost/".len()..]
+        } else if is_two_slash_windows_drive {
+            after_scheme
         } else {
             return None;
         };
@@ -1023,6 +1030,7 @@ mod tests {
                     }
                 ]).to_string()),
                 token_count: 10,
+                acp_message_id: None,
                 created_at: "2026-10-26T00:00:00Z".to_string(),
             }
         ];
@@ -1069,6 +1077,7 @@ mod tests {
                     }
                 ]).to_string()),
                 token_count: 50,
+                acp_message_id: None,
                 created_at: "2026-10-28T00:00:00Z".to_string(),
             }
         ];
@@ -1322,6 +1331,10 @@ mod tests {
             Some("D:/repo/lib.rs".to_string())
         );
         assert_eq!(
+            normalize_file_uri_or_path("file://C:/Users/dev/my%20app/src/main.rs"),
+            Some("C:/Users/dev/my app/src/main.rs".to_string())
+        );
+        assert_eq!(
             normalize_file_uri_or_path("file:///usr/local/bin/agy"),
             Some("/usr/local/bin/agy".to_string())
         );
@@ -1353,6 +1366,7 @@ mod tests {
                     .to_string(),
             ),
             token_count: 0,
+            acp_message_id: None,
             created_at: "2026-01-01T00:00:00Z".to_string(),
         }];
 

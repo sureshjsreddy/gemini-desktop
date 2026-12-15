@@ -3,7 +3,7 @@ type: product_standard
 title: Dual-Engine Model Context Protocol (MCP) Server Configuration & Tool Ingestion
 domain: product
 status: approved
-version: 1.7.0
+version: 1.8.0
 authority:
   level: official
   confidence: high
@@ -22,8 +22,8 @@ rule:
 
 do:
   - "Resolve paths via `resolve_mcp_config_file`: Gemini (`~/.gemini/settings.json`, `<ws>/.gemini/settings.json`); `agy` (`~/.gemini/config/mcp_config.json`, `<ws>/.agents/mcp_config.json`)."
-  - "Preserve unrelated JSON keys on save, support `disabled: true` toggling, and offer Gemini->`agy` import (`import_mcp_from_gemini`, `detect_importable_gemini_mcp`)."
-  - "Aggregate enabled plugin, global, and workspace servers in `get_active_mcp_servers_for_session`; convert `env`/`headers` maps to `[{name, value}]` arrays, always emit `args` + `env` on stdio servers, resolve missing `agy-node` -> `node`, and emit only namespaced `<plugin>_<server>` IDs (avoiding `agy` 5s preload timeouts)."
+  - "Preserve unrelated JSON keys and custom HTTP `headers` on save (`save_mcp_config_internal` applying POSIX `0o600` file permissions), support `disabled: true` toggling, and offer Gemini->`agy` import (`import_mcp_from_gemini`, `detect_importable_gemini_mcp`)."
+  - "Aggregate enabled plugin, global, and workspace servers in `get_active_mcp_bundle_for_session` / `get_active_mcp_servers_for_session`; convert `env`/`headers` maps to `[{name, value}]` arrays, always emit `args` + `env` on stdio servers, omit non-standard `eager` fields from ACP `mcpServers` entries and pass `eagerMcpServers` via `build_agy_acp_session_meta` (`_meta.antigravity.eagerMcpServers` across `session/new`, `session/resume`, and `session/fork`), resolve missing `agy-node` -> `node`, and emit only namespaced `<plugin>_<server>` IDs (avoiding `agy` 5s preload timeouts)."
   - "Reset ACP session (`restart_gemini_session`) whenever MCP/plugin configs change, and expose `diagnose_mcp_runtime` for BAIC/preload log diagnostics."
 
 dont:

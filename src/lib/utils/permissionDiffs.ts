@@ -46,8 +46,8 @@ export function normalizeLocationUri(raw: string): string {
   let rest = trimmed.slice("file://".length);
   if (rest.toLowerCase().startsWith("localhost/")) {
     rest = rest.slice("localhost".length);
-  } else if (!rest.startsWith("/")) {
-    // Reject remote UNC authorities like file://server/share/path
+  } else if (!rest.startsWith("/") && !/^[a-zA-Z]:[/\\]/.test(rest)) {
+    // Reject remote UNC authorities like file://server/share/path (preserve two-slash Windows drive URIs)
     return trimmed;
   }
 
@@ -247,17 +247,63 @@ function buildUnifiedDiffHunk(rawPath: string, diffText: string): PermissionDiff
   const lines: DiffLine[] = [];
   let addedCount = 0;
   let removedCount = 0;
+  let inHunk = false;
+  let atFileHeader = true;
+  let oldRemaining = 0;
+  let newRemaining = 0;
 
   for (const line of rawLines) {
-    if (line.startsWith("--- ") || line.startsWith("+++ ")) {
+    if (line.startsWith("diff --git")) {
+      inHunk = false;
+      atFileHeader = true;
+      oldRemaining = 0;
+      newRemaining = 0;
       lines.push({ kind: "context", text: line });
-    } else if (line.startsWith("-")) {
+      continue;
+    }
+
+    const inActiveHunk = inHunk && (oldRemaining > 0 || newRemaining > 0);
+    if (!inActiveHunk) {
+      if ((line === "---" || line.startsWith("--- ")) && (atFileHeader || inHunk)) {
+        atFileHeader = true;
+        inHunk = false;
+        lines.push({ kind: "context", text: line });
+        continue;
+      }
+      if ((line === "+++" || line.startsWith("+++ ")) && atFileHeader) {
+        atFileHeader = false;
+        lines.push({ kind: "context", text: line });
+        continue;
+      }
+    }
+
+    if (line.startsWith("@@")) {
+      const match = line.match(/@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+      if (match) {
+        oldRemaining = match[2] !== undefined ? parseInt(match[2], 10) : 1;
+        newRemaining = match[4] !== undefined ? parseInt(match[4], 10) : 1;
+      } else {
+        oldRemaining = Number.POSITIVE_INFINITY;
+        newRemaining = Number.POSITIVE_INFINITY;
+      }
+      inHunk = true;
+      atFileHeader = false;
+      lines.push({ kind: "context", text: line });
+      continue;
+    }
+
+    atFileHeader = false;
+    if (line.startsWith("-")) {
+      if (oldRemaining > 0) oldRemaining -= 1;
       lines.push({ kind: "removed", text: line.slice(1) });
       removedCount += 1;
     } else if (line.startsWith("+")) {
+      if (newRemaining > 0) newRemaining -= 1;
       lines.push({ kind: "added", text: line.slice(1) });
       addedCount += 1;
     } else if (line.startsWith(" ")) {
+      if (oldRemaining > 0) oldRemaining -= 1;
+      if (newRemaining > 0) newRemaining -= 1;
       lines.push({ kind: "context", text: line.slice(1) });
     } else {
       lines.push({ kind: "context", text: line });
@@ -411,9 +457,84 @@ export function extractPermissionPreviewData(content: unknown, parameters: unkno
   return { diffs, texts };
 }
 
-/** Returns true if a file path/URI references sensitive VCS, secrets, or IDE/CLI configuration. */
+const WINDOWS_RESERVED_DEVICES = new Set([
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "CONIN$",
+  "CONOUT$",
+  "COM1",
+  "COM2",
+  "COM3",
+  "COM4",
+  "COM5",
+  "COM6",
+  "COM7",
+  "COM8",
+  "COM9",
+  "LPT1",
+  "LPT2",
+  "LPT3",
+  "LPT4",
+  "LPT5",
+  "LPT6",
+  "LPT7",
+  "LPT8",
+  "LPT9",
+]);
+
+function stripTrailingLineColDigits(raw: string): string {
+  const idx = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
+  const prefix = idx >= 0 ? raw.slice(0, idx + 1) : "";
+  const seg = idx >= 0 ? raw.slice(idx + 1) : raw;
+  const start = /^[a-zA-Z]:/.test(seg) ? 2 : 0;
+  const colonPos = seg.indexOf(":", start);
+  if (colonPos < 0) return raw;
+  const suffix = seg.slice(colonPos + 1);
+  if (/^\d+(:\d+)?$/.test(suffix)) {
+    return `${prefix}${seg.slice(0, colonPos)}`;
+  }
+  return raw;
+}
+
+/** Returns true when a normalized path contains unsafe Windows constructs (ADS, DOS device names, trailing dots/spaces, loopback admin shares). */
+export function hasUnsafeWindowsPathSegment(rawPath: string): boolean {
+  if (!rawPath.trim()) return false;
+  let s = rawPath;
+  const lower = s.toLowerCase();
+  if (lower.startsWith("file:///")) s = s.slice("file:///".length);
+  else if (lower.startsWith("file://localhost/")) s = s.slice("file://localhost/".length);
+  else if (lower.startsWith("file://")) s = s.slice("file://".length);
+  if (/^\/[a-zA-Z]:/.test(s)) s = s.slice(1);
+
+  const segments = s.split(/[/\\]+/).filter(Boolean);
+  if (
+    segments.length >= 2 &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(segments[0].toLowerCase()) &&
+    segments[1].endsWith("$")
+  ) {
+    return true;
+  }
+
+  for (let i = 0; i < segments.length; i++) {
+    let seg = segments[i];
+    if (i === 0 && /^[a-zA-Z]:/.test(seg)) {
+      if (seg.length === 2) continue;
+      seg = seg.slice(2);
+    }
+    if (seg.includes(":")) return true;
+    if (seg === "." || seg === "..") continue;
+    if (seg.endsWith(".") || seg.endsWith(" ")) return true;
+    const stem = seg.replace(/[ .]+$/, "").split(".")[0]?.toUpperCase() || "";
+    if (WINDOWS_RESERVED_DEVICES.has(stem)) return true;
+  }
+  return false;
+}
+
+/** Returns true if a file path/URI references sensitive VCS, secrets, IDE/CLI configuration, or unsafe Windows paths. */
 export function isSensitivePermissionPath(raw: string): boolean {
-  const trimmed = raw.trim().replace(/^[`"' ]+|[`"' ]+$/g, "");
+  const trimmed = raw.trim().replace(/^[`"']+|[`"']+$/g, "");
   if (!trimmed) return false;
   const lower = trimmed.toLowerCase();
   if (
@@ -424,11 +545,25 @@ export function isSensitivePermissionPath(raw: string): boolean {
   ) {
     return true;
   }
-  if (lower.startsWith("file://") && !lower.startsWith("file:///") && !lower.startsWith("file://localhost/")) {
+  if (
+    lower.startsWith("file://") &&
+    !lower.startsWith("file:///") &&
+    !lower.startsWith("file://localhost/") &&
+    !/^file:\/\/[a-z]:[/\\]/i.test(trimmed)
+  ) {
     return true;
   }
-  const normalized = normalizeLocationUri(trimmed).replace(/\\/g, "/").toLowerCase();
-  const segments = normalized.split("/").filter(Boolean);
+  if (/^file:\/\/localhost\/[^/\\]+\$(?:[/\\]|$)/i.test(trimmed)) {
+    return true;
+  }
+  const normalized = trimmed.toLowerCase().startsWith("file://")
+    ? normalizeLocationUri(trimmed)
+    : trimmed;
+  const forSegmentCheck = stripTrailingLineColDigits(normalized);
+  if (hasUnsafeWindowsPathSegment(forSegmentCheck)) {
+    return true;
+  }
+  const segments = forSegmentCheck.replace(/\\/g, "/").toLowerCase().split("/").filter(Boolean);
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
     if (seg === ".git" || seg === ".vscode" || seg === ".gemini" || seg === ".ssh" || seg === ".aws" || seg === ".gnupg") {
@@ -472,7 +607,7 @@ export function extractAutoReviewEscalationTrigger(autoReview: unknown): string 
   return null;
 }
 
-function collectPermissionPaths(payload: {
+export function collectPermissionPaths(payload: {
   locations?: unknown;
   parameters?: unknown;
   content?: unknown;
@@ -614,4 +749,70 @@ export function shouldAutoApproveInAutoEdit(payload: {
       "show",
     ].some((kw) => name.includes(kw))
   );
+}
+
+/** Returns true when a permission prompt targets sensitive/root/wildcard scopes or is escalated, requiring one-time approval only. */
+export function restrictsPersistentPermissionGrant(payload: {
+  tool_name?: string;
+  kind?: string;
+  reason?: string;
+  locations?: unknown;
+  parameters?: unknown;
+  content?: unknown;
+  questions?: unknown;
+  auto_review?: unknown;
+}): boolean {
+  const name = (payload.tool_name || "").toLowerCase();
+  if (
+    name.includes("askquestion") ||
+    name.includes("ask_question") ||
+    (Array.isArray(payload.questions) && payload.questions.length > 0)
+  ) {
+    return true;
+  }
+  if (extractAutoReviewEscalationTrigger(payload.auto_review) !== null) {
+    return true;
+  }
+  const reasonLower = (payload.reason || "").toLowerCase();
+  if (
+    [
+      "force_ask",
+      "ask rule",
+      "explicit ask",
+      "sensitive",
+      "protected",
+      "outside workspace",
+      "outside repo",
+      "policy",
+      "hook",
+      "escalat",
+      "requires confirmation",
+    ].some((kw) => reasonLower.includes(kw))
+  ) {
+    return true;
+  }
+  for (const p of collectPermissionPaths(payload)) {
+    if (isSensitivePermissionPath(p)) return true;
+    const stripped = p.trim().replace(/^[`"' ]+|[`"' ]+$/g, "");
+    if (!stripped || stripped.includes("*") || stripped.includes("?")) return true;
+    const norm = normalizeLocationUri(stripped).replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!norm || norm === "~" || /^[a-zA-Z]:$/.test(norm)) return true;
+  }
+  const kind = (payload.kind || "").toLowerCase();
+  const isExec =
+    kind === "execute" ||
+    ["run_command", "execute", "shell", "bash", "powershell", "terminal"].some((kw) =>
+      name.includes(kw)
+    );
+  if (isExec && payload.parameters && typeof payload.parameters === "object") {
+    const rec = payload.parameters as Record<string, unknown>;
+    const cmdRaw = rec.CommandLine ?? rec.commandLine ?? rec.command ?? rec.cmd ?? rec.script;
+    if (typeof cmdRaw === "string") {
+      const cmd = cmdRaw.trim();
+      if (!cmd || ["*", "**", "?"].includes(cmd) || cmd.split(/\s+/).some((t) => ["*", "**", "?"].includes(t))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }

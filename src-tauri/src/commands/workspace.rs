@@ -312,6 +312,22 @@ pub struct AgyAgentPersona {
     pub name: String,
     pub description: Option<String>,
     pub source: String,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub file_path: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub subagent: Option<bool>,
+    #[serde(default)]
+    pub main_agent: Option<bool>,
+    #[serde(default)]
+    pub command_execution_policy: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
 }
 
 /// Checks if a local directory path falls inside root drives or EDR-restricted system locations.
@@ -352,7 +368,8 @@ fn check_restricted_workspace_path(p: &Path) -> Option<String> {
 }
 
 /// Returns true when a path targets a Windows UNC network share (`\\server\share` / `//server/share`),
-/// Win32 device namespace (`\\.\...`, `\\?\...`), or NT object namespace (`\??\...`).
+/// Win32 device namespace (`\\.\...`, `\\?\...`), NT object namespace (`\??\...`),
+/// or loopback administrative share (`localhost\c$`, `file://localhost/c$/...`).
 /// Rejecting these before touching the filesystem prevents SMB/NTLM credential leaks.
 pub fn is_unsafe_windows_unc_or_device_path(raw: &str) -> bool {
     let trimmed = raw.trim();
@@ -364,11 +381,23 @@ pub fn is_unsafe_windows_unc_or_device_path(raw: &str) -> bool {
     // file://server/share (not file:///C:/) has a non-empty authority host before '/'
     if lower.starts_with("file://") && !lower.starts_with("file:///") {
         let after = &lower["file://".len()..];
-        let host = after.split(['/', '\\']).next().unwrap_or("");
+        let mut parts = after.split(['/', '\\']);
+        let host = parts.next().unwrap_or("");
+        let first_seg = parts.find(|s| !s.is_empty()).unwrap_or("");
         if !host.is_empty()
             && !host.eq_ignore_ascii_case("localhost")
-            && !(host.len() == 2 && host.ends_with(':') && host.chars().next().map_or(false, |c| c.is_ascii_alphabetic()))
+            && !(host.len() == 2 && host.ends_with(':') && host.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
         {
+            return true;
+        }
+        if host.eq_ignore_ascii_case("localhost") && first_seg.ends_with('$') {
+            return true;
+        }
+    }
+    // Block localhost\c$, 127.0.0.1\admin$, etc.
+    let mut raw_parts = without_file.trim_start_matches('/').split(['/', '\\']).filter(|s| !s.is_empty());
+    if let (Some(first), Some(second)) = (raw_parts.next(), raw_parts.next()) {
+        if matches!(first, "localhost" | "127.0.0.1" | "[::1]") && second.ends_with('$') {
             return true;
         }
     }
@@ -378,6 +407,95 @@ pub fn is_unsafe_windows_unc_or_device_path(raw: &str) -> bool {
         || trimmed.starts_with("/??/")
         || without_file.starts_with("\\\\")
         || without_file.starts_with("\\??\\")
+}
+
+fn is_windows_reserved_device_stem(stem_upper: &str) -> bool {
+    matches!(
+        stem_upper,
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Returns true when a normalized filesystem path contains unsafe Windows constructs:
+/// - NTFS Alternate Data Streams (`:` in any segment beyond the leading `C:` drive prefix)
+/// - Reserved DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`)
+/// - Trailing dots or spaces on path segments (silently normalized away by Win32 APIs)
+/// - Loopback / network administrative shares (`localhost/c$`, `127.0.0.1/admin$`)
+pub fn has_unsafe_windows_path_segment(raw_path: &str) -> bool {
+    if raw_path.trim().is_empty() {
+        return false;
+    }
+    let mut s = raw_path;
+    let lower = s.to_lowercase();
+    if lower.starts_with("file:///") {
+        s = &s["file:///".len()..];
+    } else if lower.starts_with("file://localhost/") {
+        s = &s["file://localhost/".len()..];
+    } else if lower.starts_with("file://") {
+        s = &s["file://".len()..];
+    }
+    if s.starts_with('/') && s.len() > 2 && s.as_bytes()[1].is_ascii_alphabetic() && s.as_bytes()[2] == b':' {
+        s = &s[1..];
+    }
+
+    let segments: Vec<&str> = s.split(['/', '\\']).filter(|seg| !seg.is_empty()).collect();
+    if segments.len() >= 2
+        && matches!(
+            segments[0].to_ascii_lowercase().as_str(),
+            "localhost" | "127.0.0.1" | "[::1]"
+        )
+        && segments[1].ends_with('$')
+    {
+        return true;
+    }
+
+    for (idx, raw_seg) in segments.iter().enumerate() {
+        let mut seg = *raw_seg;
+        if idx == 0 && seg.len() >= 2 && seg.as_bytes()[0].is_ascii_alphabetic() && seg.as_bytes()[1] == b':' {
+            if seg.len() == 2 {
+                continue;
+            }
+            seg = &seg[2..];
+        }
+        if seg.contains(':') {
+            return true;
+        }
+        if seg == "." || seg == ".." {
+            continue;
+        }
+        if seg.ends_with('.') || seg.ends_with(' ') {
+            return true;
+        }
+        let stem = seg.trim_end_matches([' ', '.']).split('.').next().unwrap_or("");
+        if is_windows_reserved_device_stem(&stem.to_ascii_uppercase()) {
+            return true;
+        }
+    }
+
+    false
 }
 
 #[tauri::command]
@@ -391,11 +509,11 @@ pub fn validate_workspace_path(path: String) -> Result<WorkspacePathValidation, 
         });
     }
 
-    if is_unsafe_windows_unc_or_device_path(trimmed) {
+    if is_unsafe_windows_unc_or_device_path(trimmed) || has_unsafe_windows_path_segment(trimmed) {
         return Ok(WorkspacePathValidation {
             is_valid: false,
             exists: false,
-            error_message: Some("Network (UNC), device, and NT object paths are blocked for Windows credential security. Please select a local directory.".to_string()),
+            error_message: Some("Network (UNC), device, reserved Windows name, ADS, or NT object paths are blocked for security. Please select a local directory.".to_string()),
         });
     }
 
@@ -436,8 +554,8 @@ pub fn create_workspace_directory(path: String) -> Result<WorkspacePathValidatio
     if trimmed.is_empty() {
         return Err("Workspace folder path cannot be empty.".to_string());
     }
-    if is_unsafe_windows_unc_or_device_path(trimmed) {
-        return Err("Network (UNC), device, and NT object paths cannot be created.".to_string());
+    if is_unsafe_windows_unc_or_device_path(trimmed) || has_unsafe_windows_path_segment(trimmed) {
+        return Err("Network (UNC), device, reserved Windows name, ADS, and NT object paths cannot be created.".to_string());
     }
 
     let p = PathBuf::from(trimmed);
@@ -551,22 +669,84 @@ pub fn probe_directory_signals(
     }
 }
 
-fn parse_agent_markdown_metadata(path: &Path) -> Option<AgyAgentPersona> {
-    let stem = path.file_stem()?.to_str()?.trim().to_string();
-    if stem.is_empty() {
+fn parse_yaml_bool_opt(raw: &str) -> Option<bool> {
+    match raw.trim().trim_matches(|c| c == '"' || c == '\'').to_lowercase().as_str() {
+        "true" | "yes" | "1" => Some(true),
+        "false" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_yaml_inline_list(raw: &str) -> Vec<String> {
+    let inner = raw.trim().trim_start_matches('[').trim_end_matches(']');
+    inner
+        .split(',')
+        .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\''))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn parse_agent_markdown_metadata(
+    path: &Path,
+    scope: &str,
+    default_name_override: Option<&str>,
+) -> Option<AgyAgentPersona> {
+    let default_stem = default_name_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| path.file_stem()?.to_str().map(|s| s.trim().to_string()))?;
+    if default_stem.is_empty() {
         return None;
     }
 
     let content = std::fs::read_to_string(path).ok()?;
-    let mut name = stem;
+    let mut name = default_stem;
     let mut description: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut tools: Vec<String> = Vec::new();
+    let mut subagent: Option<bool> = None;
+    let mut main_agent: Option<bool> = None;
+    let mut command_execution_policy: Option<String> = None;
+    let mut body: Option<String> = None;
 
-    let trimmed = content.trim_start();
+    let clean_content = crate::commands::strip_utf8_bom(&content);
+    let trimmed = clean_content.trim_start();
     if let Some(after_open) = trimmed.strip_prefix("---") {
-        if let Some(end_idx) = after_open.find("\n---") {
-            let fm = &after_open[..end_idx];
+        let after_nl = after_open.strip_prefix("\r\n").or_else(|| after_open.strip_prefix('\n')).unwrap_or(after_open);
+        if let Some(end_idx) = after_nl.find("\n---").or_else(|| after_nl.find("\r\n---")) {
+            let fm = &after_nl[..end_idx];
+            let rest_after_close = &after_nl[end_idx..];
+            let body_raw = rest_after_close
+                .trim_start_matches('\r')
+                .trim_start_matches('\n')
+                .strip_prefix("---")
+                .unwrap_or("")
+                .trim_start_matches(['\r', '\n'])
+                .trim();
+            if !body_raw.is_empty() {
+                body = Some(body_raw.to_string());
+            }
+
+            let mut in_tools_list = false;
             for line in fm.lines() {
                 let l = line.trim();
+                if l.is_empty() || l.starts_with('#') {
+                    continue;
+                }
+                if in_tools_list {
+                    if let Some(item) = l.strip_prefix("- ") {
+                        let clean_item = item.trim().trim_matches(|c| c == '"' || c == '\'');
+                        if !clean_item.is_empty() {
+                            tools.push(clean_item.to_string());
+                        }
+                        continue;
+                    } else if l.contains(':') {
+                        in_tools_list = false;
+                    }
+                }
+
                 if let Some(val) = l.strip_prefix("name:") {
                     let v = val.trim().trim_matches(|c| c == '"' || c == '\'');
                     if !v.is_empty() {
@@ -574,18 +754,55 @@ fn parse_agent_markdown_metadata(path: &Path) -> Option<AgyAgentPersona> {
                     }
                 } else if let Some(val) = l.strip_prefix("description:") {
                     let v = val.trim().trim_matches(|c| c == '"' || c == '\'');
-                    if !v.is_empty() {
+                    if !v.is_empty() && v != ">-" && v != ">" && v != "|" {
                         description = Some(v.to_string());
+                    }
+                } else if let Some(val) = l.strip_prefix("model:") {
+                    let v = val.trim().trim_matches(|c| c == '"' || c == '\'');
+                    if !v.is_empty() {
+                        model = Some(v.to_string());
+                    }
+                } else if let Some(val) = l.strip_prefix("subagent:") {
+                    subagent = parse_yaml_bool_opt(val);
+                } else if let Some(val) = l.strip_prefix("mainAgent:") {
+                    main_agent = parse_yaml_bool_opt(val);
+                } else if let Some(val) = l.strip_prefix("commandExecutionPolicy:") {
+                    let v = val.trim().trim_matches(|c| c == '"' || c == '\'');
+                    if !v.is_empty() {
+                        command_execution_policy = Some(v.to_string());
+                    }
+                } else if let Some(val) = l.strip_prefix("tools:") {
+                    let v = val.trim();
+                    if v.is_empty() {
+                        in_tools_list = true;
+                    } else if v.starts_with('[') {
+                        tools.extend(parse_yaml_inline_list(v));
+                    } else {
+                        let single = v.trim_matches(|c| c == '"' || c == '\'');
+                        if !single.is_empty() {
+                            tools.push(single.to_string());
+                        }
                     }
                 }
             }
         }
+    } else if !trimmed.is_empty() {
+        body = Some(trimmed.trim().to_string());
     }
 
+    let path_str = path.to_string_lossy().to_string();
     Some(AgyAgentPersona {
         name,
         description,
-        source: path.to_string_lossy().to_string(),
+        source: path_str.clone(),
+        scope: Some(scope.to_string()),
+        file_path: Some(path_str),
+        model,
+        tools,
+        subagent,
+        main_agent,
+        command_execution_policy,
+        body,
     })
 }
 
@@ -593,8 +810,9 @@ fn parse_agent_markdown_metadata(path: &Path) -> Option<AgyAgentPersona> {
 pub fn parse_agy_agents_output(stdout: &str) -> Vec<AgyAgentPersona> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let clean_stdout = crate::commands::strip_ansi_and_control_chars(stdout);
 
-    for raw_line in stdout.lines() {
+    for raw_line in clean_stdout.lines() {
         let mut line = raw_line.trim();
         if line.is_empty() {
             continue;
@@ -637,6 +855,14 @@ pub fn parse_agy_agents_output(stdout: &str) -> Vec<AgyAgentPersona> {
                 name: clean_name.to_string(),
                 description: raw_desc.filter(|s| !s.is_empty()).map(|s| s.to_string()),
                 source: "agy".to_string(),
+                scope: Some("cli".to_string()),
+                file_path: None,
+                model: None,
+                tools: Vec::new(),
+                subagent: None,
+                main_agent: None,
+                command_execution_policy: None,
+                body: None,
             });
         }
     }
@@ -644,21 +870,72 @@ pub fn parse_agy_agents_output(stdout: &str) -> Vec<AgyAgentPersona> {
     out
 }
 
-/// Scans workspace (`.agent/agents`, `.agents/agents`, `.gemini/agents`) and user-level
-/// Antigravity agent directories for markdown persona files.
+fn collect_manifest_agent_paths(manifest_path: &Path, base_dir: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let Ok(content) = std::fs::read_to_string(manifest_path) else {
+        return paths;
+    };
+    let Ok(json_val) = serde_json::from_str::<serde_json::Value>(crate::commands::strip_utf8_bom(&content)) else {
+        return paths;
+    };
+    let entries = json_val
+        .as_array()
+        .or_else(|| json_val.get("agents").and_then(|v| v.as_array()));
+    let Some(arr) = entries else {
+        return paths;
+    };
+    for item in arr {
+        let rel = item
+            .as_str()
+            .or_else(|| item.get("path").and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(raw_rel) = rel {
+            if is_unsafe_windows_unc_or_device_path(raw_rel) || has_unsafe_windows_path_segment(raw_rel) {
+                continue;
+            }
+            let cand = if Path::new(raw_rel).is_relative() {
+                base_dir.join(raw_rel)
+            } else {
+                PathBuf::from(raw_rel)
+            };
+            if cand.is_file() {
+                paths.push(cand);
+            } else if cand.is_dir() && cand.join("agent.md").is_file() {
+                paths.push(cand.join("agent.md"));
+            }
+        }
+    }
+    paths
+}
+
+/// Scans workspace (`.agents/agents`, `.agent/agents`, `.gemini/agents`), user-level
+/// Antigravity agent directories (`~/.gemini/config/agents`, `~/.gemini/antigravity-cli/agents`, `~/.gemini/agents`),
+/// plugin `agents/` folders, and `agents.json` manifests for markdown persona files (`<name>.md` and `<name>/agent.md`).
 pub fn collect_local_agent_personas(
     workspace_path: Option<&Path>,
     home_dir: Option<&Path>,
 ) -> Vec<AgyAgentPersona> {
-    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    let mut candidate_dirs: Vec<(PathBuf, &'static str)> = Vec::new();
+    let mut manifest_files: Vec<(PathBuf, PathBuf, &'static str)> = Vec::new();
+
     if let Some(ws) = workspace_path {
-        candidate_dirs.push(ws.join(".agent").join("agents"));
-        candidate_dirs.push(ws.join(".agents").join("agents"));
-        candidate_dirs.push(ws.join(".gemini").join("agents"));
+        candidate_dirs.push((ws.join(".agents").join("agents"), "workspace"));
+        candidate_dirs.push((ws.join(".agent").join("agents"), "workspace"));
+        candidate_dirs.push((ws.join(".gemini").join("agents"), "workspace"));
+        let agents_manifest = ws.join(".agents").join("agents.json");
+        if agents_manifest.is_file() {
+            manifest_files.push((agents_manifest, ws.join(".agents"), "workspace"));
+        }
     }
     if let Some(home) = home_dir {
-        candidate_dirs.push(home.join(".gemini").join("antigravity-cli").join("agents"));
-        candidate_dirs.push(home.join(".gemini").join("agents"));
+        candidate_dirs.push((home.join(".gemini").join("config").join("agents"), "global"));
+        candidate_dirs.push((home.join(".gemini").join("antigravity-cli").join("agents"), "global"));
+        candidate_dirs.push((home.join(".gemini").join("agents"), "global"));
+        let global_manifest = home.join(".gemini").join("config").join("agents.json");
+        if global_manifest.is_file() {
+            manifest_files.push((global_manifest, home.join(".gemini").join("config"), "global"));
+        }
         let plugins_dir = home.join(".gemini").join("config").join("plugins");
         if let Ok(plugin_entries) = std::fs::read_dir(&plugins_dir) {
             for p_entry in plugin_entries.flatten() {
@@ -666,7 +943,7 @@ pub fn collect_local_agent_personas(
                 if p_path.is_dir() {
                     let agents_sub = p_path.join("agents");
                     if agents_sub.is_dir() {
-                        candidate_dirs.push(agents_sub);
+                        candidate_dirs.push((agents_sub, "plugin"));
                     }
                 }
             }
@@ -675,7 +952,8 @@ pub fn collect_local_agent_personas(
 
     let mut personas = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for dir in candidate_dirs {
+
+    for (dir, scope) in candidate_dirs {
         if !dir.is_dir() {
             continue;
         }
@@ -688,15 +966,45 @@ pub fn collect_local_agent_personas(
                         .map(|e| e.eq_ignore_ascii_case("md"))
                         .unwrap_or(false)
                 {
-                    if let Some(persona) = parse_agent_markdown_metadata(&p) {
+                    if let Some(persona) = parse_agent_markdown_metadata(&p, scope, None) {
                         if seen.insert(persona.name.to_lowercase()) {
                             personas.push(persona);
+                        }
+                    }
+                } else if p.is_dir() {
+                    let nested_agent = p.join("agent.md");
+                    if nested_agent.is_file() {
+                        let folder_stem = p.file_name().and_then(|n| n.to_str());
+                        if let Some(persona) = parse_agent_markdown_metadata(&nested_agent, scope, folder_stem) {
+                            if seen.insert(persona.name.to_lowercase()) {
+                                personas.push(persona);
+                            }
                         }
                     }
                 }
             }
         }
     }
+
+    for (manifest_path, base_dir, scope) in manifest_files {
+        for p in collect_manifest_agent_paths(&manifest_path, &base_dir) {
+            let folder_override = if p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("agent.md"))
+            {
+                p.parent().and_then(|par| par.file_name()).and_then(|n| n.to_str())
+            } else {
+                None
+            };
+            if let Some(persona) = parse_agent_markdown_metadata(&p, scope, folder_override) {
+                if seen.insert(persona.name.to_lowercase()) {
+                    personas.push(persona);
+                }
+            }
+        }
+    }
+
     personas
 }
 
@@ -712,6 +1020,16 @@ pub async fn list_agy_agents(workspace_path: Option<String>) -> Result<Vec<AgyAg
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .filter(|p| p.is_dir());
+
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .ok()
+            .map(PathBuf::from);
+        for local in collect_local_agent_personas(ws_path_buf.as_deref(), home.as_deref()) {
+            if seen.insert(local.name.to_lowercase()) {
+                results.push(local);
+            }
+        }
 
         if let Some(bin) = crate::process_manager::find_agy_executable() {
             let work_dir = ws_path_buf
@@ -732,21 +1050,253 @@ pub async fn list_agy_agents(workspace_path: Option<String>) -> Result<Vec<AgyAg
             }
         }
 
-        let home = std::env::var("USERPROFILE")
-            .or_else(|_| std::env::var("HOME"))
-            .ok()
-            .map(PathBuf::from);
-        for local in collect_local_agent_personas(ws_path_buf.as_deref(), home.as_deref()) {
-            if seen.insert(local.name.to_lowercase()) {
-                results.push(local);
-            }
-        }
-
         results.sort_by_cached_key(|a| a.name.to_lowercase());
         Ok(results)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn is_safe_agent_identifier(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && trimmed != "."
+        && trimmed != ".."
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !has_unsafe_windows_path_segment(trimmed)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveCustomAgentPayload {
+    pub scope: String,
+    pub workspace_path: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    pub model: Option<String>,
+    pub subagent: Option<bool>,
+    pub main_agent: Option<bool>,
+    pub command_execution_policy: Option<String>,
+}
+
+pub fn save_custom_agent_definition_internal(
+    payload: SaveCustomAgentPayload,
+    home_dir_override: Option<&Path>,
+) -> Result<AgyAgentPersona, String> {
+    let clean_name = payload.name.trim();
+    if !is_safe_agent_identifier(clean_name) {
+        return Err("Agent name must contain only letters, digits, '-' or '_' (max 64 chars).".to_string());
+    }
+    let clean_desc = payload.description.trim();
+    if clean_desc.is_empty() {
+        return Err("Agent description is required so the planner knows when to delegate.".to_string());
+    }
+    let clean_body = payload.body.trim();
+    if clean_body.is_empty() {
+        return Err("Agent system prompt body cannot be empty.".to_string());
+    }
+
+    let scope = payload.scope.trim().to_lowercase();
+    let (base_agents_dir, normalized_scope) = if scope == "workspace" {
+        let ws_raw = payload
+            .workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Select an active workspace before saving a workspace-scoped agent.".to_string())?;
+        if is_unsafe_windows_unc_or_device_path(ws_raw) || has_unsafe_windows_path_segment(ws_raw) {
+            return Err("Blocked unsafe workspace path.".to_string());
+        }
+        (PathBuf::from(ws_raw).join(".agents").join("agents"), "workspace")
+    } else if scope == "global" {
+        let home = if let Some(h) = home_dir_override {
+            h.to_path_buf()
+        } else {
+            let h = std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .map_err(|_| "Could not determine user home directory.".to_string())?;
+            PathBuf::from(h)
+        };
+        (home.join(".gemini").join("config").join("agents"), "global")
+    } else {
+        return Err(format!("Unsupported agent scope '{}'. Use 'workspace' or 'global'.", payload.scope));
+    };
+
+    let target_dir = base_agents_dir.join(clean_name);
+    std::fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("Failed to create agent directory: {}", e))?;
+    let target_file = target_dir.join("agent.md");
+
+    let mut fm_lines = vec![
+        "---".to_string(),
+        format!("name: {}", clean_name),
+        format!("description: {}", serde_json::to_string(clean_desc).unwrap_or_else(|_| format!("\"{}\"", clean_desc))),
+    ];
+    let clean_tools: Vec<String> = payload
+        .tools
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if !clean_tools.is_empty() {
+        fm_lines.push("tools:".to_string());
+        for tool in &clean_tools {
+            fm_lines.push(format!("  - {}", tool));
+        }
+    }
+    if let Some(m) = payload.model.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "inherit") {
+        fm_lines.push(format!("model: {}", m));
+    }
+    if let Some(pol) = payload.command_execution_policy.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "default") {
+        fm_lines.push(format!("commandExecutionPolicy: {}", pol));
+    }
+    fm_lines.push(format!("subagent: {}", payload.subagent.unwrap_or(true)));
+    fm_lines.push(format!("mainAgent: {}", payload.main_agent.unwrap_or(true)));
+    fm_lines.push("---".to_string());
+
+    let markdown = format!("{}\n\n{}\n", fm_lines.join("\n"), clean_body);
+    std::fs::write(&target_file, markdown)
+        .map_err(|e| format!("Failed to write agent definition {}: {}", target_file.display(), e))?;
+
+    parse_agent_markdown_metadata(&target_file, normalized_scope, Some(clean_name))
+        .ok_or_else(|| "Saved agent file could not be parsed back.".to_string())
+}
+
+#[tauri::command]
+pub async fn save_custom_agent_definition(
+    payload: SaveCustomAgentPayload,
+) -> Result<AgyAgentPersona, String> {
+    tokio::task::spawn_blocking(move || save_custom_agent_definition_internal(payload, None))
+        .await
+        .map_err(|e| format!("Failed to save custom agent: {}", e))?
+}
+
+pub fn delete_custom_agent_definition_internal(
+    file_path: &str,
+    workspace_path: Option<&str>,
+    home_dir_override: Option<&Path>,
+) -> Result<bool, String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty()
+        || is_unsafe_windows_unc_or_device_path(trimmed)
+        || has_unsafe_windows_path_segment(trimmed)
+    {
+        return Err("Blocked invalid or unsafe agent file path.".to_string());
+    }
+    let raw_target = PathBuf::from(trimmed);
+    let canon_target = std::fs::canonicalize(&raw_target)
+        .map_err(|e| format!("Agent file not found: {}", e))?;
+
+    let mut allowed_roots = Vec::new();
+    if let Some(ws_raw) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let ws = PathBuf::from(ws_raw);
+        allowed_roots.push(ws.join(".agents").join("agents"));
+        allowed_roots.push(ws.join(".agent").join("agents"));
+        allowed_roots.push(ws.join(".gemini").join("agents"));
+    }
+    if let Some(home) = home_dir_override.map(Path::to_path_buf).or_else(|| {
+        std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .ok()
+            .map(PathBuf::from)
+    }) {
+        allowed_roots.push(home.join(".gemini").join("config").join("agents"));
+        allowed_roots.push(home.join(".gemini").join("antigravity-cli").join("agents"));
+        allowed_roots.push(home.join(".gemini").join("agents"));
+    }
+
+    let is_inside_allowed_root = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|canon_root| canon_target.starts_with(&canon_root))
+            .unwrap_or(false)
+    });
+    if !is_inside_allowed_root {
+        return Err("Refused to delete file outside workspace or user agent directories.".to_string());
+    }
+    if canon_target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map_or(true, |e| !e.eq_ignore_ascii_case("md"))
+    {
+        return Err("Only markdown (.md) agent definition files can be removed.".to_string());
+    }
+
+    std::fs::remove_file(&canon_target)
+        .map_err(|e| format!("Failed to delete agent file: {}", e))?;
+
+    // If stored inside <agent_name>/agent.md and the directory is now empty, remove it cleanly
+    if canon_target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("agent.md"))
+    {
+        if let Some(parent_dir) = canon_target.parent() {
+            let is_empty = std::fs::read_dir(parent_dir)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(false);
+            if is_empty {
+                let _ = std::fs::remove_dir(parent_dir);
+            }
+        }
+    }
+
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn delete_custom_agent_definition(
+    file_path: String,
+    workspace_path: Option<String>,
+) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || {
+        delete_custom_agent_definition_internal(&file_path, workspace_path.as_deref(), None)
+    })
+    .await
+    .map_err(|e| format!("Failed to delete custom agent: {}", e))?
+}
+
+#[tauri::command]
+pub async fn open_agents_directory(path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty()
+        || is_unsafe_windows_unc_or_device_path(trimmed)
+        || has_unsafe_windows_path_segment(trimmed)
+    {
+        return Err("Blocked unsafe directory path.".to_string());
+    }
+    let candidate = PathBuf::from(trimmed);
+    let target_dir = if candidate.is_file() {
+        candidate.parent().unwrap_or(&candidate).to_path_buf()
+    } else {
+        candidate
+    };
+    if !target_dir.exists() {
+        std::fs::create_dir_all(&target_dir)
+            .map_err(|e| format!("Failed to create agents directory: {}", e))?;
+    }
+    let dir_str = target_dir.to_string_lossy().to_string();
+    #[cfg(target_os = "windows")]
+    std::process::Command::new("explorer.exe")
+        .arg(&dir_str)
+        .spawn()
+        .map_err(|e| format!("Failed to open directory in Explorer: {}", e))?;
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("open")
+        .arg(&dir_str)
+        .spawn()
+        .map_err(|e| format!("Failed to open directory: {}", e))?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    std::process::Command::new("xdg-open")
+        .arg(&dir_str)
+        .spawn()
+        .map_err(|e| format!("Failed to open directory: {}", e))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -844,28 +1394,25 @@ pub fn check_directory_exists(path: String) -> Result<bool, String> {
     Ok(p.exists() && p.is_dir())
 }
 
-/// Percent-decodes a URI string (e.g. `%20` -> ` `).
+/// Single-pass UTF-8 aware percent-decoder for file URIs (`%20` -> ` `, `%23` -> `#`, `%C3%A9` -> `é`).
 fn percent_decode(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '%' {
-            let h1 = chars.next();
-            let h2 = chars.next();
-            if let (Some(c1), Some(c2)) = (h1, h2) {
-                if let Ok(byte) = u8::from_str_radix(&format!("{}{}", c1, c2), 16) {
-                    result.push(byte as char);
-                    continue;
-                }
-                result.push('%');
-                result.push(c1);
-                result.push(c2);
+    let mut bytes = Vec::with_capacity(s.len());
+    let raw = s.as_bytes();
+    let mut i = 0usize;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            let h1 = raw[i + 1] as char;
+            let h2 = raw[i + 2] as char;
+            if let (Some(d1), Some(d2)) = (h1.to_digit(16), h2.to_digit(16)) {
+                bytes.push(((d1 << 4) | d2) as u8);
+                i += 3;
                 continue;
             }
         }
-        result.push(ch);
+        bytes.push(raw[i]);
+        i += 1;
     }
-    result
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -889,19 +1436,24 @@ pub fn parse_target_line_col(input: &str) -> (String, Option<usize>, Option<usiz
     let mut parsed_line = None;
     let mut parsed_col = None;
 
-    // 1. Fragment #L10-L20, #L15, #line-15
-    if let Some(pos) = s.find('#') {
+    // 1. Fragment #L10-L20, #L15, #line-15 (use last '#' and skip when inside a parent folder or ADS stream)
+    if let Some(pos) = s.rfind('#') {
         let frag = &s[pos + 1..];
-        s = &s[..pos];
-        let digits: String = frag.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(l) = digits.parse::<usize>() {
-            parsed_line = Some(l);
+        if !frag.contains('/') && !frag.contains('\\') && !frag.contains(':') {
+            s = &s[..pos];
+            let digits: String = frag.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(l) = digits.parse::<usize>() {
+                parsed_line = Some(l);
+            }
         }
     }
 
-    // 2. Query parameters (?...)
-    if let Some(pos) = s.find('?') {
-        s = &s[..pos];
+    // 2. Query parameters (?...) only in the final segment
+    if let Some(pos) = s.rfind('?') {
+        let query = &s[pos + 1..];
+        if !query.contains('/') && !query.contains('\\') && !query.contains(':') {
+            s = &s[..pos];
+        }
     }
 
     // 3. Parentheses like (179) or (179:10) at end of string
@@ -1047,24 +1599,47 @@ pub fn normalize_open_target(target: &str, workspace_dir: Option<&Path>) -> Resu
     }
 
     // 2. Strip file:/// or file:// scheme
-    let cleaned = if trimmed.starts_with("file:///") {
-        &trimmed["file:///".len()..]
-    } else if trimmed.starts_with("file://") {
-        &trimmed["file://".len()..]
-    } else {
-        trimmed
-    };
+    let cleaned = trimmed
+        .strip_prefix("file:///")
+        .or_else(|| trimmed.strip_prefix("file://"))
+        .unwrap_or(trimmed);
+
+    // 2b. If unstripped percent-decoded path directly exists on disk (e.g. a real filename containing '#'),
+    // resolve it directly before stripping fragments/queries.
+    let mut unstripped_decoded = percent_decode(cleaned);
+    #[cfg(target_os = "windows")]
+    if unstripped_decoded.starts_with('/')
+        && unstripped_decoded.len() > 2
+        && unstripped_decoded.chars().nth(2) == Some(':')
+    {
+        unstripped_decoded = unstripped_decoded[1..].to_string();
+    }
+    if !has_unsafe_windows_path_segment(&unstripped_decoded) {
+        let unstripped_path = PathBuf::from(&unstripped_decoded);
+        if unstripped_path.exists() {
+            return Ok(NormalizedTarget {
+                path: unstripped_path,
+                is_url: false,
+                line: None,
+                col: None,
+            });
+        }
+    }
 
     // 3. Extract line and column numbers before decoding percent or resolving
     let (path_part, line, col) = parse_target_line_col(cleaned);
 
-    // 4. URL percent-decode (e.g. %20 -> space)
+    // 4. URL percent-decode (e.g. %20 -> space, %23 -> #)
     let mut decoded = percent_decode(&path_part);
 
     // 5. On Windows, if path starts with `/C:` or `/c:`, strip the leading slash
     #[cfg(target_os = "windows")]
     if decoded.starts_with('/') && decoded.len() > 2 && decoded.chars().nth(2) == Some(':') {
         decoded = decoded[1..].to_string();
+    }
+
+    if has_unsafe_windows_path_segment(&decoded) {
+        return Err("Blocked unsafe Windows path, reserved DOS device name, or NTFS alternate data stream".to_string());
     }
 
     let path = PathBuf::from(&decoded);
@@ -1079,16 +1654,19 @@ pub fn normalize_open_target(target: &str, workspace_dir: Option<&Path>) -> Resu
         });
     }
 
-    // 7. Expand ~/... or .gemini/... relative to USERPROFILE / HOME
-    if decoded.starts_with('~') || decoded.starts_with(".gemini") {
+    // 7. Expand ~/... or .gemini/... relative to USERPROFILE / HOME (never expand ~backup etc.)
+    let is_home_tilde = decoded == "~" || decoded.starts_with("~/") || decoded.starts_with("~\\");
+    let is_dot_gemini = decoded == ".gemini" || decoded.starts_with(".gemini/") || decoded.starts_with(".gemini\\");
+    if is_home_tilde || is_dot_gemini {
         if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
             let home_path = PathBuf::from(home);
-            let sub = if decoded.starts_with("~/") || decoded.starts_with("~\\") {
-                &decoded[2..]
+            let candidate = if decoded == "~" {
+                home_path
+            } else if let Some(sub) = decoded.strip_prefix("~/").or_else(|| decoded.strip_prefix("~\\")) {
+                home_path.join(sub)
             } else {
-                &decoded
+                home_path.join(&decoded)
             };
-            let candidate = home_path.join(sub);
             if candidate.exists() {
                 return Ok(NormalizedTarget {
                     path: candidate,
@@ -1649,6 +2227,20 @@ mod tests {
     }
 
     #[test]
+    fn test_normalize_open_target_does_not_expand_non_home_tilde_names() {
+        let temp_dir = std::env::temp_dir().join(format!("gemini_test_tilde_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let rel_file = temp_dir.join("~backup");
+        std::fs::write(&rel_file, "ok").unwrap();
+
+        let target = normalize_open_target("~backup", Some(&temp_dir)).unwrap();
+        assert!(!target.is_url);
+        assert_eq!(target.path, rel_file);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
     fn test_fuzzy_workspace_search_and_line_stripping() {
         let temp_dir = std::env::temp_dir().join(format!("gemini_test_fuzzy_{}", uuid::Uuid::new_v4()));
         let sub_dir = temp_dir.join("backend").join("api");
@@ -1914,6 +2506,69 @@ mod tests {
             Some("System architect persona")
         );
 
+        // Save nested workspace + global agents in .agents/agents/<name>/agent.md and ~/.gemini/config/agents/<name>/agent.md
+        let fake_home = temp_ws.join("fake_home");
+        let saved_ws = save_custom_agent_definition_internal(
+            SaveCustomAgentPayload {
+                scope: "workspace".to_string(),
+                workspace_path: Some(temp_ws.to_string_lossy().to_string()),
+                name: "security-auditor".to_string(),
+                description: "Audits changes for flaws".to_string(),
+                body: "Review every diff carefully.".to_string(),
+                tools: vec!["read_file".to_string(), "grep_search".to_string()],
+                model: Some("pro".to_string()),
+                subagent: Some(true),
+                main_agent: Some(false),
+                command_execution_policy: Some("sandbox".to_string()),
+            },
+            Some(&fake_home),
+        )
+        .unwrap();
+        assert_eq!(saved_ws.name, "security-auditor");
+        assert_eq!(saved_ws.tools, vec!["read_file", "grep_search"]);
+        assert_eq!(saved_ws.model.as_deref(), Some("pro"));
+        assert_eq!(saved_ws.subagent, Some(true));
+        assert_eq!(saved_ws.main_agent, Some(false));
+        assert_eq!(saved_ws.command_execution_policy.as_deref(), Some("sandbox"));
+
+        let saved_global = save_custom_agent_definition_internal(
+            SaveCustomAgentPayload {
+                scope: "global".to_string(),
+                workspace_path: None,
+                name: "docs-writer".to_string(),
+                description: "Maintains markdown docs".to_string(),
+                body: "Keep docs concise.".to_string(),
+                tools: vec!["read_file".to_string(), "edit_file".to_string()],
+                model: None,
+                subagent: Some(true),
+                main_agent: Some(true),
+                command_execution_policy: None,
+            },
+            Some(&fake_home),
+        )
+        .unwrap();
+        assert_eq!(saved_global.scope.as_deref(), Some("global"));
+
+        let collected_all = collect_local_agent_personas(Some(&temp_ws), Some(&fake_home));
+        assert_eq!(collected_all.len(), 3);
+        assert!(collected_all.iter().any(|p| p.name == "docs-writer" && p.scope.as_deref() == Some("global")));
+
+        // Delete enforces strict allowed-directory containment and cleans empty folder
+        assert!(delete_custom_agent_definition_internal(
+            "../outside.md",
+            Some(&temp_ws.to_string_lossy()),
+            Some(&fake_home)
+        )
+        .is_err());
+        let saved_global_path = saved_global.file_path.unwrap();
+        assert!(delete_custom_agent_definition_internal(
+            &saved_global_path,
+            Some(&temp_ws.to_string_lossy()),
+            Some(&fake_home)
+        )
+        .unwrap());
+        assert!(!PathBuf::from(&saved_global_path).exists());
+
         let cli_personas = parse_agy_agents_output(
             "Available agents:\n  security-reviewer\tAudits code for vulnerabilities\n- researcher: Explores docs\nUsage: agy.exe agent [flags]",
         );
@@ -1931,6 +2586,55 @@ mod tests {
         let res = read_workspace_dir_internal(&temp_ws, Some("../nonexistent_escape"));
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("Access denied"));
+        let _ = std::fs::remove_dir_all(&temp_ws);
+    }
+
+    #[test]
+    fn test_windows_ads_reserved_devices_and_hash_uri_normalization() {
+        // NTFS Alternate Data Streams, reserved DOS devices, trailing dots/spaces, loopback shares
+        assert!(has_unsafe_windows_path_segment("C:\\repo\\file.txt:Zone.Identifier"));
+        assert!(has_unsafe_windows_path_segment("src/foo:$DATA"));
+        assert!(has_unsafe_windows_path_segment("C:\\repo\\CON"));
+        assert!(has_unsafe_windows_path_segment("C:\\repo\\nul.json"));
+        assert!(has_unsafe_windows_path_segment("COM1"));
+        assert!(has_unsafe_windows_path_segment("LPT9.log"));
+        assert!(has_unsafe_windows_path_segment("C:\\repo\\file.txt "));
+        assert!(has_unsafe_windows_path_segment("C:\\repo\\.env."));
+        assert!(has_unsafe_windows_path_segment("localhost\\c$\\Windows\\System32"));
+        assert!(is_unsafe_windows_unc_or_device_path("file://localhost/c$/Windows/win.ini"));
+        assert!(is_unsafe_windows_unc_or_device_path("127.0.0.1\\admin$\\foo"));
+
+        // Safe ordinary filenames stay permitted
+        assert!(!has_unsafe_windows_path_segment("C:\\repo\\src\\nul_helper.rs"));
+        assert!(!has_unsafe_windows_path_segment("C:\\repo\\dir#1\\SKILL.md"));
+        assert!(!has_unsafe_windows_path_segment("src/con_utils.ts"));
+
+        // Preserves '#' in directory names while still parsing #L12 anchors on the leaf file
+        let (p_dir_hash, l1, _) = parse_target_line_col("C:\\work\\dir#1\\SKILL.md");
+        assert_eq!(p_dir_hash, "C:\\work\\dir#1\\SKILL.md");
+        assert_eq!(l1, None);
+
+        let (p_dir_anchor, l2, _) = parse_target_line_col("C:\\work\\dir#1\\SKILL.md#L12");
+        assert_eq!(p_dir_anchor, "C:\\work\\dir#1\\SKILL.md");
+        assert_eq!(l2, Some(12));
+
+        // UTF-8 percent decoding (single-pass; preserves %25 as literal %)
+        assert_eq!(percent_decode("caf%C3%A9%20%231%2520.md"), "café #1%20.md");
+
+        // Real '#' filename on disk opens cleanly while ADS target is rejected
+        let temp_ws = std::env::temp_dir().join(format!("gemini_hash_ws_{}", uuid::Uuid::new_v4()));
+        let hash_dir = temp_ws.join("c#guide");
+        std::fs::create_dir_all(&hash_dir).unwrap();
+        let hash_file = hash_dir.join("notes#1.md");
+        std::fs::write(&hash_file, "# Guide").unwrap();
+
+        let resolved = normalize_open_target(&hash_file.to_string_lossy(), Some(&temp_ws)).unwrap();
+        assert_eq!(resolved.path, hash_file);
+        assert_eq!(resolved.line, None);
+
+        let ads_err = normalize_open_target(&format!("{}:Zone.Identifier", hash_file.to_string_lossy()), Some(&temp_ws));
+        assert!(ads_err.is_err());
+
         let _ = std::fs::remove_dir_all(&temp_ws);
     }
 }

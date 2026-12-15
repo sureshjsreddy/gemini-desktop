@@ -170,8 +170,8 @@ impl CliEngineAdapter for AgyEngineAdapter {
                 EngineSlashCommandMeta {
                     id: "usage".to_string(),
                     label: "/usage".to_string(),
-                    title: "Account Quota & Limits".to_string(),
-                    description: "Inspect Antigravity 5-hour and weekly quota limits (agy usage)".to_string(),
+                    title: "Live Session & Account Quota".to_string(),
+                    description: "Query ACP /usage for live context, cumulative tokens, and quota (agy 1.5.31+) or inspect /quota".to_string(),
                     category: "tool".to_string(),
                 },
             ],

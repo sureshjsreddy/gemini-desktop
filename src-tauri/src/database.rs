@@ -39,7 +39,7 @@ pub struct Session {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
     pub session_id: String,
@@ -47,6 +47,8 @@ pub struct Message {
     pub content: String,
     pub tool_calls_json: Option<String>,
     pub token_count: i64,
+    #[serde(default)]
+    pub acp_message_id: Option<String>,
     pub created_at: String,
 }
 
@@ -200,6 +202,8 @@ impl DbManager {
         // Migration: add ACP session binding columns to sessions table for native session/resume
         Self::ensure_column_exists(&conn, "sessions", "acp_session_id", "TEXT")?;
         Self::ensure_column_exists(&conn, "sessions", "acp_engine", "TEXT")?;
+        // Migration: add upstream ACP turn/message identifier for per-turn session/fork
+        Self::ensure_column_exists(&conn, "messages", "acp_message_id", "TEXT")?;
 
         // Performance indexes for workspace session listing and session message history
         conn.execute_batch(
@@ -479,7 +483,7 @@ impl DbManager {
         let mut found_target = false;
         {
             let mut msg_stmt = tx.prepare(
-                "SELECT id, role, content, tool_calls_json, token_count, created_at FROM messages WHERE session_id = ?1 ORDER BY created_at ASC"
+                "SELECT id, role, content, tool_calls_json, token_count, acp_message_id, created_at FROM messages WHERE session_id = ?1 ORDER BY created_at ASC"
             ).map_err(|e| e.to_string())?;
 
             let rows = msg_stmt.query_map(params![session_id], |row| {
@@ -490,7 +494,8 @@ impl DbManager {
                     content: row.get(2)?,
                     tool_calls_json: row.get(3)?,
                     token_count: row.get(4)?,
-                    created_at: row.get(5)?,
+                    acp_message_id: row.get(5)?,
+                    created_at: row.get(6)?,
                 })
             }).map_err(|e| e.to_string())?;
 
@@ -527,9 +532,9 @@ impl DbManager {
         for m in msgs_to_copy {
             let new_msg_id = format!("msg-{}", Uuid::new_v4());
             tx.execute(
-                "INSERT INTO messages (id, session_id, role, content, tool_calls_json, token_count, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![new_msg_id, new_id, m.role, m.content, m.tool_calls_json, m.token_count, m.created_at],
+                "INSERT INTO messages (id, session_id, role, content, tool_calls_json, token_count, acp_message_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![new_msg_id, new_id, m.role, m.content, m.tool_calls_json, m.token_count, m.acp_message_id, m.created_at],
             ).map_err(|e| e.to_string())?;
         }
 
@@ -546,13 +551,24 @@ impl DbManager {
         })
     }
 
+    /// Clears persisted upstream `acp_message_id` values on a session when forked locally without an ACP trajectory.
+    pub fn clear_session_acp_message_ids(&self, session_id: &str) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE messages SET acp_message_id = NULL WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     fn collect_messages_from(
         conn: &Connection,
         session_id: &str,
         target_message_id: &str,
     ) -> Result<(usize, Option<String>, Vec<Message>), String> {
         let mut stmt = conn.prepare(
-            "SELECT id, session_id, role, content, tool_calls_json, token_count, created_at FROM messages WHERE session_id = ?1 ORDER BY created_at ASC"
+            "SELECT id, session_id, role, content, tool_calls_json, token_count, acp_message_id, created_at FROM messages WHERE session_id = ?1 ORDER BY created_at ASC"
         ).map_err(|e| e.to_string())?;
 
         let rows = stmt.query_map(params![session_id], |row| {
@@ -563,7 +579,8 @@ impl DbManager {
                 content: row.get(3)?,
                 tool_calls_json: row.get(4)?,
                 token_count: row.get(5)?,
-                created_at: row.get(6)?,
+                acp_message_id: row.get(6)?,
+                created_at: row.get(7)?,
             })
         }).map_err(|e| e.to_string())?;
 
@@ -633,7 +650,7 @@ impl DbManager {
 
     pub fn list_messages(&self, session_id: &str) -> Result<Vec<Message>, String> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare("SELECT id, session_id, role, content, tool_calls_json, token_count, created_at FROM messages WHERE session_id = ?1 ORDER BY created_at ASC")
+        let mut stmt = conn.prepare("SELECT id, session_id, role, content, tool_calls_json, token_count, acp_message_id, created_at FROM messages WHERE session_id = ?1 ORDER BY created_at ASC")
             .map_err(|e| e.to_string())?;
 
         let rows = stmt.query_map(params![session_id], |row| {
@@ -644,7 +661,8 @@ impl DbManager {
                 content: row.get(3)?,
                 tool_calls_json: row.get(4)?,
                 token_count: row.get(5)?,
-                created_at: row.get(6)?,
+                acp_message_id: row.get(6)?,
+                created_at: row.get(7)?,
             })
         }).map_err(|e| e.to_string())?;
 
@@ -658,9 +676,9 @@ impl DbManager {
     pub fn save_message(&self, msg: Message) -> Result<(), String> {
         let conn = self.lock_conn()?;
         conn.execute(
-            "INSERT INTO messages (id, session_id, role, content, tool_calls_json, token_count, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![msg.id, msg.session_id, msg.role, msg.content, msg.tool_calls_json, msg.token_count, msg.created_at],
+            "INSERT INTO messages (id, session_id, role, content, tool_calls_json, token_count, acp_message_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![msg.id, msg.session_id, msg.role, msg.content, msg.tool_calls_json, msg.token_count, msg.acp_message_id, msg.created_at],
         ).map_err(|e| e.to_string())?;
 
         // Update session's updated_at timestamp (and atomically auto-assign title if still default)
@@ -818,6 +836,7 @@ mod tests {
             content: "First user prompt".to_string(),
             tool_calls_json: None,
             token_count: 10,
+            acp_message_id: None,
             created_at: "2026-10-24T10:00:00Z".to_string(),
         };
         let msg2 = Message {
@@ -827,6 +846,7 @@ mod tests {
             content: "First assistant response".to_string(),
             tool_calls_json: None,
             token_count: 20,
+            acp_message_id: None,
             created_at: "2026-10-24T10:01:00Z".to_string(),
         };
         let msg3 = Message {
@@ -836,6 +856,7 @@ mod tests {
             content: "Second user prompt to rewind".to_string(),
             tool_calls_json: None,
             token_count: 15,
+            acp_message_id: None,
             created_at: "2026-10-24T10:02:00Z".to_string(),
         };
         let msg4 = Message {
@@ -845,6 +866,7 @@ mod tests {
             content: "Second assistant response".to_string(),
             tool_calls_json: None,
             token_count: 30,
+            acp_message_id: None,
             created_at: "2026-10-24T10:03:00Z".to_string(),
         };
 
@@ -899,6 +921,7 @@ mod tests {
             content: "We discovered forty-two validator functions in the codebase.".to_string(),
             tool_calls_json: None,
             token_count: 12,
+            acp_message_id: None,
             created_at: Utc::now().to_rfc3339(),
         };
         db.save_message(msg).expect("failed to save message");
@@ -972,6 +995,7 @@ mod tests {
             content: "What is the sprint velocity?".to_string(),
             tool_calls_json: None,
             token_count: 6,
+            acp_message_id: None,
             created_at: Utc::now().to_rfc3339(),
         };
         db.save_message(msg).expect("failed to save message");
@@ -1002,6 +1026,7 @@ mod tests {
             content: "The quantum xylophone resonance frequency is 432 Hz.".to_string(),
             tool_calls_json: None,
             token_count: 10,
+            acp_message_id: None,
             created_at: Utc::now().to_rfc3339(),
         };
         db.save_message(msg).expect("failed to save message");
@@ -1055,6 +1080,7 @@ mod tests {
             content: "Build a reactive Svelte 5 dashboard with SQLite FTS5".to_string(),
             tool_calls_json: None,
             token_count: 10,
+            acp_message_id: None,
             created_at: Utc::now().to_rfc3339(),
         };
         db.save_message(user_msg).expect("failed to save user message");
@@ -1071,6 +1097,7 @@ mod tests {
             content: "Now add dark mode support".to_string(),
             tool_calls_json: None,
             token_count: 5,
+            acp_message_id: None,
             created_at: Utc::now().to_rfc3339(),
         };
         db.save_message(follow_up_msg).expect("failed to save follow-up message");
@@ -1092,6 +1119,7 @@ mod tests {
             content: "Hello from turn 1".to_string(),
             tool_calls_json: None,
             token_count: 5,
+            acp_message_id: None,
             created_at: "2026-01-01T10:00:00Z".to_string(),
         };
         let msg2 = Message {
@@ -1101,6 +1129,7 @@ mod tests {
             content: "Reply to turn 1".to_string(),
             tool_calls_json: None,
             token_count: 10,
+            acp_message_id: Some("acp-turn-1".to_string()),
             created_at: "2026-01-01T10:00:05Z".to_string(),
         };
         let msg3 = Message {
@@ -1110,6 +1139,7 @@ mod tests {
             content: "Hello from turn 2".to_string(),
             tool_calls_json: None,
             token_count: 5,
+            acp_message_id: None,
             created_at: "2026-01-01T10:01:00Z".to_string(),
         };
         db.save_message(msg1).unwrap();
@@ -1125,6 +1155,7 @@ mod tests {
         assert_eq!(forked_msgs.len(), 2);
         assert_eq!(forked_msgs[0].content, "Hello from turn 1");
         assert_eq!(forked_msgs[1].content, "Reply to turn 1");
+        assert_eq!(forked_msgs[1].acp_message_id.as_deref(), Some("acp-turn-1"));
         assert_ne!(forked_msgs[0].id, "msg-1");
         assert_ne!(forked_msgs[1].id, "msg-2");
     }
@@ -1141,6 +1172,7 @@ mod tests {
             content: "Question A".to_string(),
             tool_calls_json: None,
             token_count: 5,
+            acp_message_id: None,
             created_at: "2026-01-01T10:00:00Z".to_string(),
         };
         let msg2 = Message {
@@ -1150,6 +1182,7 @@ mod tests {
             content: "Answer B".to_string(),
             tool_calls_json: None,
             token_count: 8,
+            acp_message_id: None,
             created_at: "2026-01-01T10:00:05Z".to_string(),
         };
         db.save_message(msg1).unwrap();

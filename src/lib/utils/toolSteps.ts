@@ -5,6 +5,92 @@ import type {
   TurnMilestoneStep,
 } from "$lib/types";
 
+export interface SubagentStepMeta {
+  actionKind: "invoke" | "define" | "message" | "manage" | "swarm" | "workflow";
+  role?: string;
+  typeName?: string;
+  workspaceMode?: string;
+  model?: string;
+  targetAgent?: string;
+  action?: string;
+  brief?: string;
+  taskCount?: number;
+}
+
+function asNonEmptyStr(val: unknown): string | undefined {
+  if (typeof val !== "string") return undefined;
+  const t = val.trim();
+  return t.length > 0 ? t : undefined;
+}
+
+/**
+ * Extracts structured subagent / swarm orchestration metadata from a tool step when applicable.
+ */
+export function extractSubagentMeta(step: ToolExecutionStep): SubagentStepMeta | null {
+  const toolLower = (step.tool_name || "").trim().toLowerCase();
+  const titleLower = (step.title || "").trim().toLowerCase();
+  const isSubagentTool =
+    toolLower === "invoke_subagent" ||
+    toolLower === "define_subagent" ||
+    toolLower === "manage_subagents" ||
+    toolLower === "send_message" ||
+    toolLower === "swarm" ||
+    toolLower === "run_workflow" ||
+    toolLower.includes("subagent") ||
+    titleLower.startsWith("swarm ") ||
+    titleLower.startsWith("subagent:");
+  if (!isSubagentTool) return null;
+
+  const p =
+    step.parameters && typeof step.parameters === "object"
+      ? (step.parameters as Record<string, unknown>)
+      : {};
+
+  let actionKind: SubagentStepMeta["actionKind"] = "invoke";
+  if (toolLower === "swarm" || titleLower.startsWith("swarm ")) actionKind = "swarm";
+  else if (toolLower === "define_subagent") actionKind = "define";
+  else if (toolLower === "send_message") actionKind = "message";
+  else if (toolLower === "manage_subagents") actionKind = "manage";
+  else if (toolLower === "run_workflow") actionKind = "workflow";
+
+  const role = asNonEmptyStr(p.Role) ?? asNonEmptyStr(p.role);
+  const typeName = asNonEmptyStr(p.TypeName) ?? asNonEmptyStr(p.type);
+  const workspaceMode = asNonEmptyStr(p.Workspace) ?? asNonEmptyStr(p.workspace);
+  const model = asNonEmptyStr(p.Model) ?? asNonEmptyStr(p.model);
+  const targetAgent =
+    asNonEmptyStr(p.Name) ??
+    asNonEmptyStr(p.name) ??
+    asNonEmptyStr(p.Recipient) ??
+    asNonEmptyStr(p.recipient) ??
+    asNonEmptyStr(p.fork);
+  const action = asNonEmptyStr(p.action) ?? asNonEmptyStr(p.Action);
+  const brief =
+    asNonEmptyStr(p.Prompt) ??
+    asNonEmptyStr(p.prompt) ??
+    asNonEmptyStr(p.brief) ??
+    asNonEmptyStr(p.Message) ??
+    asNonEmptyStr(p.message) ??
+    asNonEmptyStr(p.Description) ??
+    asNonEmptyStr(p.description);
+  const taskCount = Array.isArray(p.tasks)
+    ? p.tasks.length
+    : typeof p.n === "number" && p.n > 0
+    ? p.n
+    : undefined;
+
+  return {
+    actionKind,
+    role,
+    typeName,
+    workspaceMode,
+    model,
+    targetAgent,
+    action,
+    brief,
+    taskCount,
+  };
+}
+
 /**
  * Resolves a human-friendly title for a tool execution step.
  * Prevents machine identifiers like "call_0" or "tool" from being displayed to users.
@@ -18,6 +104,23 @@ export function resolveHumanFriendlyTitle(step: ToolExecutionStep): string {
     rawTitle.startsWith("call_") ||
     rawTitle.startsWith("tool-") ||
     /^[0-9_\-]+$/.test(rawTitle);
+
+  const subMeta = extractSubagentMeta(step);
+  if (subMeta) {
+    if (subMeta.actionKind === "swarm") {
+      if (subMeta.action && subMeta.targetAgent) {
+        return `Swarm ${subMeta.action}: @${subMeta.targetAgent}`;
+      }
+      if (subMeta.action) return `Swarm: ${subMeta.action}`;
+    }
+    if (subMeta.actionKind === "message" && subMeta.targetAgent) {
+      return `Message -> ${subMeta.targetAgent}`;
+    }
+    const label = subMeta.role || subMeta.targetAgent;
+    if (label && subMeta.typeName) return `${label} (${subMeta.typeName})`;
+    if (label) return label;
+    if (subMeta.typeName) return `Subagent: ${subMeta.typeName}`;
+  }
 
   const p = step.parameters;
   if (p && typeof p === "object") {
@@ -234,7 +337,7 @@ export function formatDuration(ms: number | undefined | null): string {
   return `${hours}h ${remMinutes}m`;
 }
 
-export type ToolCategory = "explore" | "edit" | "command" | "web" | "other";
+export type ToolCategory = "explore" | "edit" | "command" | "web" | "subagent" | "other";
 
 export interface ProgressPhaseNode {
   id: string;
@@ -251,7 +354,7 @@ export interface LiveWorkFocus {
 
 export interface ImpactChip {
   id: string;
-  kind: "file" | "command_ok" | "command_err" | "explore_summary";
+  kind: "file" | "command_ok" | "command_err" | "explore_summary" | "subagent_summary";
   label: string;
   detail?: string;
 }
@@ -263,6 +366,7 @@ export interface TurnReceiptSummary {
   commandCount: number;
   failedCount: number;
   exploreCount: number;
+  subagentCount: number;
   milestoneTotal: number;
   milestoneDone: number;
 }
@@ -339,6 +443,9 @@ export function extractTodoMilestonesFromToolStep(
 }
 
 export function classifyToolStep(step: ToolExecutionStep): ToolCategory {
+  if (extractSubagentMeta(step) !== null) {
+    return "subagent";
+  }
   const name = `${step.tool_name || ""} ${step.title || ""}`.toLowerCase();
   if (
     name.includes("run_command") ||
@@ -458,6 +565,7 @@ export function deriveProgressPhases(
     edit: { active: "Updating files", done: "Updated files" },
     command: { active: "Verifying & running", done: "Ran verification" },
     web: { active: "Checking references", done: "Checked references" },
+    subagent: { active: "Running subagents", done: "Ran subagents" },
     other: { active: "Working", done: "Completed" },
   };
 
@@ -543,6 +651,13 @@ export function buildLiveWorkFocus(
         category: cat,
         exploreBurstCount: 0,
       };
+    case "subagent":
+      return {
+        verb: "Delegating",
+        target: cleanTarget,
+        category: cat,
+        exploreBurstCount: 0,
+      };
     default:
       return {
         verb: "Working on",
@@ -565,6 +680,7 @@ export function extractImpactChips(steps: ToolExecutionStep[]): {
   const editedFiles: string[] = [];
   let commandOk = 0;
   let commandErr = 0;
+  let subagentCount = 0;
 
   for (const s of actionable) {
     const cat = classifyToolStep(s);
@@ -579,6 +695,8 @@ export function extractImpactChips(steps: ToolExecutionStep[]): {
       } else if (s.status === "completed") {
         commandOk++;
       }
+    } else if (cat === "subagent") {
+      subagentCount++;
     }
   }
 
@@ -591,6 +709,14 @@ export function extractImpactChips(steps: ToolExecutionStep[]): {
     kind: "file",
     label: fileName,
   }));
+
+  if (subagentCount > 0) {
+    chips.push({
+      id: "subagent-summary",
+      kind: "subagent_summary",
+      label: `${subagentCount} ${subagentCount === 1 ? "subagent" : "subagents"}`,
+    });
+  }
 
   if (commandErr > 0) {
     chips.push({
@@ -621,6 +747,7 @@ export function buildTurnReceiptSummary(
   const failedCount = actionable.filter((s) => s.status === "failed").length;
   const exploreCount = actionable.filter((s) => classifyToolStep(s) === "explore").length;
   const commandCount = actionable.filter((s) => classifyToolStep(s) === "command").length;
+  const subagentCount = actionable.filter((s) => classifyToolStep(s) === "subagent").length;
   const milestoneTotal = milestones.length;
   const milestoneDone = milestones.filter((m) => m.status === "completed").length;
   const hasFailedMilestone = milestones.some((m) => m.status === "failed");
@@ -657,6 +784,11 @@ export function buildTurnReceiptSummary(
         commandCount === 1 ? "Ran 1 command" : `Ran ${commandCount} commands`,
       );
     }
+    if (subagentCount > 0) {
+      parts.push(
+        subagentCount === 1 ? "1 subagent" : `${subagentCount} subagents`,
+      );
+    }
     if (parts.length === 0 && exploreCount > 0) {
       parts.push(
         exploreCount === 1
@@ -680,6 +812,7 @@ export function buildTurnReceiptSummary(
     commandCount,
     failedCount,
     exploreCount,
+    subagentCount,
     milestoneTotal,
     milestoneDone,
   };

@@ -114,6 +114,18 @@ export function createAcpEventBridge(deps: AcpBridgeDeps): {
 
   return {
     async start() {
+      await register<{ sessionId?: string; messageId?: string }>(
+        "acp-message-id",
+        (payload) => {
+          const sid = payload?.sessionId;
+          const mid = payload?.messageId?.trim();
+          if (!sid || !mid) return;
+          const streamStates = deps.getStreamStates();
+          const state = ensureStreamState(streamStates, sid);
+          state.acpMessageId = mid;
+        }
+      );
+
       await register<{ session_id: string; delta: string; is_done: boolean; reset?: boolean }>(
         "acp-chunk",
         (payload) => {

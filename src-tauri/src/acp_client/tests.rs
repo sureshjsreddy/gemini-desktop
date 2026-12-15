@@ -485,18 +485,35 @@ fn test_resolve_human_friendly_tool_title() {
 #[test]
 fn test_parse_agent_capabilities_and_error_formatting() {
     let agy_init = serde_json::json!({
+        "agentInfo": { "name": "Antigravity ACP Server", "version": "1.5.31" },
+        "authMethods": [
+            { "id": "oauth-personal", "name": "Continue with Google", "description": "Google OAuth" },
+            { "id": "gemini-api-key", "name": "Gemini API key" }
+        ],
         "agentCapabilities": {
-            "promptCapabilities": { "image": true, "embeddedContext": true },
-            "sessionCapabilities": { "resume": {}, "additionalDirectories": {} },
-            "_meta": { "antigravity": { "systemPrompt": { "append": true } } }
+            "loadSession": true,
+            "promptCapabilities": { "image": true, "audio": true, "embeddedContext": true },
+            "sessionCapabilities": { "resume": {}, "load": {}, "list": {}, "fork": {}, "additionalDirectories": {} },
+            "auth": { "logout": {} },
+            "_meta": { "antigravity": { "systemPrompt": { "append": true }, "autoReview": true } }
         }
     });
     let caps = parse_agent_capabilities(&agy_init);
     assert!(caps.supports_resume);
+    assert!(caps.supports_load);
+    assert!(caps.supports_list);
+    assert!(caps.supports_fork);
     assert!(caps.supports_image);
+    assert!(caps.supports_audio);
     assert!(caps.supports_embedded_context);
     assert!(caps.supports_additional_dirs);
     assert!(caps.supports_system_prompt_append);
+    assert!(caps.supports_auto_review);
+    assert!(caps.supports_auth_logout);
+    assert_eq!(caps.agent_name.as_deref(), Some("Antigravity ACP Server"));
+    assert_eq!(caps.agent_version.as_deref(), Some("1.5.31"));
+    assert_eq!(caps.auth_methods.len(), 2);
+    assert_eq!(caps.auth_methods[0].id, "oauth-personal");
 
     let gemini_init = serde_json::json!({
         "agentCapabilities": {
@@ -505,7 +522,13 @@ fn test_parse_agent_capabilities_and_error_formatting() {
     });
     let g_caps = parse_agent_capabilities(&gemini_init);
     assert!(!g_caps.supports_resume);
+    assert!(!g_caps.supports_load);
+    assert!(!g_caps.supports_list);
     assert!(!g_caps.supports_system_prompt_append);
+    assert!(g_caps.agent_version.is_none());
+
+    let media_err = serde_json::json!({ "code": -32602, "message": "Video has zero duration" });
+    assert!(format_acp_error_message(&media_err).contains("Media attachment rejected"));
 
     let auth_err = serde_json::json!({ "code": -32000, "message": "401 UNAUTHENTICATED" });
     assert!(format_acp_error_message(&auth_err).contains("Authentication required"));
@@ -988,6 +1011,39 @@ fn test_safe_acp_fs_path_and_utf8_truncation() {
     assert!(resolve_safe_acp_fs_path("mcp_config.json", Some(ws), true).is_err());
     assert!(resolve_safe_acp_fs_path("hooks.json", Some(ws), true).is_err());
     assert!(resolve_safe_acp_fs_path("src/app.ts", Some(ws), true).is_ok());
+    // Windows NTFS ADS, reserved DOS device names, trailing dots/spaces, loopback admin shares
+    assert!(resolve_safe_acp_fs_path("src/app.ts:Zone.Identifier", Some(ws), false).is_err());
+    assert!(resolve_safe_acp_fs_path("src/app.ts:$DATA", Some(ws), true).is_err());
+    assert!(resolve_safe_acp_fs_path("CON", Some(ws), true).is_err());
+    assert!(resolve_safe_acp_fs_path("nul.json", Some(ws), false).is_err());
+    assert!(resolve_safe_acp_fs_path("src/app.ts.", Some(ws), true).is_err());
+    assert!(resolve_safe_acp_fs_path("src/dir /app.ts", Some(ws), true).is_err());
+    assert!(resolve_safe_acp_fs_path("file://localhost/c$/Windows/win.ini", Some(ws), false).is_err());
+
+    // Symlink/junction canonicalization blocks workspace escapes and symlinks into sensitive dirs
+    let temp_sym_root = std::env::temp_dir().join(format!("gemini_acp_sym_{}", uuid::Uuid::new_v4()));
+    let sym_ws = temp_sym_root.join("ws");
+    let sym_src = sym_ws.join("src");
+    let sym_git = sym_ws.join(".git");
+    let external_dir = temp_sym_root.join("outside");
+    std::fs::create_dir_all(&sym_src).unwrap();
+    std::fs::create_dir_all(&sym_git).unwrap();
+    std::fs::create_dir_all(&external_dir).unwrap();
+    std::fs::write(sym_git.join("config"), "[core]").unwrap();
+    std::fs::write(external_dir.join("secret.txt"), "top-secret").unwrap();
+
+    #[cfg(unix)]
+    let sym_created = std::os::unix::fs::symlink(&sym_git, sym_src.join("git_link")).is_ok()
+        && std::os::unix::fs::symlink(&external_dir, sym_src.join("ext_link")).is_ok();
+    #[cfg(windows)]
+    let sym_created = std::os::windows::fs::symlink_dir(&sym_git, sym_src.join("git_link")).is_ok()
+        && std::os::windows::fs::symlink_dir(&external_dir, sym_src.join("ext_link")).is_ok();
+
+    if sym_created {
+        assert!(resolve_safe_acp_fs_path("src/git_link/config", Some(&sym_ws), true).is_err());
+        assert!(resolve_safe_acp_fs_path("src/ext_link/secret.txt", Some(&sym_ws), false).is_err());
+    }
+    let _ = std::fs::remove_dir_all(&temp_sym_root);
 
     // UTF-8 multi-byte CJK & ZWJ emoji strings never panic when truncated (> 60 Unicode chars)
     let cjk_cmd = "echo 日本語テスト文字列がとても長い場合でも境界でパニックしないことを確認する長文コマンド実行テスト検証用サンプル文字列";
@@ -1047,4 +1103,139 @@ fn test_classify_acp_error_categories_and_urls() {
         "message": "Model failed after exhausting combined reasoning and output tokens"
     });
     assert_eq!(classify_acp_error(&reasoning).category, "reasoning_output_limit");
+}
+
+#[test]
+fn test_filter_persistent_permission_options_and_response_enforcement() {
+    let base_opts = vec![
+        PermissionOption {
+            option_id: "proceed_once".to_string(),
+            name: "Allow once".to_string(),
+            kind: "allow_once".to_string(),
+        },
+        PermissionOption {
+            option_id: "proceed_always_and_save".to_string(),
+            name: "Always allow".to_string(),
+            kind: "allow_always".to_string(),
+        },
+        PermissionOption {
+            option_id: "cancel".to_string(),
+            name: "Reject".to_string(),
+            kind: "reject_once".to_string(),
+        },
+    ];
+
+    // Normal edit keeps persistent allow option
+    let normal_params = serde_json::json!({ "path": "src/main.ts" });
+    let normal_ctx = AutoEditCheck {
+        tool_name: "edit_file",
+        kind: Some("edit"),
+        reason: None,
+        locations: None,
+        parameters: &normal_params,
+        content: None,
+        auto_review: None,
+        is_ask_question: false,
+    };
+    let (kept, restricted) = filter_permission_options_for_request(base_opts.clone(), &normal_ctx);
+    assert!(!restricted);
+    assert_eq!(kept.len(), 3);
+
+    // Escalated / wildcard shell / sensitive path / root path strips proceed_always*
+    let root_params = serde_json::json!({ "path": "/" });
+    let wildcard_cmd = serde_json::json!({ "CommandLine": "git *" });
+    let escalated = serde_json::json!({ "escalated": true });
+    for ctx in [
+        AutoEditCheck {
+            tool_name: "edit_file",
+            kind: Some("edit"),
+            reason: None,
+            locations: None,
+            parameters: &normal_params,
+            content: None,
+            auto_review: Some(&escalated),
+            is_ask_question: false,
+        },
+        AutoEditCheck {
+            tool_name: "edit_file",
+            kind: Some("edit"),
+            reason: None,
+            locations: None,
+            parameters: &root_params,
+            content: None,
+            auto_review: None,
+            is_ask_question: false,
+        },
+        AutoEditCheck {
+            tool_name: "run_command",
+            kind: Some("execute"),
+            reason: None,
+            locations: None,
+            parameters: &wildcard_cmd,
+            content: None,
+            auto_review: None,
+            is_ask_question: false,
+        },
+    ] {
+        let (filtered, was_restricted) =
+            filter_permission_options_for_request(base_opts.clone(), &ctx);
+        assert!(was_restricted);
+        assert!(!filtered.iter().any(|o| o.option_id.contains("always")));
+        assert!(filtered.iter().any(|o| o.option_id == "proceed_once"));
+
+        // Passing an unlisted proceed_always_and_save optionId downgrades to proceed_once
+        let payload = build_permission_response_payload(
+            true,
+            Some("proceed_always_and_save".to_string()),
+            Some(filtered),
+        );
+        assert_eq!(
+            payload.pointer("/outcome/optionId").and_then(|v| v.as_str()),
+            Some("proceed_once")
+        );
+    }
+
+    // Mismatched read_file persistent option on an edit prompt is stripped even without escalation
+    let read_always_on_edit = vec![
+        PermissionOption {
+            option_id: "proceed_always_tool".to_string(),
+            name: "Allow reading (read_file)".to_string(),
+            kind: "allow_always".to_string(),
+        },
+        PermissionOption {
+            option_id: "cancel".to_string(),
+            name: "Reject".to_string(),
+            kind: "reject_once".to_string(),
+        },
+    ];
+    let (filtered_read, stripped_read) =
+        filter_permission_options_for_request(read_always_on_edit, &normal_ctx);
+    assert!(stripped_read);
+    assert!(filtered_read.iter().any(|o| o.option_id == "proceed_once"));
+    assert!(!filtered_read.iter().any(|o| o.option_id == "proceed_always_tool"));
+}
+
+#[test]
+fn test_subagent_tool_title_and_summary_formatting() {
+    let params = serde_json::json!({
+        "TypeName": "research",
+        "Role": "Auth Flow Tracer",
+        "Workspace": "inherit"
+    });
+    let title = resolve_human_friendly_tool_title("invoke_subagent", "", Some(&params));
+    assert_eq!(title, "Auth Flow Tracer (research)");
+    assert_eq!(
+        generate_concise_tool_summary("invoke_subagent", &title, "completed", None, None),
+        "🤖 Subagent: Auth Flow Tracer (research)"
+    );
+
+    let swarm_params = serde_json::json!({
+        "action": "add",
+        "name": "verifier",
+        "workspace": "share"
+    });
+    assert_eq!(
+        resolve_human_friendly_tool_title("swarm", "", Some(&swarm_params)),
+        "Swarm add: @verifier"
+    );
 }
