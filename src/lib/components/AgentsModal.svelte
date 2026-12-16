@@ -327,13 +327,13 @@
             Active: <strong class="text-accent-theme">{activePersonaName || "Default agent"}</strong>
           </span>
           {#if activeEngine !== "agy"}
-            <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-              --agent applies on agy
+            <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+              Subagent discovery · --agent applies on agy
             </span>
           {/if}
         </div>
         <p class="text-xs text-secondary-theme">
-          Browse, create, and switch <code class="font-mono">.agents/agents/</code> &amp; <code class="font-mono">~/.gemini/config/agents/</code> personas (<code class="font-mono">--agent</code>).
+          Browse, create, and switch <code class="font-mono">.agents/agents/</code>, <code class="font-mono">.gemini/agents/</code> (incl. symlinks), &amp; <code class="font-mono">~/.gemini/config/agents/</code> personas.
         </p>
       </div>
     </div>

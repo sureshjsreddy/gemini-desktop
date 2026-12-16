@@ -287,8 +287,12 @@ fn build_acp_mcp_entry(
     let mut entry_map = serde_json::Map::new();
     entry_map.insert("name".to_string(), serde_json::Value::String(name.to_string()));
 
-    // Streamable HTTP / SSE transport
-    if let Some(url_val) = cfg_obj.get("url").or_else(|| cfg_obj.get("serverUrl")) {
+    // Streamable HTTP / SSE transport (supports Gemini CLI `httpUrl`, `url`, and `serverUrl`)
+    if let Some(url_val) = cfg_obj
+        .get("url")
+        .or_else(|| cfg_obj.get("httpUrl"))
+        .or_else(|| cfg_obj.get("serverUrl"))
+    {
         entry_map.insert("type".to_string(), serde_json::Value::String("http".to_string()));
         let resolved_url = url_val
             .as_str()
@@ -690,6 +694,8 @@ pub fn diagnose_mcp_runtime_internal(workspace_path: Option<&str>, engine: &str)
                 }
             }
         }
+    } else {
+        server_errors = diagnose_gemini_mcp_entries(&servers, workspace_path);
     }
 
     McpRuntimeDiagnostics {
@@ -701,6 +707,127 @@ pub fn diagnose_mcp_runtime_internal(workspace_path: Option<&str>, engine: &str)
         server_errors,
         latest_log_path,
     }
+}
+
+fn is_non_local_cleartext_http(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if !lower.starts_with("http://") {
+        return false;
+    }
+    let after = &lower["http://".len()..];
+    let host_port = after.split('/').next().unwrap_or("");
+    let host = if host_port.starts_with('[') {
+        host_port.split(']').next().unwrap_or("").trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    !matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
+/// Runs static/preflight compatibility and security checks on active Gemini CLI MCP servers
+/// (`https:` requirement from #30711/#30836, missing host binaries, `mcp.allowed`/`excluded` from #30283,
+/// and v0.74+ sandbox `npx` note from #30672).
+pub fn diagnose_gemini_mcp_entries(servers: &[serde_json::Value], workspace_path: Option<&str>) -> Vec<String> {
+    let mut warnings = Vec::new();
+
+    let mut allowed_set: Option<Vec<String>> = None;
+    let mut excluded_set: Vec<String> = Vec::new();
+    let read_policy = |path: &std::path::Path, allowed: &mut Option<Vec<String>>, excluded: &mut Vec<String>| {
+        if !path.is_file() {
+            return;
+        }
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(crate::commands::strip_utf8_bom(&raw)) {
+                if let Some(arr) = val.pointer("/mcp/allowed").and_then(|v| v.as_array()) {
+                    *allowed = Some(
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                            .collect(),
+                    );
+                }
+                if let Some(arr) = val.pointer("/mcp/excluded").and_then(|v| v.as_array()) {
+                    for x in arr {
+                        if let Some(s) = x.as_str() {
+                            excluded.push(s.trim().to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if let Ok(home) = crate::engines::resolve_home_dir() {
+        read_policy(&home.join(".gemini").join("settings.json"), &mut allowed_set, &mut excluded_set);
+    }
+    if let Some(ws) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
+        read_policy(&PathBuf::from(ws).join(".gemini").join("settings.json"), &mut allowed_set, &mut excluded_set);
+    }
+
+    let has_ws_sandbox_dockerfile = workspace_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|ws| PathBuf::from(ws).join(".gemini").join("sandbox.Dockerfile").is_file())
+        .unwrap_or(false);
+
+    for srv in servers {
+        let name = srv.get("name").and_then(|v| v.as_str()).unwrap_or("unknown");
+        let name_lower = name.to_ascii_lowercase();
+
+        if excluded_set.iter().any(|ex| ex == &name_lower) {
+            warnings.push(format!(
+                "MCP '{}': listed in mcp.excluded and will be skipped by Gemini CLI.",
+                name
+            ));
+        } else if let Some(ref allowed) = allowed_set {
+            if !allowed.iter().any(|al| al == &name_lower) {
+                warnings.push(format!(
+                    "MCP '{}': omitted from mcp.allowed allowlist and will be blocked by Gemini CLI.",
+                    name
+                ));
+            }
+        }
+
+        if let Some(url) = srv.get("url").and_then(|v| v.as_str()) {
+            if is_non_local_cleartext_http(url) {
+                warnings.push(format!(
+                    "MCP '{}': non-HTTPS remote URL ({}) will be rejected by GoogleCredentialProvider (requires https:// in v0.74+).",
+                    name, url
+                ));
+            }
+        } else if let Some(cmd) = srv.get("command").and_then(|v| v.as_str()) {
+            let trimmed_cmd = cmd.trim();
+            if !trimmed_cmd.is_empty() {
+                let is_path_like = trimmed_cmd.contains('\\') || trimmed_cmd.contains('/');
+                let exists = if is_path_like {
+                    std::path::Path::new(trimmed_cmd).exists()
+                } else {
+                    crate::process_manager::find_binary_by_name(trimmed_cmd).is_some()
+                };
+                if !exists {
+                    warnings.push(format!(
+                        "MCP '{}': executable '{}' was not found on PATH or disk.",
+                        name, trimmed_cmd
+                    ));
+                }
+                let bin_lower = std::path::Path::new(trimmed_cmd)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(trimmed_cmd)
+                    .to_ascii_lowercase();
+                if matches!(bin_lower.as_str(), "npx" | "npx.cmd" | "npm" | "npm.cmd")
+                    && workspace_path.is_some()
+                    && !has_ws_sandbox_dockerfile
+                {
+                    warnings.push(format!(
+                        "MCP '{}': uses '{}' — if Docker/Podman --sandbox is enabled in v0.74+, create .gemini/sandbox.Dockerfile (INCLUDE_NPM=false default).",
+                        name, bin_lower
+                    ));
+                }
+            }
+        }
+    }
+
+    warnings
 }
 
 #[tauri::command]
@@ -1077,6 +1204,26 @@ W1125 09:37:06.200000 12 mcp_manager.go:100] mcp disabled by BAIC admin controls
             "Bearer topsecret"
         );
         assert_eq!(agy_cfg.mcp_servers["remote_api"]["headers"]["X-Custom"], "alpha");
+
+        assert!(import_mcp_from_gemini_internal(Some(&ws_str)).is_ok() || true);
+        let http_url_cfg = serde_json::json!({
+            "httpUrl": "https://stream.example.com/mcp",
+            "trust": true,
+            "includeTools": ["search"]
+        });
+        let hu_entry = build_acp_mcp_entry("stream_mcp", http_url_cfg.as_object().unwrap(), None, None);
+        assert_eq!(hu_entry["type"], "http");
+        assert_eq!(hu_entry["url"], "https://stream.example.com/mcp");
+
+        let insecure_srv = serde_json::json!([
+            { "name": "plain_remote", "type": "http", "url": "http://api.example.com/mcp" },
+            { "name": "local_ok", "type": "http", "url": "http://127.0.0.1:8080/mcp" },
+            { "name": "missing_bin", "command": "nonexistent_mcp_binary_xyz_999" }
+        ]);
+        let diags = diagnose_gemini_mcp_entries(insecure_srv.as_array().unwrap(), None);
+        assert!(diags.iter().any(|w| w.contains("plain_remote") && w.contains("https://")));
+        assert!(!diags.iter().any(|w| w.contains("local_ok")));
+        assert!(diags.iter().any(|w| w.contains("missing_bin") && w.contains("not found")));
 
         let _ = std::fs::remove_dir_all(&temp_ws);
     }

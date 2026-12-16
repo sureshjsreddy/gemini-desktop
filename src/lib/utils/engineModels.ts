@@ -55,11 +55,60 @@ export function getEffectiveModel(model: string | undefined, engine: string | un
 }
 
 /**
- * Formats token context window numbers concisely (e.g. `1048576` -> `1049k`, `65536` -> `66k`).
+ * Formats token context & output window numbers concisely (e.g. `1048576` -> `1049k ctx`,
+ * or with output limit `1048576, 65536` -> `1049k ctx · 66k out`).
  */
-export function formatContextLimitLabel(inputTokens?: number | null): string {
+export function formatContextLimitLabel(
+  inputTokens?: number | null,
+  outputTokens?: number | null,
+): string {
   if (!inputTokens || inputTokens <= 0) return "";
-  return `${Math.round(inputTokens / 1000)}k ctx`;
+  const base = `${Math.round(inputTokens / 1000)}k ctx`;
+  if (outputTokens && outputTokens > 0) {
+    return `${base} · ${Math.round(outputTokens / 1000)}k out`;
+  }
+  return base;
+}
+
+/**
+ * Parses `/model`, `/model <name>`, or `/model set <name> [--persist]` commands (`Gemini CLI #30137`).
+ */
+export function parseSlashModelCommand(rawInput: string): {
+  isModelCommand: boolean;
+  requestedModel: string | null;
+  invalidReason?: string;
+} | null {
+  const trimmed = rawInput.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === "/model") {
+    return { isModelCommand: true, requestedModel: null };
+  }
+  if (!lower.startsWith("/model ") && !lower.startsWith("/model\t")) {
+    return null;
+  }
+  const tokens = trimmed.slice(6).trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) {
+    return { isModelCommand: true, requestedModel: null };
+  }
+  const filtered = tokens.filter((t) => t !== "--persist" && t !== "-p");
+  if (filtered[0]?.toLowerCase() === "set") {
+    filtered.shift();
+  }
+  if (filtered.length === 0) {
+    return {
+      isModelCommand: true,
+      requestedModel: null,
+      invalidReason: "Usage: /model <model-id> (e.g., /model gemini-3.5-flash or /model auto)",
+    };
+  }
+  if (filtered.length > 1 || !/^[a-zA-Z0-9._:/-]+$/.test(filtered[0])) {
+    return {
+      isModelCommand: true,
+      requestedModel: null,
+      invalidReason: `Invalid model identifier "${filtered.join(" ")}". Use a valid model ID such as gemini-3.5-flash or auto.`,
+    };
+  }
+  return { isModelCommand: true, requestedModel: filtered[0] };
 }
 
 /**

@@ -185,8 +185,31 @@ export type AcpErrorCategory =
   | "forbidden_tos"
   | "proxy_auth"
   | "auth_required"
+  | "network_tls"
+  | "sandbox_npm_missing"
   | "reasoning_output_limit"
   | "generic";
+
+export interface AcpSessionCapabilitiesPayload {
+  sessionId?: string;
+  models?: {
+    availableModels?: Array<{
+      modelId?: string;
+      id?: string;
+      name?: string;
+      description?: string;
+    }>;
+    currentModelId?: string;
+  };
+  modes?: {
+    availableModes?: Array<{
+      id?: string;
+      name?: string;
+      description?: string;
+    }>;
+    currentModeId?: string;
+  };
+}
 
 export interface AcpErrorNotice {
   category: AcpErrorCategory;
@@ -328,10 +351,15 @@ export interface McpServerConfig {
   env?: Record<string, string>;
   cwd?: string;
   url?: string;
+  httpUrl?: string;
   serverUrl?: string;
   headers?: Record<string, string>;
   eager?: boolean;
   disabled?: boolean;
+  trust?: boolean;
+  timeout?: number;
+  includeTools?: string[];
+  excludeTools?: string[];
 }
 
 export interface McpConfigResponse {
@@ -784,6 +812,58 @@ export interface AgyAgentPersona {
   mainAgent?: boolean | null;
   commandExecutionPolicy?: string | null;
   body?: string | null;
+}
+
+export interface GeminiSandboxReadiness {
+  hasSandboxDockerfile: boolean;
+  sandboxDockerfilePath: string;
+  npxMcpServers: string[];
+  customSandboxImageConfigured: boolean;
+  recommendedDockerfile: string;
+}
+
+export interface GeminiExtensionInfo {
+  name: string;
+  version?: string | null;
+  description?: string | null;
+  path: string;
+  scope: string;
+  isSymlink: boolean;
+  contextFileName?: string | null;
+  mcpServers: string[];
+  hasHooks: boolean;
+  excludeToolsCount: number;
+}
+
+export interface DailyTokenStat {
+  date: string;
+  tokens: number;
+  turns: number;
+}
+
+export interface PolicyRuleWarning {
+  file: string;
+  scope: string;
+  line: number;
+  message: string;
+}
+
+export interface ThemeJsonInfo {
+  exists: boolean;
+  path: string;
+  themeNames: string[];
+}
+
+export interface GeminiRuntimeInsights {
+  heatmapDays: DailyTokenStat[];
+  totalTokens: number;
+  activeDays: number;
+  currentStreak: number;
+  tmpFilesCount: number;
+  tmpTotalBytes: number;
+  themeJson: ThemeJsonInfo;
+  policyWarnings: PolicyRuleWarning[];
+  policyFilesScanned: number;
 }
 
 

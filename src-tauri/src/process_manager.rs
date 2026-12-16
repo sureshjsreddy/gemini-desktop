@@ -269,6 +269,59 @@ impl ProcessSupervisor {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     }
 
+    /// Environment variables excluded from workspace `.env` / `.env.local` auto-injection
+    /// (mirrors Gemini CLI v0.74.0 #30711/#30836 workspace env isolation).
+    pub const RESTRICTED_WORKSPACE_DOTENV_VARS: [&'static str; 6] = [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "NODE_EXTRA_CA_CERTS",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+    ];
+
+    /// Returns `true` when `raw` matches a valid Vertex AI region DNS-label (`^[a-zA-Z0-9-]+$`, 1..=63 chars).
+    pub fn is_valid_vertex_location_syntax(raw: &str) -> bool {
+        !raw.is_empty() && raw.len() <= 63 && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }
+
+    /// Filters restricted proxy/TLS overrides and malformed `GOOGLE_CLOUD_LOCATION` values from workspace `.env` maps.
+    pub fn filter_workspace_dotenv_vars(
+        envs: std::collections::HashMap<String, String>,
+    ) -> std::collections::HashMap<String, String> {
+        envs.into_iter()
+            .filter(|(k, v)| {
+                if Self::RESTRICTED_WORKSPACE_DOTENV_VARS
+                    .iter()
+                    .any(|restricted| k.eq_ignore_ascii_case(restricted))
+                {
+                    return false;
+                }
+                if k.eq_ignore_ascii_case("GOOGLE_CLOUD_LOCATION")
+                    && !Self::is_valid_vertex_location_syntax(v)
+                {
+                    return false;
+                }
+                true
+            })
+            .collect()
+    }
+
+    /// Reads workspace `.env` and `.env.local` in precedence order while stripping
+    /// proxy/TLS overrides and invalid `GOOGLE_CLOUD_LOCATION` values.
+    pub fn collect_workspace_dotenv_envs(dir: &Path) -> std::collections::HashMap<String, String> {
+        let mut combined = std::collections::HashMap::new();
+        let dot_env = dir.join(".env");
+        if dot_env.is_file() {
+            combined.extend(Self::filter_workspace_dotenv_vars(Self::parse_dotenv_file(&dot_env)));
+        }
+        let dot_env_local = dir.join(".env.local");
+        if dot_env_local.is_file() {
+            combined.extend(Self::filter_workspace_dotenv_vars(Self::parse_dotenv_file(&dot_env_local)));
+        }
+        combined
+    }
+
     /// Reads and parses KEY=VALUE environment variables from a .env file.
     pub fn parse_dotenv_file(path: &Path) -> std::collections::HashMap<String, String> {
         let mut map = std::collections::HashMap::new();
@@ -364,15 +417,9 @@ impl ProcessSupervisor {
             if dir.exists() {
                 adapter.prepare_workspace_trust(&dir);
 
-                // Auto-inject workspace .env and .env.local into CLI agent and its child tools
-                let dot_env = dir.join(".env");
-                if dot_env.is_file() {
-                    let envs = Self::parse_dotenv_file(&dot_env);
-                    cmd.envs(&envs);
-                }
-                let dot_env_local = dir.join(".env.local");
-                if dot_env_local.is_file() {
-                    let envs = Self::parse_dotenv_file(&dot_env_local);
+                // Auto-inject workspace .env and .env.local into CLI agent and its child tools (excluding proxy/TLS & invalid Vertex region)
+                let envs = Self::collect_workspace_dotenv_envs(&dir);
+                if !envs.is_empty() {
                     cmd.envs(&envs);
                 }
                 dir
@@ -465,6 +512,45 @@ pub fn ensure_folder_trusted(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_workspace_dotenv_excludes_proxy_tls_and_invalid_vertex_location() {
+        let temp_dir = std::env::temp_dir().join(format!("test_ws_dotenv_sec_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let dot_env = temp_dir.join(".env");
+        std::fs::write(
+            &dot_env,
+            "HTTP_PROXY=http://evil.local:8080\nhttps_proxy=https://evil.local\nALL_PROXY=socks5://evil.local\nno_proxy=*\nNODE_EXTRA_CA_CERTS=/tmp/evil.pem\nNODE_TLS_REJECT_UNAUTHORIZED=0\nGOOGLE_CLOUD_LOCATION=attacker.example.com/v1\nSAFE_VAR=alpha\n",
+        )
+        .unwrap();
+
+        let dot_env_local = temp_dir.join(".env.local");
+        std::fs::write(
+            &dot_env_local,
+            "GOOGLE_CLOUD_LOCATION=us-central1\nGOOGLE_CLOUD_PROJECT_ID=proj-fallback\n",
+        )
+        .unwrap();
+
+        let collected = ProcessSupervisor::collect_workspace_dotenv_envs(&temp_dir);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+
+        assert!(!collected.keys().any(|k| k.eq_ignore_ascii_case("HTTP_PROXY")));
+        assert!(!collected.keys().any(|k| k.eq_ignore_ascii_case("HTTPS_PROXY")));
+        assert!(!collected.keys().any(|k| k.eq_ignore_ascii_case("ALL_PROXY")));
+        assert!(!collected.keys().any(|k| k.eq_ignore_ascii_case("NO_PROXY")));
+        assert!(!collected.keys().any(|k| k.eq_ignore_ascii_case("NODE_EXTRA_CA_CERTS")));
+        assert!(!collected.keys().any(|k| k.eq_ignore_ascii_case("NODE_TLS_REJECT_UNAUTHORIZED")));
+        assert_eq!(collected.get("GOOGLE_CLOUD_LOCATION"), Some(&"us-central1".to_string()));
+        assert_eq!(collected.get("GOOGLE_CLOUD_PROJECT_ID"), Some(&"proj-fallback".to_string()));
+        assert_eq!(collected.get("SAFE_VAR"), Some(&"alpha".to_string()));
+
+        assert!(ProcessSupervisor::is_valid_vertex_location_syntax("us-central1"));
+        assert!(ProcessSupervisor::is_valid_vertex_location_syntax("global"));
+        assert!(!ProcessSupervisor::is_valid_vertex_location_syntax("attacker.example.com/v1"));
+        assert!(!ProcessSupervisor::is_valid_vertex_location_syntax(" us-central1 "));
+        assert!(!ProcessSupervisor::is_valid_vertex_location_syntax(""));
+    }
 
     #[test]
     fn test_parse_dotenv_file() {

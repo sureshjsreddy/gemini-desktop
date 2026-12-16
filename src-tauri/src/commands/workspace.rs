@@ -2292,6 +2292,158 @@ pub fn save_clipboard_image_internal(
     Ok(return_path)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiSandboxReadiness {
+    pub has_sandbox_dockerfile: bool,
+    pub sandbox_dockerfile_path: String,
+    pub npx_mcp_servers: Vec<String>,
+    pub custom_sandbox_image_configured: bool,
+    pub recommended_dockerfile: String,
+}
+
+/// Builds a workspace `.gemini/sandbox.Dockerfile` that extends the Gemini CLI v0.74+
+/// minimal Node 22 sandbox image with global `npm` and `npx` (`#30672`).
+pub fn build_gemini_sandbox_dockerfile_content(cli_version: Option<&str>) -> String {
+    let raw_tag = cli_version
+        .map(str::trim)
+        .map(|v| v.trim_start_matches(['v', 'V']))
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        })
+        .unwrap_or("latest");
+
+    format!(
+        "# Extends Gemini CLI v0.74+ minimal Node 22 sandbox image with npm & npx\n\
+         FROM us-docker.pkg.dev/gemini-code-dev/gemini-cli/sandbox:{}\n\n\
+         USER root\n\
+         COPY --from=docker.io/library/node:22-bookworm-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm\n\
+         RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \\\n\
+           && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx\n\
+         USER node\n",
+        raw_tag
+    )
+}
+
+fn check_custom_sandbox_image_configured(ws_root: &Path) -> bool {
+    if std::env::var("GEMINI_SANDBOX_IMAGE")
+        .ok()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let has_image_in_settings = |settings_path: &Path| -> bool {
+        if !settings_path.is_file() {
+            return false;
+        }
+        std::fs::read_to_string(settings_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(crate::commands::strip_utf8_bom(&s)).ok())
+            .and_then(|v| {
+                v.pointer("/tools/sandbox/image")
+                    .and_then(|img| img.as_str())
+                    .map(|s| !s.trim().is_empty())
+            })
+            .unwrap_or(false)
+    };
+    if has_image_in_settings(&ws_root.join(".gemini").join("settings.json")) {
+        return true;
+    }
+    if let Ok(home) = crate::engines::resolve_home_dir() {
+        if has_image_in_settings(&home.join(".gemini").join("settings.json")) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn check_gemini_sandbox_npm_readiness_internal(
+    workspace_path: &str,
+    cli_version: Option<&str>,
+) -> Result<GeminiSandboxReadiness, String> {
+    let ws_root = PathBuf::from(workspace_path.trim());
+    let dockerfile_path = ws_root.join(".gemini").join("sandbox.Dockerfile");
+    let has_sandbox_dockerfile = dockerfile_path.is_file();
+
+    let active_servers =
+        crate::commands::mcp::get_active_mcp_servers_for_session(Some(workspace_path.trim()), "gemini");
+    let mut npx_mcp_servers = Vec::new();
+    for srv in active_servers {
+        if let Some(cmd_str) = srv.get("command").and_then(|c| c.as_str()) {
+            let bin_name = Path::new(cmd_str.trim())
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(cmd_str.trim())
+                .to_ascii_lowercase();
+            if matches!(bin_name.as_str(), "npx" | "npx.cmd" | "npx.bat" | "npm" | "npm.cmd" | "npm.bat") {
+                if let Some(name) = srv.get("name").and_then(|n| n.as_str()) {
+                    npx_mcp_servers.push(name.to_string());
+                }
+            }
+        }
+    }
+
+    let custom_sandbox_image_configured = check_custom_sandbox_image_configured(&ws_root);
+
+    Ok(GeminiSandboxReadiness {
+        has_sandbox_dockerfile,
+        sandbox_dockerfile_path: dockerfile_path.to_string_lossy().to_string(),
+        npx_mcp_servers,
+        custom_sandbox_image_configured,
+        recommended_dockerfile: build_gemini_sandbox_dockerfile_content(cli_version),
+    })
+}
+
+#[tauri::command]
+pub async fn check_gemini_sandbox_npm_readiness(
+    workspace_path: String,
+    cli_version: Option<String>,
+) -> Result<GeminiSandboxReadiness, String> {
+    tokio::task::spawn_blocking(move || {
+        check_gemini_sandbox_npm_readiness_internal(&workspace_path, cli_version.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Failed to check sandbox readiness: {}", e))?
+}
+
+#[tauri::command]
+pub async fn write_gemini_sandbox_dockerfile(
+    workspace_path: String,
+    cli_version: Option<String>,
+    overwrite: Option<bool>,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let trimmed_ws = workspace_path.trim().to_string();
+        let validation = validate_workspace_path(trimmed_ws.clone())?;
+        if !validation.is_valid {
+            return Err(validation
+                .error_message
+                .unwrap_or_else(|| "Workspace directory is invalid or restricted.".to_string()));
+        }
+        let ws_root = PathBuf::from(&trimmed_ws);
+        let gemini_dir = ws_root.join(".gemini");
+        std::fs::create_dir_all(&gemini_dir)
+            .map_err(|e| format!("Failed to create .gemini directory: {}", e))?;
+        let dockerfile_path = gemini_dir.join("sandbox.Dockerfile");
+        if dockerfile_path.exists() && overwrite != Some(true) {
+            return Err(format!(
+                "{} already exists.",
+                dockerfile_path.to_string_lossy()
+            ));
+        }
+        let content = build_gemini_sandbox_dockerfile_content(cli_version.as_deref());
+        std::fs::write(&dockerfile_path, content)
+            .map_err(|e| format!("Failed to write sandbox.Dockerfile: {}", e))?;
+        Ok(dockerfile_path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Failed to write sandbox.Dockerfile: {}", e))?
+}
+
 fn dirs_fallback_attachments() -> Result<PathBuf, String> {
     if let Ok(appdata) = std::env::var("APPDATA") {
         Ok(PathBuf::from(appdata).join("gemini_desktop").join("attachments"))
@@ -2946,6 +3098,65 @@ mod tests {
         assert!(truncated_rule.len() <= MAX_RULE_CONTENT_BYTES + 32);
         assert!(parse_context_rule_file(Path::new(r"\\evil-server\share\AGENTS.md"), "workspace", None).is_none());
         assert!(parse_context_rule_file(Path::new("C:\\repo\\file.md:Zone.Identifier"), "workspace", None).is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_gemini_sandbox_dockerfile_generation_and_readiness() {
+        let df = build_gemini_sandbox_dockerfile_content(Some("v0.74.0"));
+        assert!(df.contains("FROM us-docker.pkg.dev/gemini-code-dev/gemini-cli/sandbox:0.74.0"));
+        assert!(df.contains("/usr/local/bin/npx"));
+
+        let fallback_df = build_gemini_sandbox_dockerfile_content(Some("bad version with spaces!"));
+        assert!(fallback_df.contains("FROM us-docker.pkg.dev/gemini-code-dev/gemini-cli/sandbox:latest"));
+
+        let tmp = std::env::temp_dir().join(format!("gemini_sb_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join(".gemini")).unwrap();
+        let settings = serde_json::json!({
+            "mcpServers": {
+                "playwright": { "command": "npx", "args": ["-y", "@playwright/mcp@latest"] },
+                "akbo-node": { "command": "node", "args": ["mcp.cjs"] }
+            }
+        });
+        std::fs::write(tmp.join(".gemini").join("settings.json"), settings.to_string()).unwrap();
+
+        let readiness = check_gemini_sandbox_npm_readiness_internal(&tmp.to_string_lossy(), Some("0.74.0")).unwrap();
+        assert!(!readiness.has_sandbox_dockerfile);
+        assert_eq!(readiness.npx_mcp_servers, vec!["playwright".to_string()]);
+
+        std::fs::write(tmp.join(".gemini").join("sandbox.Dockerfile"), &df).unwrap();
+        let ready_after = check_gemini_sandbox_npm_readiness_internal(&tmp.to_string_lossy(), Some("0.74.0")).unwrap();
+        assert!(ready_after.has_sandbox_dockerfile);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_collect_local_agent_personas_discovers_symlinked_gemini_markdown_agents() {
+        let tmp = std::env::temp_dir().join(format!("gemini_sym_agent_{}", uuid::Uuid::new_v4()));
+        let ws = tmp.join("ws");
+        let agents_dir = ws.join(".gemini").join("agents");
+        let ext_dir = tmp.join("shared");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::create_dir_all(&ext_dir).unwrap();
+
+        let target_md = ext_dir.join("security-auditor.md");
+        std::fs::write(
+            &target_md,
+            "---\nname: security-auditor\ndescription: Audits repo policies\n---\nInspect policies carefully.",
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&target_md, agents_dir.join("security-auditor.md")).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&target_md, agents_dir.join("security-auditor.md")).is_ok();
+
+        if linked {
+            let discovered = collect_local_agent_personas(Some(&ws), None);
+            assert!(discovered.iter().any(|p| p.name == "security-auditor" && p.scope.as_deref() == Some("workspace")));
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

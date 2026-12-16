@@ -70,7 +70,22 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             category: "proxy_auth".to_string(),
             headline: "Corporate proxy authentication required (HTTP 407)".to_string(),
             details: format!(
-                "{}. Configure HTTPS_PROXY credentials or corporate proxy trust.",
+                "{}. Configure HTTP_PROXY / HTTPS_PROXY / ALL_PROXY credentials or corporate proxy trust.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: false,
+        }
+    } else if lower.contains("invalid google_cloud_location")
+        || (lower.contains("google_cloud_location")
+            && (lower.contains("missing") || lower.contains("not set") || lower.contains("must be a valid")))
+    {
+        AcpErrorClassification {
+            category: "auth_required".to_string(),
+            headline: "Invalid or missing Vertex AI region (GOOGLE_CLOUD_LOCATION)".to_string(),
+            details: format!(
+                "{}. Set GOOGLE_CLOUD_LOCATION to a valid DNS-label region (e.g., us-central1, global, us, eu).",
                 combined
             ),
             action_url,
@@ -162,6 +177,55 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_label: action_url.as_ref().map(|_| "Learn more".to_string()),
             action_url,
             can_select_another_model: true,
+        }
+    } else if (lower.contains("https:") || lower.contains("https"))
+        && (lower.contains("googlecredentialprovider")
+            || lower.contains("must use https")
+            || lower.contains("require https"))
+    {
+        AcpErrorClassification {
+            category: "network_tls".to_string(),
+            headline: "HTTPS required for Google credential / MCP endpoint".to_string(),
+            details: format!(
+                "{}. Gemini CLI v0.74+ enforces https:// URLs on GoogleCredentialProvider MCP endpoints.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: false,
+        }
+    } else if lower.contains("unable_to_verify_leaf_signature")
+        || lower.contains("self_signed_cert_in_chain")
+        || lower.contains("err_tls_cert_altname_invalid")
+        || lower.contains("enetunreach")
+        || lower.contains("ehostunreach")
+    {
+        AcpErrorClassification {
+            category: "network_tls".to_string(),
+            headline: "TLS certificate or network route error (fast-failed)".to_string(),
+            details: format!(
+                "{}. Verify NODE_EXTRA_CA_CERTS, HTTPS_PROXY / ALL_PROXY, or corporate VPN connectivity.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: false,
+        }
+    } else if (lower.contains("sandbox")
+        && (lower.contains("npx") || lower.contains("npm"))
+        && (lower.contains("enoent") || lower.contains("not found") || lower.contains("not available")))
+        || lower.contains("include_npm")
+    {
+        AcpErrorClassification {
+            category: "sandbox_npm_missing".to_string(),
+            headline: "Container sandbox missing global npm/npx (Gemini CLI v0.74+)".to_string(),
+            details: format!(
+                "{}. Extend the container with .gemini/sandbox.Dockerfile (in Workspace Settings) or rebuild with INCLUDE_NPM=true.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: false,
         }
     } else if lower.contains("zero duration")
         || lower.contains("unsupported media")

@@ -3,7 +3,7 @@ type: product_standard
 title: Dual-Engine Setup, In-App Upgrades, Dual Auth & CrowdStrike EDR Safe Execution Standard
 domain: product
 status: approved
-version: 1.9.0
+version: 1.10.0
 authority:
   level: official
   confidence: high
@@ -23,10 +23,10 @@ rule:
 
 do:
   - "Detect binaries dynamically (`gemini` in npm/PATH; `agy` in `%LOCALAPPDATA%\\agy\\bin\\agy.exe`, `%USERPROFILE%\\.antigravity\\bin\\agy.exe`, PATH) and read User PATH natively via Win32 Registry APIs (`RegOpenKeyExW`/`RegQueryValueExW`) + `CLI_PATH_CACHE` (not `powershell.exe`/`where.exe`)."
-  - "Add ONLY the active engine's binary dir to Windows User `Path` (`HKCU\\Environment`) with deduplication/null safety; sync only non-secret env vars (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_USE_VERTEXAI`, `AGY_ADC_AUTH`), respect `GOOGLE_CLOUD_PROJECT_ID` fallback (`resolve_google_cloud_project_from` / `cliSetup.ts`), and never write `GEMINI_API_KEY` to Registry."
+  - "Add ONLY the active engine's binary dir to Windows User `Path` (`HKCU\\Environment`) with deduplication/null safety; sync only non-secret env vars (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_USE_VERTEXAI`, `AGY_ADC_AUTH`), enforce Vertex region syntax via `validate_vertex_location` / `isValidVertexLocation` (incl. `us` / `eu` multi-regions) across setup, User Env sync, login, and prompt launch, respect `GOOGLE_CLOUD_PROJECT_ID` fallback (`resolve_google_cloud_project_from` / `cliSetup.ts`), and never write `GEMINI_API_KEY` to Registry."
   - "Default auth mode to `vertex_ai` (`~/.gemini/settings.json` `security.auth.selectedType`), detect `~/.gemini/oauth_creds.json` + ADC, default Gemini CLI test probes to `auto` (`fallback_test_model`), support top-level `launch_agy_login` (`agy login [--no-browser]`), `get_agy_login_status` (`agy login --status`), `logout_agy` (`agy logout`), `launch_gemini_login`, `.env.local` sync, and surface ACP runtime identity (`get_acp_runtime_info`: `agentInfo`, `authMethods`, `supports_load`/`supports_list`/`supports_auth_logout`)."
   - "Register workspace paths in `~/.gemini/trustedFolders.json` (`ensure_folder_trusted`), pass `--skip-trust` on headless/ACP calls, inject configured auth env via `apply_agy_auth_envs` across `discover_gemini_models` (`agy`), `test_agy_cli`, and `get_agy_usage`, and use `CREATE_NO_WINDOW` (0x08000000)."
-  - "Harden `test_agy_cli` via `build_agy_live_probe_args` (`--disable-slash-commands`, `--print-timeout 15s`, `--output-format json`) + `parse_agy_probe_json_result` (classifying `403`, `407`, `401`, `402`, timeout), support `--force` plugin imports, surface OS system proxy fallback diagnostics, parse optional `remaining_fraction` + count-based `remainingAmount` + informational empty-bucket groups in `get_agy_usage` (`agy usage --json`), and strip ANSI/control characters via shared `commands::strip_ansi_and_control_chars`."
+  - "Harden `test_agy_cli` via `build_agy_live_probe_args` (`--disable-slash-commands`, `--print-timeout 15s`, `--output-format json`) + `parse_agy_probe_json_result` (classifying `403`, `407`, `401`, `402`, timeout), classify Vertex region, TLS/HTTPS (`GoogleCredentialProvider`), and network unreachable errors in `test_gemini_cli`, unify auth/CWD/`CREATE_NO_WINDOW` in `discover_gemini_models` `--list-models` fallback, support `--force` plugin imports, surface OS system proxy fallback diagnostics, parse optional `remaining_fraction` + count-based `remainingAmount` + informational empty-bucket groups in `get_agy_usage` (`agy usage --json`), and strip ANSI/control characters via shared `commands::strip_ansi_and_control_chars`."
 
 dont:
   - "Never run diagnostics/CLI processes with CWD in `%TEMP%`, `C:\\Program Files`, or `C:\\` (CrowdStrike Falcon volatile-dir network IOA / UAC `ERROR_ACCESS_DENIED`)."

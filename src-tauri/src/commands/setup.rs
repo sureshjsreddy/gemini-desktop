@@ -123,6 +123,22 @@ pub fn write_auth_config_to_db(db: &crate::database::DbManager, config: &GeminiA
     Ok(())
 }
 
+/// Validates Vertex AI region identifiers (`^[a-zA-Z0-9-]+$`) after trimming UI input,
+/// rejecting whitespace, slashes, dots, or control characters (`Gemini CLI #30760`).
+pub fn validate_vertex_location(raw: &str) -> Result<String, String> {
+    if raw.contains('\n') || raw.contains('\r') || raw.contains('\0') {
+        return Err("GOOGLE_CLOUD_LOCATION cannot contain newlines or control characters.".to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !crate::process_manager::ProcessSupervisor::is_valid_vertex_location_syntax(trimmed) {
+        return Err(format!(
+            "Invalid GOOGLE_CLOUD_LOCATION \"{}\". Must be a valid Vertex AI region identifier (alphanumeric characters and hyphens only, e.g., \"us-central1\" or \"global\").",
+            trimmed
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 pub fn resolve_google_cloud_project_from(
     configured: Option<&str>,
     env_primary: Option<&str>,
@@ -216,6 +232,11 @@ pub async fn save_gemini_auth_config(
     config: GeminiAuthConfig,
     apply_to_workspace: Option<String>,
 ) -> Result<(), String> {
+    if let Some(ref raw_loc) = config.google_cloud_location {
+        if !raw_loc.trim().is_empty() {
+            let _ = validate_vertex_location(raw_loc)?;
+        }
+    }
     // 1. Save in SQLite
     write_auth_config_to_db(&state.db, &config)?;
 
@@ -537,7 +558,21 @@ pub async fn test_gemini_cli(
                 cmd.env("GOOGLE_CLOUD_PROJECT", proj);
             }
             if let Some(ref loc) = effective_config.google_cloud_location {
-                cmd.env("GOOGLE_CLOUD_LOCATION", loc);
+                let trimmed = loc.trim();
+                if !trimmed.is_empty() {
+                    let valid_loc = match validate_vertex_location(trimmed) {
+                        Ok(l) => l,
+                        Err(err_msg) => {
+                            return Ok(CliTestResult {
+                                success: false,
+                                latency_ms: start.elapsed().as_millis() as u64,
+                                message: err_msg,
+                                details: None,
+                            });
+                        }
+                    };
+                    cmd.env("GOOGLE_CLOUD_LOCATION", valid_loc);
+                }
             }
             if let Some(ref creds) = effective_config.google_app_credentials {
                 cmd.env("GOOGLE_APPLICATION_CREDENTIALS", creds);
@@ -641,8 +676,19 @@ pub async fn test_gemini_cli(
                 "GEMINI_API_KEY is not set or empty. Please enter your API key."
             } else if combined_err.contains("API_KEY_INVALID") || combined_err.contains("401") || combined_err.contains("403") {
                 "Invalid API Key. Please verify your API key in Google AI Studio."
+            } else if combined_err.contains("Invalid GOOGLE_CLOUD_LOCATION") {
+                "Invalid Vertex AI region (GOOGLE_CLOUD_LOCATION). Use alphanumeric characters and hyphens only (e.g., us-central1, global)."
+            } else if combined_err.contains("GOOGLE_CLOUD_LOCATION") && !combined_err.contains("GOOGLE_CLOUD_PROJECT") {
+                "Missing GOOGLE_CLOUD_LOCATION for Vertex AI mode (e.g., us-central1 or global)."
             } else if combined_err.contains("GOOGLE_CLOUD_PROJECT") || combined_err.contains("GOOGLE_CLOUD_LOCATION") {
                 "Missing GOOGLE_CLOUD_PROJECT (or GOOGLE_CLOUD_PROJECT_ID) / GOOGLE_CLOUD_LOCATION for Vertex AI mode."
+            } else if combined_err.contains("UNABLE_TO_VERIFY_LEAF_SIGNATURE")
+                || combined_err.contains("SELF_SIGNED_CERT_IN_CHAIN")
+                || combined_err.contains("ERR_TLS_CERT_ALTNAME_INVALID")
+            {
+                "TLS certificate verification failed (corporate CA / intercepting proxy). Configure NODE_EXTRA_CA_CERTS or HTTPS_PROXY/ALL_PROXY."
+            } else if combined_err.contains("ENETUNREACH") || combined_err.contains("EHOSTUNREACH") {
+                "Network unreachable while contacting Gemini API. Check internet access, VPN, or HTTPS_PROXY / ALL_PROXY settings."
             } else if combined_err.contains("application-default") || combined_err.contains("Could not automatically determine credentials") {
                 "Google Cloud credentials not found. Run 'gcloud auth application-default login' or provide a Service Account key."
             } else if combined_err.contains("aiplatform.googleapis.com") {
@@ -700,9 +746,8 @@ fn apply_agy_auth_envs(cmd: &mut std::process::Command, cfg: &GeminiAuthConfig) 
             cmd.env("GOOGLE_CLOUD_PROJECT", proj);
         }
         if let Some(ref loc) = cfg.google_cloud_location {
-            let trimmed = loc.trim();
-            if !trimmed.is_empty() {
-                cmd.env("GOOGLE_CLOUD_LOCATION", trimmed);
+            if let Ok(valid_loc) = validate_vertex_location(loc) {
+                cmd.env("GOOGLE_CLOUD_LOCATION", valid_loc);
             }
         }
         if let Some(ref creds) = cfg.google_app_credentials {
@@ -952,36 +997,42 @@ pub async fn discover_gemini_models(
     };
 
     tokio::task::spawn_blocking(move || {
+        let safe_cwd = crate::process_manager::ProcessSupervisor::fallback_safe_dir();
+        let apply_gemini_discovery_env = |c: &mut std::process::Command| {
+            c.current_dir(&safe_cwd);
+            c.env("CI", "true");
+            if effective_config.auth_mode == "vertex_ai" {
+                c.env("GOOGLE_GENAI_USE_VERTEXAI", "true");
+                if let Some(proj) = resolve_effective_google_cloud_project(
+                    effective_config.google_cloud_project.as_deref(),
+                ) {
+                    c.env("GOOGLE_CLOUD_PROJECT", proj);
+                }
+                if let Some(ref loc) = effective_config.google_cloud_location {
+                    if let Ok(valid_loc) = validate_vertex_location(loc) {
+                        c.env("GOOGLE_CLOUD_LOCATION", valid_loc);
+                    }
+                }
+                if let Some(ref creds) = effective_config.google_app_credentials {
+                    c.env("GOOGLE_APPLICATION_CREDENTIALS", creds);
+                }
+            } else if let Some(ref key) = effective_config.api_key {
+                c.env("GEMINI_API_KEY", key);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                c.creation_flags(0x08000000);
+            }
+            c.stdout(std::process::Stdio::piped());
+            c.stderr(std::process::Stdio::piped());
+        };
+
         // Run: gemini models --output-format json
         let mut cmd = crate::process_manager::ProcessSupervisor::build_cli_command(
             &bin,
             &["models", "--output-format", "json"],
         );
-
-        if effective_config.auth_mode == "vertex_ai" {
-            cmd.env("GOOGLE_GENAI_USE_VERTEXAI", "true");
-            if let Some(proj) = resolve_effective_google_cloud_project(
-                effective_config.google_cloud_project.as_deref(),
-            ) {
-                cmd.env("GOOGLE_CLOUD_PROJECT", proj);
-            }
-            if let Some(ref loc) = effective_config.google_cloud_location {
-                cmd.env("GOOGLE_CLOUD_LOCATION", loc);
-            }
-            if let Some(ref creds) = effective_config.google_app_credentials {
-                cmd.env("GOOGLE_APPLICATION_CREDENTIALS", creds);
-            }
-        } else if let Some(ref key) = effective_config.api_key {
-            cmd.env("GEMINI_API_KEY", key);
-        }
-
-        #[cfg(target_os = "windows")]
-        {
-            cmd.creation_flags(0x08000000);
-        }
-
-        cmd.stdout(std::process::Stdio::piped());
-        cmd.stderr(std::process::Stdio::piped());
+        apply_gemini_discovery_env(&mut cmd);
 
         let output = match cmd.output() {
             Ok(o) => o,
@@ -1011,13 +1062,12 @@ pub async fn discover_gemini_models(
             });
         }
 
-        // If 'models' subcommand failed, try 'gemini --list-models' as fallback (v0.67.0 flag)
+        // If 'models' subcommand failed, try 'gemini --list-models' as fallback (v0.67.0 flag) with matching auth/CWD env
         let mut cmd_flag = crate::process_manager::ProcessSupervisor::build_cli_command(
             &bin,
             &["--list-models"],
         );
-        cmd_flag.stdout(std::process::Stdio::piped());
-        cmd_flag.stderr(std::process::Stdio::piped());
+        apply_gemini_discovery_env(&mut cmd_flag);
 
         if let Ok(flag_output) = cmd_flag.output() {
             let flag_stdout = String::from_utf8_lossy(&flag_output.stdout).trim().to_string();
@@ -1135,9 +1185,9 @@ pub fn build_managed_user_env_plan(
         _ => {}
     }
 
-    match req.google_cloud_location.as_deref().map(str::trim) {
-        Some(loc) if !loc.is_empty() => {
-            plan.push(("GOOGLE_CLOUD_LOCATION", Some(validate_value("GOOGLE_CLOUD_LOCATION", loc)?)));
+    match req.google_cloud_location.as_deref() {
+        Some(raw_loc) if !raw_loc.trim().is_empty() => {
+            plan.push(("GOOGLE_CLOUD_LOCATION", Some(validate_vertex_location(raw_loc)?)));
         }
         _ if req.clear_unspecified => plan.push(("GOOGLE_CLOUD_LOCATION", None)),
         _ => {}
@@ -2233,11 +2283,13 @@ pub async fn launch_gemini_login(state: State<'_, AppState>) -> Result<CliInstal
     if let Some(cfg) = saved_cfg {
         if cfg.auth_mode == "vertex_ai" {
             env_pairs.push(("GOOGLE_GENAI_USE_VERTEXAI", "true".to_string()));
-            if let Some(proj) = cfg.google_cloud_project {
+            if let Some(proj) = resolve_effective_google_cloud_project(cfg.google_cloud_project.as_deref()) {
                 env_pairs.push(("GOOGLE_CLOUD_PROJECT", proj));
             }
-            if let Some(loc) = cfg.google_cloud_location {
-                env_pairs.push(("GOOGLE_CLOUD_LOCATION", loc));
+            if let Some(ref loc) = cfg.google_cloud_location {
+                if let Ok(valid_loc) = validate_vertex_location(loc) {
+                    env_pairs.push(("GOOGLE_CLOUD_LOCATION", valid_loc));
+                }
             }
         }
     }
@@ -2778,6 +2830,17 @@ mod tests {
             clear_unspecified: false,
         };
         assert!(build_managed_user_env_plan(&bad_req).is_err());
+
+        let bad_loc_req = UserEnvSyncRequest {
+            google_cloud_project: Some("my-gcp-proj".to_string()),
+            google_cloud_location: Some("attacker.example.com/v1".to_string()),
+            google_genai_use_vertexai: Some(true),
+            agy_adc_auth: None,
+            clear_unspecified: false,
+        };
+        assert!(build_managed_user_env_plan(&bad_loc_req).is_err());
+        assert!(validate_vertex_location("us-central1").is_ok());
+        assert!(validate_vertex_location("attacker.example.com").is_err());
     }
 
     #[test]

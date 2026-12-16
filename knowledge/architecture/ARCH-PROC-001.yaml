@@ -3,7 +3,7 @@ type: architecture_standard
 title: Windows Job Objects Process Supervision & Cleanup Standard
 domain: architecture
 status: approved
-version: 1.6.0
+version: 1.7.0
 authority:
   level: official
   confidence: high
@@ -23,7 +23,7 @@ rule:
 
 do:
   - "Create Win32 Job Object (`CreateJobObjectW` + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) wrapped with `Send`/`Sync` and immediately assign spawned child handles (`AssignProcessToJobObject`)."
-  - "Inject `CI=true`, `PAGER=cat`, `GIT_PAGER=cat`, plus workspace `.env`/`.env.local` vars (`parse_dotenv_file`), `GEMINI_MODEL`, and `GEMINI_APPROVAL_MODE` into spawned CLI processes."
+  - "Inject `CI=true`, `PAGER=cat`, `GIT_PAGER=cat`, plus filtered workspace `.env`/`.env.local` vars (`collect_workspace_dotenv_envs` / `filter_workspace_dotenv_vars` excluding `RESTRICTED_WORKSPACE_DOTENV_VARS` proxy & TLS overrides and invalid `GOOGLE_CLOUD_LOCATION`), `GEMINI_MODEL`, and `GEMINI_APPROVAL_MODE` into spawned CLI processes and terminal commands (`terminal.rs`)."
   - "Kill active process trees on workspace/mode switches via `ProcessSupervisor::terminate_child` (`taskkill /F /T /PID`) and reap `child.wait()` on a background thread."
   - "Pass `--skip-trust` on CLI spawns and register trusted folders in `~/.gemini/trustedFolders.json` (`ensure_folder_trusted`)."
   - "Use shared `hide_window` / `hide_tokio_window` (`CREATE_NO_WINDOW`) and `resolve_app_data_dir()` helpers in `process_manager.rs`, perform single-pass `PATH` extension lookup in `find_binary_by_name`, and attach ACP `terminal/create` processes to the Job Object with kill-on-timeout."
@@ -32,6 +32,7 @@ do:
 dont:
   - "Do not leave background child processes alive after app exit or rely solely on soft signals."
   - "Do not spawn CLI processes, diagnostics, or updater scripts with CWD in `%TEMP%` or `C:\\Program Files` (triggers CrowdStrike Falcon IOAs / UAC `ERROR_ACCESS_DENIED`)."
+  - "Never inject untrusted workspace `.env` proxy overrides (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`) or TLS bypass variables (`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`) into spawned CLI or terminal environments."
 
 reason:
   "Kernel Job Objects prevent zombie processes on crash/exit, and avoiding `%TEMP%`/`Program Files` prevents EDR false positives."

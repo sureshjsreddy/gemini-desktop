@@ -18,6 +18,11 @@ export interface AuthDraftSnapshot {
   agyAdcAuth: boolean;
 }
 
+export function isValidVertexLocation(raw: string | null | undefined): boolean {
+  const trimmed = (raw ?? "").trim();
+  return /^[a-zA-Z0-9-]{1,63}$/.test(trimmed);
+}
+
 export function normalizeAuthDraft(draft: Partial<AuthDraftSnapshot>): AuthDraftSnapshot {
   return {
     authMode: draft.authMode === "api_key" ? "api_key" : "vertex_ai",

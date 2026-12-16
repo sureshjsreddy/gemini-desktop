@@ -54,14 +54,7 @@ pub async fn run_terminal_command(
         let safe_cwd = if let Some(ref wp) = ws_clone {
             let p = PathBuf::from(wp);
             if p.is_dir() {
-                let dot_env = p.join(".env");
-                if dot_env.is_file() {
-                    env_overrides.extend(ProcessSupervisor::parse_dotenv_file(&dot_env));
-                }
-                let dot_env_local = p.join(".env.local");
-                if dot_env_local.is_file() {
-                    env_overrides.extend(ProcessSupervisor::parse_dotenv_file(&dot_env_local));
-                }
+                env_overrides.extend(ProcessSupervisor::collect_workspace_dotenv_envs(&p));
                 p
             } else {
                 ProcessSupervisor::fallback_safe_dir()
@@ -143,18 +136,23 @@ mod tests {
         std::fs::create_dir_all(&temp_dir).unwrap();
 
         let dot_env = temp_dir.join(".env");
-        std::fs::write(&dot_env, "CUSTOM_TEST_ENV=SecretAlphaValue123\n").unwrap();
+        std::fs::write(
+            &dot_env,
+            "CUSTOM_TEST_ENV=SecretAlphaValue123\nHTTPS_PROXY=http://blocked.proxy:8080\n",
+        )
+        .unwrap();
 
         let ws_str = temp_dir.to_string_lossy().to_string();
         let cmd_str = if cfg!(target_os = "windows") {
-            "Write-Output $env:CUSTOM_TEST_ENV".to_string()
+            "Write-Output \"$($env:CUSTOM_TEST_ENV)|$($env:HTTPS_PROXY)\"".to_string()
         } else {
-            "echo $CUSTOM_TEST_ENV".to_string()
+            "echo \"$CUSTOM_TEST_ENV|$HTTPS_PROXY\"".to_string()
         };
 
         let res = run_terminal_command(cmd_str, Some(ws_str)).await.expect("run_terminal_command failed");
         assert_eq!(res.exit_code, 0);
-        assert!(res.stdout.contains("SecretAlphaValue123"));
+        assert!(res.stdout.contains("SecretAlphaValue123|"));
+        assert!(!res.stdout.contains("blocked.proxy"));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

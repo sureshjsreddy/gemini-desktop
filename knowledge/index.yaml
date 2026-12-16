@@ -3,7 +3,7 @@ system_name: GeminiDesktop
 repository_root: "."
 description: "Tauri v2 + SvelteKit 2 desktop client for Gemini CLI and Antigravity CLI (agy). Use `akbo invariants -f <file>` for scoped rules."
 knowledge_units_count: 29
-last_updated: "2026-12-15"
+last_updated: "2026-12-16"
 
 knowledge_units:
   architecture:
@@ -18,15 +18,15 @@ knowledge_units:
     - id: ARCH-ACP-001
       file: "knowledge/architecture/ARCH-ACP-001.yaml"
       title: "Agent Client Protocol (ACP) JSON-RPC Streaming & Tool Intercepts"
-      purpose: "ACP stdio streaming, session/close & per-turn session/fork, eagerMcpServers, autoReview, structured errors, fs/symlink/ADS guards (acp_client/, session.rs, acpBridge.ts)"
+      purpose: "ACP stdio streaming, session/close & per-turn session/fork, live capabilities & /model, eagerMcpServers, autoReview, structured TLS/sandbox errors, fs/symlink/ADS guards (acp_client/, session.rs, acpBridge.ts)"
     - id: ARCH-PROC-001
       file: "knowledge/architecture/ARCH-PROC-001.yaml"
       title: "Windows Job Objects Process Supervision & Cleanup Standard"
-      purpose: "Win32 Job Objects, taskkill cleanup, EDR-safe CWD hierarchy (process_manager.rs)"
+      purpose: "Win32 Job Objects, taskkill cleanup, filtered workspace .env injection (proxy/TLS exclusion), EDR-safe CWD hierarchy (process_manager.rs)"
     - id: ARCH-DATA-001
       file: "knowledge/architecture/ARCH-DATA-001.yaml"
       title: "Local-First SQLite Database, Migrations & FTS5 Search Index"
-      purpose: "SQLite WAL + FTS5 triggers, indexes, transactions, cascades, @conversation mention search (database.rs)"
+      purpose: "SQLite WAL + FTS5 triggers, indexes, transactions, cascades, @conversation mention search, daily token stats (database.rs)"
 
   development:
     - id: DEV-SVELTE-001
@@ -46,7 +46,7 @@ knowledge_units:
     - id: PROD-MODEL-001
       file: "knowledge/product/PROD-MODEL-001.yaml"
       title: "Dual-Engine Model Routing & Categorization Standard (Gemini CLI & Antigravity)"
-      purpose: "Model catalogs, cross-engine fallback, no --model auto on agy (engineModels.ts)"
+      purpose: "Model catalogs (Gemma 4 + outputTokens), live ACP merge, /model switch, cross-engine fallback, no --model auto on agy (engineModels.ts)"
     - id: PROD-TOOL-001
       file: "knowledge/product/PROD-TOOL-001.yaml"
       title: "Interactive Tool Permission Approval & Safe System Execution"
@@ -54,11 +54,11 @@ knowledge_units:
     - id: PROD-WS-001
       file: "knowledge/product/PROD-WS-001.yaml"
       title: "Workspace Context Profiles & Working Directory Isolation"
-      purpose: "Workspace CRUD, EDR/ADS path checks, #/%XX URI links, AgentsModal (/agents) & custom agent.md CRUD (WorkspaceModal, AgentsModal, workspace.rs)"
+      purpose: "Workspace CRUD, EDR/ADS path checks, sandbox.Dockerfile readiness, AgentsModal (/agents) & symlinked .gemini/agents discovery (WorkspaceModal, AgentsModal, workspace.rs)"
     - id: PROD-MCP-001
       file: "knowledge/product/PROD-MCP-001.yaml"
       title: "Dual-Engine Model Context Protocol (MCP) Server Configuration & Tool Ingestion"
-      purpose: "Per-engine MCP files, ACP _meta.antigravity.eagerMcpServers normalization, Chrome DevTools/Playwright/AKBO presets, 0600 permissions, BAIC diagnostics (mcp.rs)"
+      purpose: "Per-engine MCP files, httpUrl/trust/timeout/includeTools, ACP _meta.antigravity.eagerMcpServers normalization, Chrome DevTools/Playwright/AKBO presets, 0600 permissions, BAIC & Gemini diagnostics (mcp.rs)"
     - id: PROD-ATTACH-001
       file: "knowledge/product/PROD-ATTACH-001.yaml"
       title: "Context & File Attachments with Inline Mention Autocomplete"
@@ -98,7 +98,7 @@ knowledge_units:
     - id: PROD-SETTINGS-001
       file: "knowledge/product/PROD-SETTINGS-001.yaml"
       title: "Dual-Engine Global CLI Settings GUI & Configuration Standard"
-      purpose: "Per-engine settings.json key/secret preservation ([REDACTED]), usageIndicators, permissions & agy trajectories UI (CliSettingsModal, settings.rs)"
+      purpose: "Per-engine settings.json key/secret preservation ([REDACTED]), agy trajectories & Gemini Runtime/Usage heatmap, theme.json & RE2 policy linter (CliSettingsModal, settings.rs)"
     - id: PROD-COMPACT-001
       file: "knowledge/product/PROD-COMPACT-001.yaml"
       title: "Session Context Compaction & 1M Ceiling Continuation Recovery Standard"
@@ -106,7 +106,7 @@ knowledge_units:
     - id: PROD-PLUGIN-001
       file: "knowledge/product/PROD-PLUGIN-001.yaml"
       title: "Antigravity CLI (agy) Plugins & Extensions Management Standard"
-      purpose: "agy plugin CLI (@marketplace disambiguation), ANSI-stripped multi-array validator, --force imports, akbo-cli@3.7.0 resources/hooks/cliOnlyMode (PluginsModal, plugins.rs)"
+      purpose: "agy plugin CLI (@marketplace disambiguation), akbo-cli@3.7.0, and Gemini CLI extensions viewer (list_gemini_extensions, PluginsModal, plugins.rs)"
 
   decisions:
     - id: ADR-001

@@ -2,7 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AcpErrorNotice,
+  AcpSessionCapabilitiesPayload,
   ApprovalMode,
+  CliModelInfo,
   ContextUsageStats,
   ContinuationResult,
   DynamicAcpCommand,
@@ -38,6 +40,7 @@ export interface AcpBridgeDeps {
   setSessionErrorNotice: (sessionId: string, notice: AcpErrorNotice) => void;
   setSessionResetNotice: (sessionId: string, message: string) => void;
   updateSessionTitle: (sessionId: string, title: string) => void;
+  onSessionCapabilities?: (payload: AcpSessionCapabilitiesPayload, models: CliModelInfo[]) => void;
   onStreamFinished: (sessionId: string) => void;
   onWorkspaceMutated: () => void;
   onContinuationSession: (res: ContinuationResult) => void;
@@ -385,6 +388,32 @@ export function createAcpEventBridge(deps: AcpBridgeDeps): {
             deps.setDynamicCommands(payload.commands);
           }
         }
+      );
+
+      await registerOptional<AcpSessionCapabilitiesPayload>(
+        "acp-session-capabilities",
+        (payload) => {
+          if (!payload || !deps.onSessionCapabilities) return;
+          const rawModels = Array.isArray(payload.models?.availableModels)
+            ? payload.models.availableModels
+            : [];
+          const seen = new Set<string>();
+          const currentId = payload.models?.currentModelId?.trim();
+          const normalized: CliModelInfo[] = [];
+          for (const item of rawModels) {
+            const id = (item.modelId || item.id || "").trim();
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            normalized.push({
+              id,
+              name: item.name?.trim() || undefined,
+              description: item.description?.trim() || undefined,
+              is_default: currentId ? id === currentId : undefined,
+            });
+          }
+          deps.onSessionCapabilities(payload, normalized);
+        },
+        "Failed to handle acp-session-capabilities"
       );
 
       await register<{ sessionId: string; delta: string }>("acp-thought-chunk", (payload) => {

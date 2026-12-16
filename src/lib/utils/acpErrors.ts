@@ -116,6 +116,54 @@ export function parseAcpErrorNotice(payload: any): AcpErrorNotice {
     };
   }
 
+  if (
+    lower.includes("invalid google_cloud_location") ||
+    (lower.includes("google_cloud_location") && (lower.includes("missing") || lower.includes("not set") || lower.includes("must be a valid")))
+  ) {
+    return {
+      category: "auth_required",
+      headline: "Invalid or missing Vertex AI region (GOOGLE_CLOUD_LOCATION)",
+      details: friendlyMsg,
+      actionUrl,
+      actionLabel: actionUrl ? "Learn more" : undefined,
+      canSelectAnotherModel: false,
+    };
+  }
+
+  if (
+    lower.includes("unable_to_verify_leaf_signature") ||
+    lower.includes("self_signed_cert_in_chain") ||
+    lower.includes("err_tls_cert_altname_invalid") ||
+    lower.includes("enetunreach") ||
+    lower.includes("ehostunreach") ||
+    ((lower.includes("must use https") || lower.includes("require https")) && lower.includes("googlecredentialprovider"))
+  ) {
+    return {
+      category: "network_tls",
+      headline: "TLS certificate, HTTPS, or network route error",
+      details: friendlyMsg,
+      actionUrl,
+      actionLabel: actionUrl ? "Learn more" : undefined,
+      canSelectAnotherModel: false,
+    };
+  }
+
+  if (
+    (lower.includes("sandbox") &&
+      (lower.includes("npx") || lower.includes("npm")) &&
+      (lower.includes("enoent") || lower.includes("not found") || lower.includes("not available"))) ||
+    lower.includes("include_npm")
+  ) {
+    return {
+      category: "sandbox_npm_missing",
+      headline: "Container sandbox missing global npm/npx (Gemini CLI v0.74+)",
+      details: `${friendlyMsg}. Create .gemini/sandbox.Dockerfile in Workspace Settings or rebuild with INCLUDE_NPM=true.`,
+      actionUrl,
+      actionLabel: actionUrl ? "Learn more" : undefined,
+      canSelectAnotherModel: false,
+    };
+  }
+
   return {
     category: "generic",
     headline: friendlyMsg || "ACP Error",

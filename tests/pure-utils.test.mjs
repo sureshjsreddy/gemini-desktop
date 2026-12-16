@@ -5,6 +5,7 @@ import {
   sanitizeModelForEngine,
   getEffectiveModel,
   formatContextLimitLabel,
+  parseSlashModelCommand,
   supportsAcpUsageCommand,
   resolveDirectSubmitSlashCommand,
   resolveDualEngineSlashPromptExpansion,
@@ -33,6 +34,7 @@ import {
   isAuthDraftDirty,
   buildUserEnvComparison,
   evaluateConnectionDiagnostics,
+  isValidVertexLocation,
 } from "../src/lib/utils/cliSetup.ts";
 import { resolvePromptHistoryNavigation } from "../src/lib/utils/promptHistory.ts";
 import {
@@ -118,7 +120,24 @@ test("engineModels: cross-engine sanitization & fallback labels", () => {
   assert.equal(getEffectiveModel("orchestrator", "gemini"), "auto (fallback)");
   assert.equal(getEffectiveModel("gemini-3.8-flash", "gemini"), "gemini-3.8-flash");
   assert.equal(formatContextLimitLabel(1048576), "1049k ctx");
+  assert.equal(formatContextLimitLabel(1048576, 65536), "1049k ctx · 66k out");
   assert.equal(formatContextLimitLabel(null), "");
+
+  assert.deepEqual(parseSlashModelCommand("/model"), { isModelCommand: true, requestedModel: null });
+  assert.deepEqual(parseSlashModelCommand("/model gemini-3.5-flash"), {
+    isModelCommand: true,
+    requestedModel: "gemini-3.5-flash",
+  });
+  assert.deepEqual(parseSlashModelCommand("/model set gemini-2.5-pro --persist"), {
+    isModelCommand: true,
+    requestedModel: "gemini-2.5-pro",
+  });
+  assert.ok(parseSlashModelCommand("/model bad two tokens")?.invalidReason);
+
+  assert.equal(isValidVertexLocation("us-central1"), true);
+  assert.equal(isValidVertexLocation("global"), true);
+  assert.equal(isValidVertexLocation("attacker.example.com/v1"), false);
+  assert.equal(isValidVertexLocation(""), false);
 
   // agy ACP /usage passthrough gating (1.5.31+)
   assert.equal(supportsAcpUsageCommand("agy", "1.5.31", []), true);
@@ -991,6 +1010,21 @@ test("acpErrors: rolling quota, reasoning limits, and unsafe URL filtering", () 
   });
   assert.equal(reasoning.category, "reasoning_output_limit");
   assert.equal(reasoning.canSelectAnotherModel, true);
+
+  const tlsErr = parseAcpErrorNotice({
+    friendlyMessage: "TypeError: fetch failed (SELF_SIGNED_CERT_IN_CHAIN)",
+  });
+  assert.equal(tlsErr.category, "network_tls");
+
+  const sandboxErr = parseAcpErrorNotice({
+    friendlyMessage: "Container sandbox failed: npx ENOENT",
+  });
+  assert.equal(sandboxErr.category, "sandbox_npm_missing");
+
+  const vertexErr = parseAcpErrorNotice({
+    friendlyMessage: "Invalid GOOGLE_CLOUD_LOCATION \"evil.com/v1\"",
+  });
+  assert.equal(vertexErr.category, "auth_required");
 });
 
 test("themeResolver: adaptive OS preference and Esc-revertable live preview", () => {

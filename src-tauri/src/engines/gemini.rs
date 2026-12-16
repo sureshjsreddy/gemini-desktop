@@ -115,19 +115,11 @@ impl CliEngineAdapter for GeminiEngineAdapter {
                     ],
                 },
                 ModelOptionGroupDto {
-                    group: "Gemini 1.5 (Deprecated / Retired Upstream)".to_string(),
+                    group: "Gemma 4 (Gemini API)".to_string(),
                     options: vec![
                         ModelOptionDto {
-                            value: "gemini-1.5-pro".to_string(),
-                            label: "gemini-1.5-pro (Deprecated / Retired by Google)".to_string(),
-                        },
-                        ModelOptionDto {
-                            value: "gemini-1.5-flash".to_string(),
-                            label: "gemini-1.5-flash (Deprecated / Retired by Google)".to_string(),
-                        },
-                        ModelOptionDto {
-                            value: "gemini-1.5-flash-8b".to_string(),
-                            label: "gemini-1.5-flash-8b (Deprecated / Retired by Google)".to_string(),
+                            value: "gemma-4-31b-it".to_string(),
+                            label: "gemma-4-31b-it (Open-weights Gemma 4 — Gemini API default in v0.42+)".to_string(),
                         },
                     ],
                 },
@@ -322,6 +314,15 @@ mod tests {
         assert_eq!(adapter.map_acp_mode("yolo"), Some("yolo"));
         assert_eq!(adapter.sanitize_model("gemini-4"), "auto");
         assert_eq!(adapter.sanitize_model("gemini-3.8-flash"), "gemini-3.8-flash");
+        assert_eq!(adapter.sanitize_model("gemma-4-31b-it"), "gemma-4-31b-it");
+
+        let groups = &adapter.static_descriptor().model_groups;
+        let all_vals: Vec<&str> = groups
+            .iter()
+            .flat_map(|g| g.options.iter().map(|o| o.value.as_str()))
+            .collect();
+        assert!(all_vals.contains(&"gemma-4-31b-it"));
+        assert!(!all_vals.iter().any(|v| v.starts_with("gemini-1.5-")));
 
         assert!(adapter.default_global_settings_json().contains("maxSessionTurns"));
 

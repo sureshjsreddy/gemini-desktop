@@ -9,6 +9,7 @@
     SearchResult,
     GeminiEnvStatus,
     WorkspaceFileEntry,
+    CliModelInfo,
     UpdateInfo,
     ApprovalMode,
     SessionStreamState,
@@ -34,7 +35,12 @@
   import { debugDoctorStore } from "$lib/stores/debugDoctorStore.svelte";
   import { createAcpEventBridge } from "$lib/stores/acpBridge";
   import { getAppVersion, APP_VERSION_FALLBACK } from "$lib/version";
-  import { resolveDualEngineSlashPromptExpansion } from "$lib/utils/engineModels";
+  import {
+    resolveDualEngineSlashPromptExpansion,
+    parseSlashModelCommand,
+    sanitizeModelForEngine,
+    saveRememberedWorkspaceModel,
+  } from "$lib/utils/engineModels";
 
   const LAST_WORKSPACE_KEY = "gemini_desktop_last_workspace_id";
 
@@ -188,6 +194,33 @@
     },
     updateSessionTitle: (sid, title) => {
       sessions = sessions.map((s) => (s.id === sid ? { ...s, title } : s));
+    },
+    onSessionCapabilities: (_payload, acpModels) => {
+      if (acpModels.length > 0 && typeof window !== "undefined") {
+        try {
+          const cacheKey = `gemini_desktop_discovered_models_${activeEngine}`;
+          const existingRaw = localStorage.getItem(cacheKey);
+          const existing: CliModelInfo[] = existingRaw ? JSON.parse(existingRaw) : [];
+          const byId = new Map<string, CliModelInfo>();
+          if (Array.isArray(existing)) {
+            for (const m of existing) {
+              if (m?.id) byId.set(m.id, m);
+            }
+          }
+          for (const m of acpModels) {
+            const prev = byId.get(m.id);
+            byId.set(m.id, {
+              ...prev,
+              ...m,
+              input_token_limit: prev?.input_token_limit,
+              output_token_limit: prev?.output_token_limit,
+            });
+          }
+          localStorage.setItem(cacheKey, JSON.stringify(Array.from(byId.values())));
+        } catch {
+          // Ignore storage cache errors
+        }
+      }
     },
     onStreamFinished: (sid) => finishStreamingForSession(sid),
     onWorkspaceMutated: () => {
@@ -637,6 +670,15 @@
   async function handleSendPrompt(prompt: string, attachmentsList?: AttachmentItem[]) {
     if (!activeWorkspace) return;
 
+    const trimmedPrompt = prompt.trim();
+    const lowerPrompt = trimmedPrompt.toLowerCase();
+    const parsedModelCmd = parseSlashModelCommand(trimmedPrompt);
+
+    if (parsedModelCmd?.invalidReason) {
+      await dialogManager.alert(parsedModelCmd.invalidReason, "Switch Model (/model)");
+      return;
+    }
+
     let targetSession = activeSession;
     if (!targetSession) {
       targetSession = await handleNewSession();
@@ -648,6 +690,43 @@
     const targetModel = activeWorkspace.model;
     const now = new Date().toISOString();
 
+    if (parsedModelCmd?.requestedModel) {
+      const requested = parsedModelCmd.requestedModel;
+      const sanitized = sanitizeModelForEngine(requested, activeEngine);
+      const updatedWs: Workspace = { ...activeWorkspace, model: sanitized };
+      await invoke("save_workspace", { workspace: updatedWs });
+      workspaces = await invoke<Workspace[]>("get_workspaces");
+      activeWorkspace = updatedWs;
+      saveRememberedWorkspaceModel(updatedWs.id, activeEngine, sanitized);
+
+      if (sanitized === "auto") {
+        await invoke("restart_gemini_session").catch(() => {});
+      } else {
+        await invoke("set_active_session_model", {
+          sessionId: targetSessionId,
+          model: sanitized,
+        }).catch((e) => console.warn("Failed to set ACP session model:", e));
+      }
+
+      const fallbackSuffix =
+        sanitized === "auto" && requested.toLowerCase() !== "auto"
+          ? ` (\`${requested}\` is not native to ${engineStore.getDescriptor(activeEngine).shortName}; fell back to \`auto\`)`
+          : "";
+      const confirmMsg: Message = {
+        id: "msg-" + (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : (Date.now() + "-" + Math.random().toString(36).slice(2))),
+        session_id: targetSessionId,
+        role: "assistant",
+        content: `Model switched to \`${sanitized}\`${fallbackSuffix} for workspace **${updatedWs.name}**.`,
+        token_count: 0,
+        created_at: now,
+      };
+      await invoke("save_message", { msg: confirmMsg });
+      if (activeSessionId === targetSessionId) {
+        messages = [...messages, confirmMsg];
+      }
+      return;
+    }
+
     // Synchronously update session title in both Sidebar (sessions) and Header (derived activeSession)
     // before any async IPC call so switching chats during streaming never reverts the name.
     let summaryToPersist: string | null = null;
@@ -656,7 +735,7 @@
       targetSession.title === "New Conversation" ||
       targetSession.title === "New Chat"
     ) {
-      const cleanPrompt = prompt.trim().replace(/\s+/g, " ");
+      const cleanPrompt = trimmedPrompt.replace(/\s+/g, " ");
       const summary = cleanPrompt.substring(0, 32) + (cleanPrompt.length > 32 ? "..." : "");
       summaryToPersist = summary;
       sessions = sessions.map((s) =>
@@ -665,15 +744,13 @@
     }
 
     // Intercept slash commands like /compress, /compact, /tools, /plugins, /model over ACP
-    const trimmedPrompt = prompt.trim();
-    const lowerPrompt = trimmedPrompt.toLowerCase();
-
     const isCompressionCommand =
       lowerPrompt === "/compress" ||
       lowerPrompt === "/compact";
     const isToolsCommand = lowerPrompt === "/tools";
     const isPluginsCommand = lowerPrompt === "/plugins";
-    const isModelCommand = lowerPrompt === "/model";
+    const isModelCommand = parsedModelCmd !== null && !parsedModelCmd.requestedModel;
+
     const dualEngineExpanded = resolveDualEngineSlashPromptExpansion(trimmedPrompt, activeEngine);
 
     let promptToSend = prompt;
@@ -1237,6 +1314,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
       <PluginsModal
         isOpen={true}
         {activeEngine}
+        {activeWorkspace}
         onClose={() => modalManager.close()}
       />
     {/await}
@@ -1285,6 +1363,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
     {#await import("$lib/components/CliSettingsModal.svelte") then { default: CliSettingsModal }}
       <CliSettingsModal
         isOpen={true}
+        {activeWorkspace}
         onClose={() => {
           modalManager.close();
           refreshActiveEngine();

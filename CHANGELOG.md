@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.20.0] - 2026-12-16
+
+### Added
+- **Gemini CLI Extensions Viewer (`plugins.rs`, `PluginsModal.svelte`, `+page.svelte`, `lib.rs`, `types.ts`)**:
+  - Added `list_gemini_extensions` scanning user (`~/.gemini/extensions/`) and workspace (`.gemini/extensions/`) `gemini-extension.json` manifests (including symlinked local extensions).
+  - Replaced the Gemini-mode placeholder in `PluginsModal.svelte` with an interactive Extensions viewer displaying version tags, `project`/`user` scope badges, `symlink` indicator, `contextFileName`, bundled MCP servers, host-only hook warnings for sandboxed runs, and direct folder launch via `open_plugin_directory`.
+- **Gemini CLI Runtime & Usage Insights (`settings.rs`, `database.rs`, `CliSettingsModal.svelte`, `lib.rs`, `types.ts`)**:
+  - Added `DbManager::list_all_message_daily_stats` and `get_gemini_runtime_insights` plus a **Runtime & Usage** tab in `CliSettingsModal.svelte` when `gemini` is active.
+  - Displays a 16-week (112-day) daily token & turn activity heatmap with active-day/streak counters, `~/.gemini/theme.json` custom theme detection, `~/.gemini/tmp/` temp storage file count & byte usage, and `lint_policy_toml_content` scanning `~/.gemini/policies/*.toml` & `.gemini/policies/*.toml` for RE2-incompatible lookarounds/backreferences and unanchored `commandRegex` rules.
+- **ACP Live Model Capabilities, `/model <name>` Switching & Gemma 4 (`acpBridge.ts`, `engineModels.ts`, `gemini.rs`, `session.rs`, `WorkspaceModal.svelte`, `+page.svelte`)**:
+  - Wired `"acp-session-capabilities"` updates from `acpBridge.ts` into `+page.svelte` to merge and cache live discovered models (`gemini_desktop_discovered_models_<engine>`).
+  - Added `parseSlashModelCommand` in `engineModels.ts` and `set_active_session_model` (`should_forward_session_model_to_acp`) in `commands/session.rs` to handle mid-session `/model <name>` and `/model set <name>` commands without forwarding `"auto"` to ACP `session/set_model`.
+  - Replaced the retired `Gemini 1.5` static model group in `engines/gemini.rs` with `Gemma 4 (Gemini API)` (`gemma-4-31b-it`), and extended `formatContextLimitLabel(inputTokens, outputTokens)` in `engineModels.ts` & `WorkspaceModal.svelte` to surface output token limits cleanly.
+- **Expanded Gemini MCP Config, Diagnostics & Sandbox Dockerfile Generator (`mcp.rs`, `McpModal.svelte`, `workspace.rs`, `WorkspaceModal.svelte`)**:
+  - Added `httpUrl`, `trust`, `timeout`, `includeTools`, and `excludeTools` support to `McpServerConfig`, `build_acp_mcp_entry`, and `McpModal.svelte`.
+  - Added `diagnose_gemini_mcp_entries` inside `diagnose_mcp_runtime_internal` checking non-local `http://` HTTPS warnings, missing host binaries, `npx` usage without `.gemini/sandbox.Dockerfile`, and `mcp.allowed`/`excluded` blocks, paired with inline HTTPS warnings and sandbox `npx`/`npm` notices in `McpModal.svelte`.
+  - Added `check_gemini_sandbox_npm_readiness` and `write_gemini_sandbox_dockerfile` (`workspace.rs`, registered in `lib.rs`) plus a v0.74+ `INCLUDE_NPM=false` readiness warning and 1-click `.gemini/sandbox.Dockerfile` generator in `WorkspaceModal.svelte`.
+
+### Changed & Hardened
+- **Workspace `.env` Proxy/TLS Filtering & Vertex AI Region Validation (`process_manager.rs`, `terminal.rs`, `setup.rs`, `session.rs`, `cliSetup.ts`, `CliSetupModal.svelte`)**:
+  - Added `RESTRICTED_WORKSPACE_DOTENV_VARS` (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`) and `is_valid_vertex_location_syntax` (`^[a-zA-Z0-9-]{1,63}$`) in `collect_workspace_dotenv_envs`, enforced across both `spawn_agent` and `run_terminal_command`.
+  - Added `validate_vertex_location` (`setup.rs`) and `isValidVertexLocation` (`cliSetup.ts`), added `us` and `eu` multi-regions to `VERTEX_LOCATIONS`, validated `google_cloud_location` across setup save, User Env sync, login, and prompt launch, and unified `discover_gemini_models` `--list-models` fallback auth envs, `resolve_effective_google_cloud_project`, `fallback_safe_dir` CWD, and `CREATE_NO_WINDOW`.
+- **TLS, Network & Container Sandbox Error Classification + Symlinked Agent Discovery (`acp_client/errors.rs`, `acpErrors.ts`, `workspace.rs`, `AgentsModal.svelte`)**:
+  - Added `ALL_PROXY` hint to `proxy_auth` and classified Vertex region errors, fast-failed TLS/HTTPS/`GoogleCredentialProvider` errors (`network_tls`), and container sandbox `npm`/`npx` `ENOENT` failures (`sandbox_npm_missing`) in both Rust and TypeScript.
+  - Added unit test verification for symlinked `.gemini/agents/*.md` subagent discovery (`test_collect_local_agent_personas_discovers_symlinked_gemini_markdown_agents`) and clarified `.gemini/agents/` subagent discovery vs `agy --agent` flag behavior in `AgentsModal.svelte`.
+
+### Verification & Knowledge Base
+- Verified `tests/pure-utils.test.mjs` (**20/20** passing, including `parseSlashModelCommand`, `formatContextLimitLabel` output tokens, `isValidVertexLocation`, `network_tls`, `sandbox_npm_missing`, and `GOOGLE_CLOUD_LOCATION` error notices) and Rust library tests (**202/202** passing across `process_manager.rs`, `commands/terminal.rs`, `commands/setup.rs`, `commands/workspace.rs`, `commands/mcp.rs`, `commands/plugins.rs`, `commands/settings.rs`, `commands/session.rs`, `engines/gemini.rs`, `acp_client/tests.rs`, and `database.rs`).
+- Verified `npm run check` (`0` errors, `0` warnings), `akbo validate . -j` (`29/29` units valid), `cargo clippy --manifest-path src-tauri/Cargo.toml --no-deps`, and native Windows `npm run tauri build` (`v0.20.0`).
+- Updated Knowledge Units [`ARCH-ACP-001.yaml`](knowledge/architecture/ARCH-ACP-001.yaml) (v1.23.0), [`ARCH-PROC-001.yaml`](knowledge/architecture/ARCH-PROC-001.yaml) (v1.7.0), [`ARCH-DATA-001.yaml`](knowledge/architecture/ARCH-DATA-001.yaml) (v1.6.0), [`DEV-SVELTE-001.yaml`](knowledge/development/DEV-SVELTE-001.yaml) (v1.20.0), [`DEV-TEST-001.yaml`](knowledge/development/DEV-TEST-001.yaml) (v1.21.0), [`PROD-MODEL-001.yaml`](knowledge/product/PROD-MODEL-001.yaml) (v1.9.0), [`PROD-SETUP-001.yaml`](knowledge/product/PROD-SETUP-001.yaml) (v1.10.0), [`PROD-WS-001.yaml`](knowledge/product/PROD-WS-001.yaml) (v1.13.0), [`PROD-MCP-001.yaml`](knowledge/product/PROD-MCP-001.yaml) (v1.10.0), [`PROD-SETTINGS-001.yaml`](knowledge/product/PROD-SETTINGS-001.yaml) (v1.7.0), [`PROD-PLUGIN-001.yaml`](knowledge/product/PROD-PLUGIN-001.yaml) (v1.14.0), [`knowledge/index.yaml`](knowledge/index.yaml), and [`README.md`](README.md).
+
+---
+
 ## [0.19.0] - 2026-12-15
 
 ### Added

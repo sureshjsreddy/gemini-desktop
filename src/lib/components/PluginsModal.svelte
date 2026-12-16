@@ -9,6 +9,8 @@
     AkboPoolConfig,
     AkboCliInstallStatus,
     McpRuntimeDiagnostics,
+    GeminiExtensionInfo,
+    Workspace,
   } from "$lib/types";
   import { dialogManager } from "$lib/dialog.svelte";
   import {
@@ -38,10 +40,12 @@
   let {
     isOpen = false,
     activeEngine = "gemini",
+    activeWorkspace = null,
     onClose,
   }: {
     isOpen: boolean;
     activeEngine?: string;
+    activeWorkspace?: Workspace | null;
     onClose: () => void;
   } = $props();
 
@@ -69,6 +73,9 @@
   let akboCliStatus = $state<AkboCliInstallStatus | null>(null);
   let isInstallingAkboCli = $state(false);
   let mcpDiagnostics = $state<McpRuntimeDiagnostics | null>(null);
+  let geminiExtensions = $state<GeminiExtensionInfo[]>([]);
+  let isLoadingGeminiExtensions = $state(false);
+  let geminiExtensionsError = $state<string | null>(null);
 
   const AKBO_CLI_VERSION = PINNED_AKBO_CLI_VERSION;
   let isLocalAkboOutdated = $derived(isAkboCliVersionOutdated(akboCliStatus, AKBO_CLI_VERSION));
@@ -163,6 +170,23 @@
     }
   }
 
+  async function loadGeminiExtensions() {
+    if (activeEngine !== "gemini") return;
+    isLoadingGeminiExtensions = true;
+    geminiExtensionsError = null;
+    try {
+      geminiExtensions = await invoke<GeminiExtensionInfo[]>("list_gemini_extensions", {
+        workspacePath: activeWorkspace?.path || null,
+      });
+    } catch (e: any) {
+      console.error("Failed to load Gemini CLI extensions:", e);
+      geminiExtensionsError = `Failed to load Gemini CLI extensions: ${e}`;
+      geminiExtensions = [];
+    } finally {
+      isLoadingGeminiExtensions = false;
+    }
+  }
+
   async function loadAkboPoolConfig() {
     try {
       const cfg = await invoke<AkboPoolConfig>("get_akbo_pool_config");
@@ -241,9 +265,13 @@
 
   $effect(() => {
     if (isOpen) {
-      loadPlugins();
-      loadAkboPoolConfig();
-      loadAkboEnvironmentStatus();
+      if (activeEngine === "gemini") {
+        loadGeminiExtensions();
+      } else {
+        loadPlugins();
+        loadAkboPoolConfig();
+        loadAkboEnvironmentStatus();
+      }
     }
   });
 
@@ -479,6 +507,17 @@
                 <RefreshCw size={15} class={isLoading ? "animate-spin" : ""} />
               </button>
             </Tooltip>
+          {:else}
+            <Tooltip text="Refresh Gemini Extensions" position="bottom">
+              <button
+                onclick={loadGeminiExtensions}
+                disabled={isLoadingGeminiExtensions}
+                class="p-1.5 text-secondary-theme hover:text-primary-theme hover:bg-surface rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                aria-label="Refresh Gemini extensions"
+              >
+                <RefreshCw size={15} class={isLoadingGeminiExtensions ? "animate-spin" : ""} />
+              </button>
+            </Tooltip>
           {/if}
           <Tooltip text="Close Modal" position="bottom">
             <button
@@ -492,21 +531,123 @@
         </div>
       </div>
 
-      <!-- Gemini CLI Mode Informative Banner -->
+      <!-- Gemini CLI Extensions Viewer -->
       {#if activeEngine === "gemini"}
-        <div class="p-6 overflow-y-auto">
-          <div class="p-5 rounded-2xl border border-sky-500/30 bg-sky-500/10 flex items-start gap-3.5">
-            <Sparkles size={22} class="text-sky-400 shrink-0 mt-0.5" />
-            <div class="text-xs space-y-2">
-              <div class="font-semibold text-sm text-sky-200">Antigravity CLI Agentic Feature</div>
-              <p class="text-secondary-theme leading-relaxed">
-                Plugins and extension bundles are a native capability of the Antigravity CLI (<code class="text-sky-300 font-mono">agy</code>). The standard Gemini CLI engine does not support this modular plugin architecture.
-              </p>
-              <p class="text-muted-theme text-[11px] leading-relaxed">
-                To explore, install, or create custom plugins, switch your active CLI agent engine to <span class="text-accent-theme font-semibold">Antigravity CLI (agy)</span> using the engine selector in the bottom left footer or in CLI Settings.
-              </p>
+        <div class="p-6 overflow-y-auto space-y-4">
+          <div class="p-4 rounded-xl border border-sky-500/30 bg-sky-500/10 flex items-start justify-between gap-4">
+            <div class="flex items-start gap-3">
+              <Sparkles size={19} class="text-sky-400 shrink-0 mt-0.5" />
+              <div class="text-xs space-y-1.5">
+                <div class="font-semibold text-sm text-sky-200">Gemini CLI Extensions</div>
+                <p class="text-secondary-theme leading-relaxed">
+                  Reads installed <code class="text-sky-300 font-mono">gemini-extension.json</code> manifests (including symlinked extensions) from
+                  <code class="text-sky-300 font-mono">~/.gemini/extensions/</code>{activeWorkspace ? " and workspace .gemini/extensions/" : ""}.
+                  Full Antigravity plugin bundles remain available when switched to <span class="text-accent-theme font-semibold">Antigravity CLI (agy)</span>.
+                </p>
+                <p class="text-[11px] text-muted-theme leading-relaxed">
+                  Install or link from CLI: <code class="font-mono text-primary-theme">gemini extensions install &lt;source&gt;</code> ·
+                  <code class="font-mono text-primary-theme">gemini extensions link &lt;path&gt;</code>.
+                  Note: extension hooks currently execute on the host rather than inside container sandboxes.
+                </p>
+              </div>
             </div>
           </div>
+
+          {#if geminiExtensionsError}
+            <div class="p-3.5 rounded-xl border border-red-500/30 bg-red-500/10 text-red-300 text-xs flex items-center gap-2">
+              <AlertCircle size={15} class="shrink-0" />
+              <span>{geminiExtensionsError}</span>
+            </div>
+          {:else if isLoadingGeminiExtensions && geminiExtensions.length === 0}
+            <div class="py-12 text-center text-xs text-muted-theme">
+              Scanning Gemini CLI extensions...
+            </div>
+          {:else if geminiExtensions.length === 0}
+            <div class="p-8 rounded-2xl border border-subtle bg-surface/50 text-center space-y-2">
+              <Package size={24} class="mx-auto text-muted-theme opacity-70" />
+              <div class="text-sm font-medium text-primary-theme">No Gemini CLI Extensions Found</div>
+              <p class="text-xs text-secondary-theme max-w-lg mx-auto leading-relaxed">
+                Install an extension using <code class="font-mono text-primary-theme">gemini extensions install &lt;repo-or-path&gt;</code> or symlink a local directory into
+                <code class="font-mono text-primary-theme">~/.gemini/extensions/</code>.
+              </p>
+            </div>
+          {:else}
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {#each geminiExtensions as ext (`${ext.scope}:${ext.path}`)}
+                <div class="p-4 rounded-xl border border-subtle bg-surface/60 hover:border-theme-strong transition-colors flex flex-col justify-between gap-3">
+                  <div class="space-y-2">
+                    <div class="flex items-start justify-between gap-2">
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-2 flex-wrap">
+                          <h3 class="text-sm font-semibold text-primary-theme truncate">{ext.name}</h3>
+                          {#if ext.version}
+                            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-elevated border border-subtle text-secondary-theme">
+                              v{ext.version}
+                            </span>
+                          {/if}
+                          <span class="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded {ext.scope === 'project' ? 'bg-blue-500/15 text-blue-300 border border-blue-500/30' : 'bg-slate-500/15 text-slate-300 border border-slate-500/30'}">
+                            {ext.scope}
+                          </span>
+                          {#if ext.isSymlink}
+                            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                              symlink
+                            </span>
+                          {/if}
+                        </div>
+                      </div>
+                      <Tooltip text="Open extension folder" position="left">
+                        <button
+                          type="button"
+                          onclick={() => handleOpenDir(ext.path)}
+                          class="p-1.5 rounded-lg text-secondary-theme hover:text-primary-theme hover:bg-surface-elevated border border-transparent hover:border-subtle transition-colors cursor-pointer shrink-0"
+                          aria-label={`Open folder for ${ext.name}`}
+                        >
+                          <Folder size={14} />
+                        </button>
+                      </Tooltip>
+                    </div>
+
+                    {#if ext.description}
+                      <p class="text-xs text-secondary-theme leading-relaxed line-clamp-2">{ext.description}</p>
+                    {/if}
+
+                    <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {#if ext.contextFileName}
+                        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-surface-elevated border border-subtle text-secondary-theme flex items-center gap-1">
+                          <BookOpen size={10} />
+                          <span>{ext.contextFileName}</span>
+                        </span>
+                      {/if}
+                      {#if ext.mcpServers.length > 0}
+                        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 flex items-center gap-1">
+                          <Server size={10} />
+                          <span>MCP: {ext.mcpServers.join(", ")}</span>
+                        </span>
+                      {/if}
+                      {#if ext.hasHooks}
+                        <span
+                          class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 flex items-center gap-1"
+                          title="Extension hooks execute on the host (not inside sandboxed containers)"
+                        >
+                          <Shield size={10} />
+                          <span>hooks (host-only in sandbox)</span>
+                        </span>
+                      {/if}
+                      {#if ext.excludeToolsCount > 0}
+                        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-surface-elevated border border-subtle text-muted-theme">
+                          -{ext.excludeToolsCount} excluded tool{ext.excludeToolsCount === 1 ? "" : "s"}
+                        </span>
+                      {/if}
+                    </div>
+                  </div>
+
+                  <div class="text-[10px] font-mono text-muted-theme truncate pt-1 border-t border-subtle/60" title={ext.path}>
+                    {ext.path}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
         </div>
       {:else}
         <!-- Navigation Tab Strip (agy mode) -->

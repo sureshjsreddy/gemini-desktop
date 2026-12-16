@@ -28,6 +28,7 @@
     isAuthDraftDirty,
     buildUserEnvComparison,
     evaluateConnectionDiagnostics,
+    isValidVertexLocation,
   } from "$lib/utils/cliSetup";
   import {
     Terminal,
@@ -116,6 +117,8 @@
   const VERTEX_LOCATIONS = [
     { id: "us-central1", label: "us-central1 (Iowa — Recommended)" },
     { id: "global", label: "global (Multi-Region Vertex Routing)" },
+    { id: "us", label: "us (United States Multi-Region REP)" },
+    { id: "eu", label: "eu (European Union Multi-Region REP)" },
     { id: "us-east4", label: "us-east4 (N. Virginia)" },
     { id: "us-west1", label: "us-west1 (Oregon)" },
     { id: "europe-west1", label: "europe-west1 (Belgium)" },
@@ -440,6 +443,13 @@
   }
 
   async function handleSaveAuth(goToDiagnostics = false) {
+    if (authMode === "vertex_ai" && googleCloudLocation.trim() && !isValidVertexLocation(googleCloudLocation)) {
+      saveMessage = {
+        type: "error",
+        text: "Invalid Vertex AI region format. Use alphanumeric characters and hyphens only (e.g., us-central1, global).",
+      };
+      return;
+    }
     isSaving = true;
     saveMessage = null;
     try {

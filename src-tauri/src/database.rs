@@ -1053,6 +1053,26 @@ impl DbManager {
         Ok(())
     }
 
+    /// Returns `(YYYY-MM-DD, estimated_or_recorded_tokens)` for all assistant/user messages in SQLite.
+    pub fn list_all_message_daily_stats(&self) -> Vec<(String, i64)> {
+        let Ok(conn) = self.lock_conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT substr(created_at, 1, 10), CASE WHEN token_count > 0 THEN token_count ELSE MAX(1, length(content) / 4) END FROM messages WHERE length(created_at) >= 10",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |row| {
+            let day: String = row.get(0)?;
+            let toks: i64 = row.get(1)?;
+            Ok((day, toks))
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
     #[cfg(test)]
     pub fn new_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
@@ -1638,5 +1658,38 @@ mod tests {
         let prioritized = db.search_mention_sessions(Some("ws-personal"), "token bucket", 10).unwrap();
         assert_eq!(prioritized.len(), 2);
         assert_eq!(prioritized[0].session_id, s1.id);
+    }
+
+    #[test]
+    fn test_list_all_message_daily_stats() {
+        let db = DbManager::new_in_memory().expect("in-memory db initialization failed");
+        let s = db.create_session("ws-personal", "Token Stats Test").unwrap();
+
+        db.save_message(Message {
+            id: "stat-1".to_string(),
+            session_id: s.id.clone(),
+            role: "assistant".to_string(),
+            content: "recorded tokens".to_string(),
+            tool_calls_json: None,
+            token_count: 1500,
+            acp_message_id: None,
+            created_at: "2026-12-10T09:15:00Z".to_string(),
+        })
+        .unwrap();
+        db.save_message(Message {
+            id: "stat-2".to_string(),
+            session_id: s.id.clone(),
+            role: "user".to_string(),
+            content: "twenty_characters_!!".to_string(), // 20 bytes -> 20/4 = 5 fallback tokens
+            tool_calls_json: None,
+            token_count: 0,
+            acp_message_id: None,
+            created_at: "2026-12-11T10:00:00Z".to_string(),
+        })
+        .unwrap();
+
+        let stats = db.list_all_message_daily_stats();
+        assert!(stats.contains(&("2026-12-10".to_string(), 1500)));
+        assert!(stats.contains(&("2026-12-11".to_string(), 5)));
     }
 }

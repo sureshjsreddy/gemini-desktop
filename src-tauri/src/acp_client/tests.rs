@@ -1103,6 +1103,21 @@ fn test_classify_acp_error_categories_and_urls() {
         "message": "Model failed after exhausting combined reasoning and output tokens"
     });
     assert_eq!(classify_acp_error(&reasoning).category, "reasoning_output_limit");
+
+    let tls_err = serde_json::json!({
+        "message": "TypeError: fetch failed (SELF_SIGNED_CERT_IN_CHAIN)"
+    });
+    assert_eq!(classify_acp_error(&tls_err).category, "network_tls");
+
+    let sandbox_npx_err = serde_json::json!({
+        "message": "MCP server playwright failed inside container sandbox: spawn npx ENOENT"
+    });
+    assert_eq!(classify_acp_error(&sandbox_npx_err).category, "sandbox_npm_missing");
+
+    let bad_region_err = serde_json::json!({
+        "message": "Invalid GOOGLE_CLOUD_LOCATION \"attacker.example.com/v1\""
+    });
+    assert_eq!(classify_acp_error(&bad_region_err).category, "auth_required");
 }
 
 #[test]

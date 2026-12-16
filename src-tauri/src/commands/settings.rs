@@ -968,6 +968,306 @@ pub async fn clean_agy_conversations(
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyTokenStat {
+    pub date: String,
+    pub tokens: i64,
+    pub turns: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyRuleWarning {
+    pub file: String,
+    pub scope: String,
+    pub line: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeJsonInfo {
+    pub exists: bool,
+    pub path: String,
+    pub theme_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiRuntimeInsights {
+    pub heatmap_days: Vec<DailyTokenStat>,
+    pub total_tokens: i64,
+    pub active_days: usize,
+    pub current_streak: usize,
+    pub tmp_files_count: usize,
+    pub tmp_total_bytes: u64,
+    pub theme_json: ThemeJsonInfo,
+    pub policy_warnings: Vec<PolicyRuleWarning>,
+    pub policy_files_scanned: usize,
+}
+
+/// Checks `.gemini/policies/*.toml` rules against Gemini CLI v0.70+ RE2 (`re2js`) constraints (`#30282`, `#30355`).
+pub fn lint_policy_toml_content(content: &str, file_path: &str, scope: &str) -> Vec<PolicyRuleWarning> {
+    let mut warnings = Vec::new();
+    for (idx, raw_line) in content.lines().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let is_args_pattern = trimmed.starts_with("argsPattern")
+            && trimmed.split_once('=').is_some();
+        let is_cmd_regex = trimmed.starts_with("commandRegex")
+            && trimmed.split_once('=').is_some();
+
+        if !is_args_pattern && !is_cmd_regex {
+            continue;
+        }
+
+        let rhs = trimmed.split_once('=').map(|(_, v)| v.trim()).unwrap_or("");
+        if rhs.contains("(?=") || rhs.contains("(?!") || rhs.contains("(?<=") || rhs.contains("(?<!") {
+            warnings.push(PolicyRuleWarning {
+                file: file_path.to_string(),
+                scope: scope.to_string(),
+                line: idx + 1,
+                message: "Lookaround assertions (?=/(?!/ (?<=/ (?<!) are unsupported by Gemini CLI v0.70+ RE2 (re2js) policy engine (#30282) and will be skipped.".to_string(),
+            });
+        }
+        let has_backref = rhs.as_bytes().windows(2).any(|w| w[0] == b'\\' && matches!(w[1], b'1'..=b'9'));
+        if has_backref {
+            warnings.push(PolicyRuleWarning {
+                file: file_path.to_string(),
+                scope: scope.to_string(),
+                line: idx + 1,
+                message: "Regex backreferences (\\1-\\9) are unsupported by RE2 (#30282); rule will fail to compile and be skipped.".to_string(),
+            });
+        }
+        if is_cmd_regex {
+            let unquoted = rhs
+                .trim_matches(|c| c == '"' || c == '\'')
+                .trim();
+            if unquoted.starts_with('^') {
+                warnings.push(PolicyRuleWarning {
+                    file: file_path.to_string(),
+                    scope: scope.to_string(),
+                    line: idx + 1,
+                    message: "Leading `^` in commandRegex matches the JSON string wrapper, not the command start; remove `^` (Gemini CLI v0.70 #30355 anchors after \\x00\"command\":\").".to_string(),
+                });
+            }
+        }
+    }
+    warnings
+}
+
+/// Parses standalone `~/.gemini/theme.json` metadata (`Gemini CLI v0.69.0 #30119`).
+pub fn parse_theme_json_info(home_dir: Option<&std::path::Path>) -> ThemeJsonInfo {
+    let Some(home) = home_dir else {
+        return ThemeJsonInfo {
+            exists: false,
+            path: "~/.gemini/theme.json".to_string(),
+            theme_names: Vec::new(),
+        };
+    };
+    let theme_path = home.join(".gemini").join("theme.json");
+    let path_str = theme_path.to_string_lossy().to_string();
+    if !theme_path.is_file() {
+        return ThemeJsonInfo {
+            exists: false,
+            path: path_str,
+            theme_names: Vec::new(),
+        };
+    }
+
+    let mut theme_names = Vec::new();
+    if let Ok(content) = std::fs::read_to_string(&theme_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(crate::commands::strip_utf8_bom(&content)) {
+            if let Some(single_name) = val.get("name").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                theme_names.push(single_name.to_string());
+            } else if let Some(obj) = val.as_object() {
+                for (k, v) in obj {
+                    if v.is_object() {
+                        let resolved = v.get("name").and_then(|n| n.as_str()).unwrap_or(k).trim();
+                        if !resolved.is_empty() {
+                            theme_names.push(resolved.to_string());
+                        }
+                    }
+                }
+                theme_names.sort();
+            }
+        }
+    }
+
+    ThemeJsonInfo {
+        exists: true,
+        path: path_str,
+        theme_names,
+    }
+}
+
+fn scan_tmp_dir_recursive(dir: &std::path::Path, count: &mut usize, bytes: &mut u64, day_map: &mut std::collections::BTreeMap<String, (i64, usize)>, depth: usize) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            scan_tmp_dir_recursive(&p, count, bytes, day_map, depth + 1);
+        } else if p.is_file() {
+            *count += 1;
+            let fsize = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            *bytes += fsize;
+
+            let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if fsize <= 4 * 1024 * 1024
+                && (fname.ends_with(".jsonl") || fname.starts_with("session-") && fname.ends_with(".json"))
+            {
+                if fname.ends_with(".jsonl") {
+                    if let Ok(raw) = std::fs::read_to_string(&p) {
+                        for line in raw.lines() {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                                if let Some(ts) = v.get("timestamp").or_else(|| v.get("createdAt")).and_then(|t| t.as_str()) {
+                                    if ts.len() >= 10 {
+                                        let day = &ts[..10];
+                                        let toks = v.pointer("/usageMetadata/totalTokenCount")
+                                            .or_else(|| v.pointer("/tokens/total"))
+                                            .and_then(|n| n.as_i64())
+                                            .unwrap_or(0);
+                                        if toks > 0 {
+                                            let e = day_map.entry(day.to_string()).or_insert((0, 0));
+                                            e.0 += toks;
+                                            e.1 += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn build_gemini_runtime_insights_internal(
+    db_daily_rows: Vec<(String, i64)>,
+    workspace_path: Option<&std::path::Path>,
+    home_dir: Option<&std::path::Path>,
+) -> GeminiRuntimeInsights {
+    let mut day_map: std::collections::BTreeMap<String, (i64, usize)> = std::collections::BTreeMap::new();
+    for (day, toks) in db_daily_rows {
+        let e = day_map.entry(day).or_insert((0, 0));
+        e.0 += toks.max(0);
+        e.1 += 1;
+    }
+
+    let mut tmp_files_count = 0usize;
+    let mut tmp_total_bytes = 0u64;
+    if let Some(home) = home_dir {
+        let tmp_dir = home.join(".gemini").join("tmp");
+        if tmp_dir.is_dir() {
+            scan_tmp_dir_recursive(&tmp_dir, &mut tmp_files_count, &mut tmp_total_bytes, &mut day_map, 0);
+        }
+    }
+
+    let today = chrono::Utc::now().date_naive();
+    let window_days: i64 = 112;
+    let start_day = today - chrono::Duration::days(window_days - 1);
+    let mut heatmap_days = Vec::with_capacity(window_days as usize);
+    let mut total_tokens = 0i64;
+    let mut active_days = 0usize;
+
+    for offset in 0..window_days {
+        let d = start_day + chrono::Duration::days(offset);
+        let key = d.format("%Y-%m-%d").to_string();
+        let (tokens, turns) = day_map.get(&key).copied().unwrap_or((0, 0));
+        if tokens > 0 || turns > 0 {
+            total_tokens += tokens;
+            active_days += 1;
+        }
+        heatmap_days.push(DailyTokenStat {
+            date: key,
+            tokens,
+            turns,
+        });
+    }
+
+    let mut current_streak = 0usize;
+    for stat in heatmap_days.iter().rev() {
+        if stat.turns > 0 {
+            current_streak += 1;
+        } else if current_streak > 0 {
+            break;
+        }
+    }
+
+    let theme_json = parse_theme_json_info(home_dir);
+
+    let mut policy_warnings = Vec::new();
+    let mut policy_files_scanned = 0usize;
+    let mut policy_dirs: Vec<(std::path::PathBuf, &'static str)> = Vec::new();
+    if let Some(home) = home_dir {
+        policy_dirs.push((home.join(".gemini").join("policies"), "global"));
+    }
+    if let Some(ws) = workspace_path {
+        policy_dirs.push((ws.join(".gemini").join("policies"), "workspace"));
+    }
+    for (p_dir, scope) in policy_dirs {
+        if !p_dir.is_dir() {
+            continue;
+        }
+        if let Ok(entries) = std::fs::read_dir(&p_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() && p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("toml")).unwrap_or(false) {
+                    policy_files_scanned += 1;
+                    if let Ok(raw) = std::fs::read_to_string(&p) {
+                        let f_str = p.to_string_lossy().to_string();
+                        policy_warnings.extend(lint_policy_toml_content(&raw, &f_str, scope));
+                    }
+                }
+            }
+        }
+    }
+
+    GeminiRuntimeInsights {
+        heatmap_days,
+        total_tokens,
+        active_days,
+        current_streak,
+        tmp_files_count,
+        tmp_total_bytes,
+        theme_json,
+        policy_warnings,
+        policy_files_scanned,
+    }
+}
+
+#[tauri::command]
+pub async fn get_gemini_runtime_insights(
+    state: State<'_, AppState>,
+    workspace_path: Option<String>,
+) -> Result<GeminiRuntimeInsights, String> {
+    let db_rows = state.db.list_all_message_daily_stats();
+    tokio::task::spawn_blocking(move || {
+        let ws = workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from);
+        let home = crate::engines::resolve_home_dir().ok();
+        Ok(build_gemini_runtime_insights_internal(
+            db_rows,
+            ws.as_deref(),
+            home.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|e| format!("Failed to compute Gemini runtime insights: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1221,5 +1521,46 @@ Showing 2 of 82 conversations (use --limit 0 to show all).";
         assert_eq!(ansi_list.total_count, 1);
         assert_eq!(ansi_list.items.len(), 1);
         assert_eq!(ansi_list.items[0].id, "conv-1");
+    }
+
+    #[test]
+    fn test_lint_policy_toml_re2_and_gemini_insights() {
+        let toml_sample = r#"
+toolName = "run_shell_command"
+commandRegex = "^git\\s+(?!push)"
+argsPattern = '"command":"(foo)\\1"'
+"#;
+        let warnings = lint_policy_toml_content(toml_sample, "demo.toml", "workspace");
+        assert!(warnings.iter().any(|w| w.message.contains("Lookaround")));
+        assert!(warnings.iter().any(|w| w.message.contains("backreferences")));
+        assert!(warnings.iter().any(|w| w.message.contains("Leading `^`")));
+
+        let tmp = std::env::temp_dir().join(format!("gemini_insights_test_{}", uuid::Uuid::new_v4()));
+        let home = tmp.join("home");
+        let ws = tmp.join("ws");
+        std::fs::create_dir_all(home.join(".gemini").join("tmp").join("proj").join("chats")).unwrap();
+        std::fs::create_dir_all(ws.join(".gemini").join("policies")).unwrap();
+        std::fs::write(
+            home.join(".gemini").join("theme.json"),
+            r#"{"wallust-dark": {"name": "wallust-dark", "type": "custom"}}"#,
+        )
+        .unwrap();
+        std::fs::write(ws.join(".gemini").join("policies").join("rules.toml"), toml_sample).unwrap();
+
+        let today_str = chrono::Utc::now().date_naive().format("%Y-%m-%d").to_string();
+        let insights = build_gemini_runtime_insights_internal(
+            vec![(today_str, 4200)],
+            Some(&ws),
+            Some(&home),
+        );
+        assert_eq!(insights.heatmap_days.len(), 112);
+        assert_eq!(insights.total_tokens, 4200);
+        assert_eq!(insights.active_days, 1);
+        assert!(insights.theme_json.exists);
+        assert_eq!(insights.theme_json.theme_names, vec!["wallust-dark".to_string()]);
+        assert_eq!(insights.policy_files_scanned, 1);
+        assert_eq!(insights.policy_warnings.len(), 3);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

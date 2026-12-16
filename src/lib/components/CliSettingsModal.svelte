@@ -6,6 +6,8 @@
     CliEngine,
     AgyConversationsListResult,
     AgyConversationOpResult,
+    GeminiRuntimeInsights,
+    Workspace,
   } from "$lib/types";
   import { dialogManager } from "$lib/dialog.svelte";
   import {
@@ -25,6 +27,10 @@
     Trash2,
     Minimize2,
     Clock,
+    BarChart3,
+    ShieldCheck,
+    ShieldAlert,
+    Palette,
   } from "lucide-svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
   import EngineSwitcher from "$lib/components/EngineSwitcher.svelte";
@@ -34,14 +40,20 @@
 
   let {
     isOpen = false,
+    activeWorkspace = null,
     onClose,
   }: {
     isOpen: boolean;
+    activeWorkspace?: Workspace | null;
     onClose: () => void;
   } = $props();
 
-  type TabType = "general" | "storage" | "raw";
+  type TabType = "general" | "storage" | "insights" | "raw";
   let activeTab = $state<TabType>("general");
+
+  // Gemini Runtime & Usage Insights State
+  let insightsData = $state<GeminiRuntimeInsights | null>(null);
+  let isLoadingInsights = $state(false);
 
   // Trajectory Storage State (agy conversations)
   let convSort = $state<"size" | "age">("size");
@@ -133,13 +145,53 @@
       if (activeEngine !== "agy" && activeTab === "storage") {
         activeTab = "general";
       }
+      if (activeEngine === "agy" && activeTab === "insights") {
+        activeTab = "general";
+      }
       if (activeEngine === "agy" && activeTab === "storage") {
         await loadConversations();
+      } else if (activeEngine === "gemini") {
+        void loadGeminiInsights();
       }
     } catch (e: any) {
       errorMessage = typeof e === "string" ? e : e?.message || "Failed to load global CLI settings.";
     } finally {
       isLoading = false;
+    }
+  }
+
+  function formatTokenCount(n: number): string {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+    return `${n}`;
+  }
+
+  function formatStorageBytes(bytes: number): string {
+    if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${bytes} B`;
+  }
+
+  function heatmapCellClass(tokens: number, maxTokens: number): string {
+    if (tokens <= 0 || maxTokens <= 0) return "bg-surface-elevated border-subtle/60";
+    const ratio = tokens / maxTokens;
+    if (ratio >= 0.75) return "bg-emerald-400 border-emerald-300/60";
+    if (ratio >= 0.45) return "bg-emerald-500/75 border-emerald-400/50";
+    if (ratio >= 0.2) return "bg-emerald-500/45 border-emerald-500/40";
+    return "bg-emerald-500/20 border-emerald-500/30";
+  }
+
+  async function loadGeminiInsights() {
+    if (activeEngine !== "gemini") return;
+    isLoadingInsights = true;
+    try {
+      insightsData = await invoke<GeminiRuntimeInsights>("get_gemini_runtime_insights", {
+        workspacePath: activeWorkspace?.path || null,
+      });
+    } catch (e: any) {
+      errorMessage = typeof e === "string" ? e : e?.message || "Failed to load Gemini runtime insights.";
+    } finally {
+      isLoadingInsights = false;
     }
   }
 
@@ -415,6 +467,25 @@
             {#if convData}
               <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-purple-500/15 text-purple-300 border border-purple-500/25">
                 {convData.totalSize}
+              </span>
+            {/if}
+          </button>
+        {:else}
+          <button
+            type="button"
+            onclick={() => {
+              activeTab = "insights";
+              if (!insightsData && !isLoadingInsights) {
+                loadGeminiInsights();
+              }
+            }}
+            class="px-3 py-2 text-xs font-medium border-b-2 transition-colors flex items-center gap-2 cursor-pointer {activeTab === 'insights' ? 'border-accent-theme text-accent-theme font-semibold' : 'border-transparent text-secondary-theme hover:text-primary-theme'}"
+          >
+            <BarChart3 size={14} />
+            <span>Runtime &amp; Usage</span>
+            {#if insightsData && insightsData.policyWarnings.length > 0}
+              <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                {insightsData.policyWarnings.length}
               </span>
             {/if}
           </button>
@@ -1033,6 +1104,166 @@
             {/if}
           </div>
 
+        {:else if activeTab === "insights" && activeEngine === "gemini"}
+          <!-- Gemini CLI Runtime & Usage Insights Tab -->
+          <div class="space-y-4">
+            {#if isLoadingInsights && !insightsData}
+              <div class="py-10 text-center text-xs text-muted-theme">
+                Analyzing Gemini CLI usage stats, themes, temp cache, and policy TOML rules...
+              </div>
+            {:else if insightsData}
+              {@const maxDayTokens = Math.max(...insightsData.heatmapDays.map((d) => d.tokens), 1)}
+              <!-- 16-Week Token Activity Heatmap -->
+              <div class="p-4 rounded-lg border border-theme-default bg-surface space-y-3">
+                <div class="flex items-start justify-between gap-3 flex-wrap">
+                  <div>
+                    <h3 class="text-xs font-semibold text-primary-theme flex items-center gap-1.5">
+                      <BarChart3 size={14} class="text-emerald-400" />
+                      <span>16-Week Token Activity Heatmap</span>
+                    </h3>
+                    <p class="text-[11px] text-muted-theme mt-0.5">
+                      Aggregated from local chat history across sessions (aligned with Gemini CLI <code class="font-mono">/stats</code>).
+                    </p>
+                  </div>
+                  <div class="flex items-center gap-2 text-[11px] font-mono">
+                    <span class="px-2 py-0.5 rounded bg-surface-elevated border border-subtle text-primary-theme">
+                      {formatTokenCount(insightsData.totalTokens)} tokens
+                    </span>
+                    <span class="px-2 py-0.5 rounded bg-surface-elevated border border-subtle text-secondary-theme">
+                      {insightsData.activeDays}/112 active days
+                    </span>
+                    <span class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                      {insightsData.currentStreak}d streak
+                    </span>
+                  </div>
+                </div>
+
+                <div class="overflow-x-auto pb-1">
+                  <div class="inline-grid grid-flow-col grid-rows-7 gap-1">
+                    {#each insightsData.heatmapDays as day (day.date)}
+                      <div
+                        class="w-3 h-3 rounded-[2px] border transition-colors {heatmapCellClass(day.tokens, maxDayTokens)}"
+                        title={`${day.date}: ${day.tokens.toLocaleString()} tokens (${day.turns} ${day.turns === 1 ? "turn" : "turns"})`}
+                      ></div>
+                    {/each}
+                  </div>
+                </div>
+
+                <div class="flex items-center justify-between text-[10px] text-muted-theme">
+                  <span>{insightsData.heatmapDays[0]?.date || ""}</span>
+                  <div class="flex items-center gap-1">
+                    <span>Less</span>
+                    <span class="w-2.5 h-2.5 rounded-[2px] border bg-surface-elevated border-subtle/60"></span>
+                    <span class="w-2.5 h-2.5 rounded-[2px] border bg-emerald-500/20 border-emerald-500/30"></span>
+                    <span class="w-2.5 h-2.5 rounded-[2px] border bg-emerald-500/45 border-emerald-500/40"></span>
+                    <span class="w-2.5 h-2.5 rounded-[2px] border bg-emerald-500/75 border-emerald-400/50"></span>
+                    <span class="w-2.5 h-2.5 rounded-[2px] border bg-emerald-400 border-emerald-300/60"></span>
+                    <span>More</span>
+                  </div>
+                  <span>{insightsData.heatmapDays[insightsData.heatmapDays.length - 1]?.date || ""}</span>
+                </div>
+              </div>
+
+              <!-- Custom Theme & Temp Cache Status -->
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div class="p-3.5 rounded-lg border border-theme-default bg-surface space-y-2">
+                  <div class="flex items-center justify-between">
+                    <h4 class="text-xs font-semibold text-primary-theme flex items-center gap-1.5">
+                      <Palette size={13} class="text-accent-theme" />
+                      <span>CLI <code class="font-mono">theme.json</code></span>
+                    </h4>
+                    {#if insightsData.themeJson.exists}
+                      <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        Detected
+                      </span>
+                    {:else}
+                      <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-elevated text-muted-theme border border-subtle">
+                        Not configured
+                      </span>
+                    {/if}
+                  </div>
+                  <div class="text-[10px] font-mono text-muted-theme truncate" title={insightsData.themeJson.path}>
+                    {insightsData.themeJson.path}
+                  </div>
+                  {#if insightsData.themeJson.themeNames.length > 0}
+                    <div class="flex flex-wrap gap-1 pt-0.5">
+                      {#each insightsData.themeJson.themeNames as themeName}
+                        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-surface-elevated border border-subtle text-primary-theme">
+                          {themeName}
+                        </span>
+                      {/each}
+                    </div>
+                  {:else}
+                    <p class="text-[11px] text-secondary-theme leading-relaxed">
+                      Create <code class="font-mono">~/.gemini/theme.json</code> to define custom CLI color palettes (supported since Gemini CLI v0.74+).
+                    </p>
+                  {/if}
+                </div>
+
+                <div class="p-3.5 rounded-lg border border-theme-default bg-surface space-y-2">
+                  <div class="flex items-center justify-between">
+                    <h4 class="text-xs font-semibold text-primary-theme flex items-center gap-1.5">
+                      <FolderOpen size={13} class="text-sky-400" />
+                      <span>Temp &amp; Sandbox Storage</span>
+                    </h4>
+                    <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                      {formatStorageBytes(insightsData.tmpTotalBytes)}
+                    </span>
+                  </div>
+                  <div class="text-[11px] text-secondary-theme">
+                    <strong class="text-primary-theme font-mono">{insightsData.tmpFilesCount}</strong> files under <code class="font-mono">~/.gemini/tmp/</code>
+                  </div>
+                  <p class="text-[11px] text-muted-theme leading-relaxed">
+                    Gemini CLI v0.74+ respects <code class="font-mono">GEMINI_CLI_HOME</code> and cleans stale checkpoint/sandbox temp caches cleanly on exit.
+                  </p>
+                </div>
+              </div>
+
+              <!-- Policy Engine RE2 & CommandRegex Linter -->
+              <div class="p-4 rounded-lg border border-theme-default bg-surface space-y-2.5">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <div class="flex items-center gap-1.5">
+                    {#if insightsData.policyWarnings.length === 0}
+                      <ShieldCheck size={14} class="text-emerald-400" />
+                    {:else}
+                      <ShieldAlert size={14} class="text-amber-400" />
+                    {/if}
+                    <h3 class="text-xs font-semibold text-primary-theme">
+                      Policy TOML RE2 &amp; Regex Linter
+                    </h3>
+                  </div>
+                  <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-surface-elevated border border-subtle text-secondary-theme">
+                    {insightsData.policyFilesScanned} policy file{insightsData.policyFilesScanned === 1 ? "" : "s"} scanned
+                  </span>
+                </div>
+
+                <p class="text-[11px] text-muted-theme leading-relaxed">
+                  Scans <code class="font-mono">~/.gemini/policies/*.toml</code>{activeWorkspace ? " & workspace .gemini/policies/*.toml" : ""} for RE2-incompatible lookarounds/backreferences and unanchored <code class="font-mono">commandRegex</code> patterns.
+                </p>
+
+                {#if insightsData.policyWarnings.length === 0}
+                  <div class="p-2.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs flex items-center gap-2">
+                    <Check size={13} class="shrink-0" />
+                    <span>No RE2 syntax or <code class="font-mono">commandRegex</code> anchor issues found.</span>
+                  </div>
+                {:else}
+                  <div class="space-y-1.5 max-h-[200px] overflow-y-auto pr-1">
+                    {#each insightsData.policyWarnings as warn, idx (`${warn.file}:${warn.line}:${idx}`)}
+                      <div class="p-2.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-xs space-y-1">
+                        <div class="flex items-center gap-2 text-[10px] font-mono">
+                          <span class="uppercase px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-200">{warn.scope}</span>
+                          <span class="text-primary-theme truncate" title={warn.file}>{warn.file}</span>
+                          <span class="text-amber-300 shrink-0">L{warn.line}</span>
+                        </div>
+                        <p class="text-[11px] text-amber-200/90 leading-snug">{warn.message}</p>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+
         {:else}
           <!-- Raw JSON Editor Tab -->
           <div class="space-y-3">
@@ -1078,12 +1309,20 @@
       <div class="px-5 py-3 border-t border-subtle bg-surface flex items-center justify-between">
         <button
           type="button"
-          onclick={() => (activeTab === "storage" ? loadConversations() : loadSettings())}
-          disabled={isLoading || isSaving || isLoadingConvs}
+          onclick={() => {
+            if (activeTab === "storage") {
+              loadConversations();
+            } else if (activeTab === "insights") {
+              loadGeminiInsights();
+            } else {
+              loadSettings();
+            }
+          }}
+          disabled={isLoading || isSaving || isLoadingConvs || isLoadingInsights}
           class="flex items-center gap-1.5 px-3 py-1.5 text-xs text-secondary-theme hover:text-primary-theme rounded-lg hover:bg-surface-hover transition-colors border border-theme-default cursor-pointer disabled:opacity-50"
         >
-          <RefreshCw size={13} class={isLoading || isLoadingConvs ? "animate-spin" : ""} />
-          <span>{activeTab === "storage" ? "Refresh List" : "Reload"}</span>
+          <RefreshCw size={13} class={isLoading || isLoadingConvs || isLoadingInsights ? "animate-spin" : ""} />
+          <span>{activeTab === "storage" ? "Refresh List" : activeTab === "insights" ? "Refresh Insights" : "Reload"}</span>
         </button>
 
         <div class="flex items-center gap-2">
@@ -1092,10 +1331,10 @@
             onclick={onClose}
             class="px-3 py-1.5 text-xs text-secondary-theme hover:text-primary-theme rounded-lg hover:bg-surface-hover transition-colors border border-theme-default cursor-pointer"
           >
-            {activeTab === "storage" ? "Close" : "Cancel"}
+            {activeTab === "storage" || activeTab === "insights" ? "Close" : "Cancel"}
           </button>
 
-          {#if activeTab !== "storage"}
+          {#if activeTab !== "storage" && activeTab !== "insights"}
             <button
               type="button"
               onclick={activeTab === "raw" ? handleSaveRawJson : handleSaveStructured}

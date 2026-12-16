@@ -1116,6 +1116,148 @@ pub async fn open_plugin_directory(plugin_path: String) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiExtensionInfo {
+    pub name: String,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    pub path: String,
+    pub scope: String,
+    pub is_symlink: bool,
+    pub context_file_name: Option<String>,
+    pub mcp_servers: Vec<String>,
+    pub has_hooks: bool,
+    pub exclude_tools_count: usize,
+}
+
+pub fn collect_gemini_extensions_for_dirs(
+    workspace_path: Option<&std::path::Path>,
+    home_dir: Option<&std::path::Path>,
+) -> Vec<GeminiExtensionInfo> {
+    let mut scan_roots: Vec<(PathBuf, &'static str)> = Vec::new();
+    if let Some(ws) = workspace_path {
+        scan_roots.push((ws.join(".gemini").join("extensions"), "workspace"));
+    }
+    if let Some(home) = home_dir {
+        scan_roots.push((home.join(".gemini").join("extensions"), "global"));
+    }
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for (root, scope) in scan_roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let ext_dir = entry.path();
+            if !ext_dir.is_dir() {
+                continue;
+            }
+            let manifest = ext_dir.join("gemini-extension.json");
+            if !manifest.is_file() {
+                continue;
+            }
+            let is_symlink = std::fs::symlink_metadata(&ext_dir)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            let folder_name = ext_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("extension")
+                .to_string();
+
+            let parsed = std::fs::read_to_string(&manifest)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(crate::commands::strip_utf8_bom(&s)).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+
+            let name = parsed
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&folder_name)
+                .to_string();
+
+            let dedup_key = format!("{}:{}", scope, name.to_ascii_lowercase());
+            if !seen.insert(dedup_key) {
+                continue;
+            }
+
+            let version = parsed
+                .get("version")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let description = parsed
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let context_file_name = parsed
+                .get("contextFileName")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            let mut mcp_servers: Vec<String> = parsed
+                .get("mcpServers")
+                .and_then(|v| v.as_object())
+                .map(|obj| obj.keys().cloned().collect())
+                .unwrap_or_default();
+            mcp_servers.sort();
+
+            let has_hooks = parsed.get("hooks").is_some()
+                || ext_dir.join("hooks").join("hooks.json").is_file()
+                || ext_dir.join("hooks.json").is_file();
+            let exclude_tools_count = parsed
+                .get("excludeTools")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+
+            out.push(GeminiExtensionInfo {
+                name,
+                version,
+                description,
+                path: ext_dir.to_string_lossy().to_string(),
+                scope: scope.to_string(),
+                is_symlink,
+                context_file_name,
+                mcp_servers,
+                has_hooks,
+                exclude_tools_count,
+            });
+        }
+    }
+
+    out.sort_by(|a, b| a.scope.cmp(&b.scope).then(a.name.cmp(&b.name)));
+    out
+}
+
+#[tauri::command]
+pub async fn list_gemini_extensions(workspace_path: Option<String>) -> Result<Vec<GeminiExtensionInfo>, String> {
+    tokio::task::spawn_blocking(move || {
+        let ws = workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let home = crate::engines::resolve_home_dir().ok();
+        Ok(collect_gemini_extensions_for_dirs(ws.as_deref(), home.as_deref()))
+    })
+    .await
+    .map_err(|e| format!("Failed to scan Gemini CLI extensions: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2001,5 +2143,37 @@ process.stdin.on('data', (chunk) => {
         );
         assert!(!parsed.success);
         assert_eq!(parsed.warnings, vec!["[warning] Missing license"]);
+    }
+
+    #[test]
+    fn test_collect_gemini_extensions_for_dirs() {
+        let tmp = std::env::temp_dir().join(format!("gemini_ext_scan_{}", uuid::Uuid::new_v4()));
+        let home = tmp.join("home");
+        let ext_dir = home.join(".gemini").join("extensions").join("nanobanana");
+        std::fs::create_dir_all(ext_dir.join("hooks")).unwrap();
+        std::fs::write(
+            ext_dir.join("gemini-extension.json"),
+            serde_json::json!({
+                "name": "nanobanana",
+                "version": "1.2.0",
+                "description": "Image generation extension",
+                "contextFileName": "GEMINI.md",
+                "mcpServers": { "nanobanana_mcp": { "command": "node" } },
+                "excludeTools": ["run_shell_command"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(ext_dir.join("hooks").join("hooks.json"), "{}").unwrap();
+
+        let exts = collect_gemini_extensions_for_dirs(None, Some(&home));
+        assert_eq!(exts.len(), 1);
+        assert_eq!(exts[0].name, "nanobanana");
+        assert_eq!(exts[0].version.as_deref(), Some("1.2.0"));
+        assert_eq!(exts[0].mcp_servers, vec!["nanobanana_mcp".to_string()]);
+        assert!(exts[0].has_hooks);
+        assert_eq!(exts[0].exclude_tools_count, 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

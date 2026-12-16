@@ -68,6 +68,19 @@
   let formCwd = $state("");
   let formDisabled = $state(false);
   let formEager = $state(false);
+  let formTrust = $state(false);
+  let formTimeout = $state<string>("");
+  let formIncludeToolsText = $state("");
+  let formExcludeToolsText = $state("");
+  let formUsesHttpUrlKey = $state(false);
+
+  let isNonLocalHttpWarning = $derived.by(() => {
+    if (formTransport !== "http") return false;
+    const raw = formUrl.trim().toLowerCase();
+    if (!raw.startsWith("http://")) return false;
+    const host = raw.slice(7).split("/")[0].replace(/^\[|\]$/g, "").split(":")[0];
+    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1";
+  });
 
   // Raw JSON editor state
   let rawJsonText = $state("");
@@ -161,7 +174,8 @@
     if (!cfg) return;
 
     formServerKey = key;
-    const urlStr = cfg.url || cfg.serverUrl || "";
+    const urlStr = cfg.httpUrl || cfg.url || cfg.serverUrl || "";
+    formUsesHttpUrlKey = Boolean(cfg.httpUrl && !cfg.url);
     formTransport = urlStr ? "http" : "stdio";
     formCommand = cfg.command || "";
     formArgsText = (cfg.args || []).join("\n");
@@ -169,6 +183,10 @@
     formCwd = cfg.cwd || "";
     formDisabled = cfg.disabled ?? false;
     formEager = cfg.eager ?? false;
+    formTrust = cfg.trust ?? false;
+    formTimeout = cfg.timeout && cfg.timeout > 0 ? String(cfg.timeout) : "";
+    formIncludeToolsText = (cfg.includeTools || []).join(", ");
+    formExcludeToolsText = (cfg.excludeTools || []).join(", ");
 
     const envs: { key: string; value: string }[] = [];
     if (cfg.env) {
@@ -199,6 +217,11 @@
     formCwd = "";
     formDisabled = false;
     formEager = false;
+    formTrust = false;
+    formTimeout = "";
+    formIncludeToolsText = "";
+    formExcludeToolsText = "";
+    formUsesHttpUrlKey = false;
   }
 
   function applyPreset(preset: McpPreset) {
@@ -211,6 +234,11 @@
     formCwd = preset.config.cwd || "";
     formDisabled = false;
     formEager = false;
+    formTrust = false;
+    formTimeout = "";
+    formIncludeToolsText = "";
+    formExcludeToolsText = "";
+    formUsesHttpUrlKey = false;
 
     const envs: { key: string; value: string }[] = [];
     for (const [k, v] of Object.entries(preset.config.env)) {
@@ -264,6 +292,23 @@
       return;
     }
 
+    const parseCsvList = (raw: string): string[] | undefined => {
+      const items = raw.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+      return items.length > 0 ? items : undefined;
+    };
+    const parsedTimeout = Number(formTimeout.trim());
+    const validTimeout = formTimeout.trim() && Number.isFinite(parsedTimeout) && parsedTimeout > 0
+      ? Math.floor(parsedTimeout)
+      : undefined;
+    const geminiExtraFields: Partial<McpServerConfig> = activeEngine === "gemini"
+      ? {
+          trust: formTrust ? true : undefined,
+          timeout: validTimeout,
+          includeTools: parseCsvList(formIncludeToolsText),
+          excludeTools: parseCsvList(formExcludeToolsText),
+        }
+      : {};
+
     let newConfig: McpServerConfig;
     if (formTransport === "http") {
       if (!formUrl.trim()) {
@@ -275,11 +320,13 @@
         const k = item.key.trim();
         if (k) hdrObj[k] = item.value;
       }
+      const cleanedUrl = formUrl.trim();
       newConfig = {
-        url: formUrl.trim(),
+        ...(formUsesHttpUrlKey ? { httpUrl: cleanedUrl } : { url: cleanedUrl }),
         headers: Object.keys(hdrObj).length > 0 ? hdrObj : undefined,
         eager: formEager ? true : undefined,
         disabled: formDisabled ? true : undefined,
+        ...geminiExtraFields,
       };
     } else {
       if (!formCommand.trim()) {
@@ -306,6 +353,7 @@
         cwd: formCwd.trim() ? formCwd.trim() : undefined,
         eager: formEager ? true : undefined,
         disabled: formDisabled ? true : undefined,
+        ...geminiExtraFields,
       };
     }
 
@@ -535,12 +583,14 @@
             </div>
           {/if}
           {#if !runtimeDiagnostics.admin_blocked && runtimeDiagnostics.server_errors.length > 0}
-            <div class="flex items-start gap-2">
-              <AlertCircle size={13} class="shrink-0 mt-0.5 text-amber-400" />
-              <span class="truncate" title={runtimeDiagnostics.server_errors.join('\n')}>
-                <strong>Latest CLI MCP Warning:</strong> {runtimeDiagnostics.server_errors[0]}
-              </span>
-            </div>
+            {#each runtimeDiagnostics.server_errors.slice(0, 3) as errMsg}
+              <div class="flex items-start gap-2">
+                <AlertCircle size={13} class="shrink-0 mt-0.5 text-amber-400" />
+                <span class="leading-snug" title={errMsg}>
+                  <strong>{activeEngine === "agy" ? "Latest CLI MCP Warning:" : "MCP Preflight Check:"}</strong> {errMsg}
+                </span>
+              </div>
+            {/each}
           {/if}
         </div>
       {/if}
@@ -744,7 +794,12 @@
                     placeholder="https://mcp.example.com/sse"
                     class="w-full px-3 py-2 bg-app border border-theme-default rounded-lg text-primary-theme font-mono focus:outline-none focus:border-accent-theme"
                   />
-                  <span class="text-[10px] text-muted-theme mt-1 block">Remote Streamable HTTP or SSE endpoint URL.</span>
+                  <span class="text-[10px] text-muted-theme mt-1 block">Remote Streamable HTTP (<code class="font-mono">httpUrl</code>) or SSE endpoint URL.</span>
+                  {#if isNonLocalHttpWarning}
+                    <div class="mt-1.5 px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/25 text-[10px] text-amber-200">
+                      <strong>HTTPS Warning (Gemini CLI v0.74+):</strong> Non-local <code class="font-mono">http://</code> endpoints are blocked by Google credential providers (#30711/#30836). Prefer <code class="font-mono">https://</code>.
+                    </div>
+                  {/if}
                 </div>
 
                 <div>
@@ -806,6 +861,11 @@
                 class="w-full px-3 py-2 bg-app border border-theme-default rounded-lg text-primary-theme font-mono focus:outline-none focus:border-accent-theme"
               />
               <span class="text-[10px] text-muted-theme mt-1 block">Binary executed to spawn the MCP server.</span>
+              {#if activeEngine === "gemini" && /^(npx|npm)(\.(cmd|bat))?$/i.test(formCommand.trim())}
+                <div class="mt-1.5 px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/25 text-[10px] text-amber-200/90 leading-snug">
+                  <strong>Gemini CLI v0.74+ Container Sandbox Note:</strong> Docker/Podman sandboxes omit global <code class="font-mono">npm</code>/<code class="font-mono">npx</code> by default (<code class="font-mono">INCLUDE_NPM=false</code>). If this workspace enables <code class="font-mono">--sandbox</code> in containers, generate <code class="font-mono">.gemini/sandbox.Dockerfile</code> from Workspace Settings or invoke local scripts via <code class="font-mono">node</code>.
+                </div>
+              {/if}
             </div>
 
             <div>
@@ -895,6 +955,52 @@
                   bind:checked={formEager}
                   class="rounded accent-accent-theme cursor-pointer"
                 />
+              </div>
+            {:else}
+              <div class="p-3 bg-app border border-subtle rounded-lg space-y-2.5">
+                <div class="flex items-center justify-between">
+                  <div>
+                    <div class="font-medium text-primary-theme">Gemini CLI Security &amp; Tool Scoping</div>
+                    <p class="text-[10px] text-muted-theme">Restrict exposed MCP tools via <code class="font-mono">includeTools</code> / <code class="font-mono">excludeTools</code> (#30283).</p>
+                  </div>
+                  <label class="flex items-center gap-1.5 text-[11px] text-secondary-theme cursor-pointer">
+                    <input type="checkbox" bind:checked={formTrust} class="rounded accent-accent-theme cursor-pointer" />
+                    <span>Trust Server (<code class="font-mono">trust</code>)</span>
+                  </label>
+                </div>
+                <div class="grid grid-cols-3 gap-2">
+                  <div>
+                    <label for="mcp-timeout" class="block text-[10px] text-muted-theme mb-1">Timeout (ms)</label>
+                    <input
+                      id="mcp-timeout"
+                      type="number"
+                      min="1000"
+                      bind:value={formTimeout}
+                      placeholder="600000"
+                      class="w-full px-2.5 py-1.5 bg-surface border border-theme-default rounded text-primary-theme font-mono text-[11px] focus:outline-none focus:border-accent-theme"
+                    />
+                  </div>
+                  <div>
+                    <label for="mcp-include-tools" class="block text-[10px] text-muted-theme mb-1">Include Tools (comma-sep)</label>
+                    <input
+                      id="mcp-include-tools"
+                      type="text"
+                      bind:value={formIncludeToolsText}
+                      placeholder="search, fetch"
+                      class="w-full px-2.5 py-1.5 bg-surface border border-theme-default rounded text-primary-theme font-mono text-[11px] focus:outline-none focus:border-accent-theme"
+                    />
+                  </div>
+                  <div>
+                    <label for="mcp-exclude-tools" class="block text-[10px] text-muted-theme mb-1">Exclude Tools (comma-sep)</label>
+                    <input
+                      id="mcp-exclude-tools"
+                      type="text"
+                      bind:value={formExcludeToolsText}
+                      placeholder="delete_repo"
+                      class="w-full px-2.5 py-1.5 bg-surface border border-theme-default rounded text-primary-theme font-mono text-[11px] focus:outline-none focus:border-accent-theme"
+                    />
+                  </div>
+                </div>
               </div>
             {/if}
 

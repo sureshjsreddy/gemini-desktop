@@ -5,6 +5,7 @@
     CliModelDiscoveryResult,
     WorkspaceContextProbe,
     AgyAgentPersona,
+    GeminiSandboxReadiness,
   } from "$lib/types";
   import { modalManager } from "$lib/modal.svelte";
   import {
@@ -154,6 +155,51 @@
   let skillsSyncResult = $state<{ success: boolean; message: string; synced_count: number } | null>(null);
   let agentPersonas = $state<AgyAgentPersona[]>([]);
   let isLoadingPersonas = $state(false);
+  let sandboxReadiness = $state<GeminiSandboxReadiness | null>(null);
+  let isWritingSandboxDockerfile = $state(false);
+  let sandboxDockerfileNotice = $state<{ type: "success" | "error"; text: string } | null>(null);
+
+  async function loadGeminiSandboxReadiness(wsPath?: string) {
+    const clean = (wsPath || "").trim();
+    if (activeEngine !== "gemini" || !editingWorkspace.sandbox_enabled || !clean) {
+      sandboxReadiness = null;
+      return;
+    }
+    try {
+      sandboxReadiness = await invoke<GeminiSandboxReadiness>("check_gemini_sandbox_npm_readiness", {
+        workspacePath: clean,
+        cliVersion: engineStore.getDescriptor("gemini").cliVersion ?? null,
+      });
+    } catch {
+      sandboxReadiness = null;
+    }
+  }
+
+  async function handleCreateSandboxDockerfile() {
+    const clean = (editingWorkspace.path || "").trim();
+    if (!clean || isWritingSandboxDockerfile) return;
+    isWritingSandboxDockerfile = true;
+    sandboxDockerfileNotice = null;
+    try {
+      const writtenPath = await invoke<string>("write_gemini_sandbox_dockerfile", {
+        workspacePath: clean,
+        cliVersion: engineStore.getDescriptor("gemini").cliVersion ?? null,
+        overwrite: false,
+      });
+      sandboxDockerfileNotice = {
+        type: "success",
+        text: `Created ${writtenPath}. Build with docker or set GEMINI_SANDBOX_IMAGE to enable npx/npm inside --sandbox.`,
+      };
+      await loadGeminiSandboxReadiness(clean);
+    } catch (e: any) {
+      sandboxDockerfileNotice = {
+        type: "error",
+        text: e?.toString() || "Failed to create .gemini/sandbox.Dockerfile",
+      };
+    } finally {
+      isWritingSandboxDockerfile = false;
+    }
+  }
 
   async function loadAgentPersonas(wsPath?: string) {
     if (activeEngine !== "agy") {
@@ -306,6 +352,14 @@
   $effect(() => {
     if (isOpen && activeEngine === "agy") {
       loadAgentPersonas(editingWorkspace.path);
+    }
+  });
+
+  $effect(() => {
+    if (isOpen && activeEngine === "gemini" && editingWorkspace.sandbox_enabled) {
+      loadGeminiSandboxReadiness(editingWorkspace.path);
+    } else {
+      sandboxReadiness = null;
     }
   });
 
@@ -1102,7 +1156,7 @@
                   {#if liveDiscoveredModels.length > 0}
                     <optgroup label={`Discovered via ${activeDescriptor.shortName} (Live API)`}>
                       {#each liveDiscoveredModels as lm}
-                        {@const ctxLabel = formatContextLimitLabel(lm.input_token_limit)}
+                        {@const ctxLabel = formatContextLimitLabel(lm.input_token_limit, lm.output_token_limit)}
                         <option value={lm.id}>
                           {lm.id} {ctxLabel ? `(${ctxLabel})` : ""} {lm.is_default ? "— Default" : ""}
                         </option>
@@ -1298,6 +1352,7 @@
                     aria-label="Toggle OS Sandbox"
                     onclick={() => {
                       editingWorkspace.sandbox_enabled = !editingWorkspace.sandbox_enabled;
+                      sandboxDockerfileNotice = null;
                     }}
                     class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none {editingWorkspace.sandbox_enabled ? 'bg-teal-500' : 'bg-slate-400/40 dark:bg-slate-700'}"
                   >
@@ -1307,6 +1362,53 @@
                     ></span>
                   </button>
                 </div>
+
+                {#if activeEngine === "gemini" && editingWorkspace.sandbox_enabled && sandboxReadiness}
+                  {#if !sandboxReadiness.hasSandboxDockerfile && !sandboxReadiness.customSandboxImageConfigured}
+                    <div class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 space-y-2">
+                      <div class="flex items-start gap-2">
+                        <AlertTriangle size={14} class="text-amber-400 shrink-0 mt-0.5" />
+                        <div class="space-y-1">
+                          <div class="font-medium text-amber-300">
+                            Gemini CLI v0.74+ Sandbox Image Omits Global <code class="font-mono">npm</code> / <code class="font-mono">npx</code>
+                          </div>
+                          <p class="text-[10px] text-amber-200/85 leading-relaxed">
+                            The default Node 22 sandbox image omits <code class="font-mono">npm</code>/<code class="font-mono">npx</code> (<code class="font-mono">INCLUDE_NPM=false</code>).
+                            {#if sandboxReadiness.npxMcpServers.length > 0}
+                              Active <code class="font-mono">npx</code>/<code class="font-mono">npm</code> MCP servers ({sandboxReadiness.npxMcpServers.join(", ")}) will fail with <code class="font-mono">ENOENT</code> inside Docker/Podman containers unless extended.
+                            {:else}
+                              Create <code class="font-mono">.gemini/sandbox.Dockerfile</code> if workflows run <code class="font-mono">npm</code> or <code class="font-mono">npx</code> MCP servers inside containers.
+                            {/if}
+                          </p>
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onclick={handleCreateSandboxDockerfile}
+                          disabled={isWritingSandboxDockerfile}
+                          class="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {isWritingSandboxDockerfile ? "Creating..." : "Create .gemini/sandbox.Dockerfile"}
+                        </button>
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[10px] text-emerald-300 flex items-center gap-1.5">
+                      <CheckCircle2 size={12} class="shrink-0 text-emerald-400" />
+                      <span>
+                        {sandboxReadiness.hasSandboxDockerfile
+                          ? "Workspace .gemini/sandbox.Dockerfile detected for containerized npm/npx support."
+                          : "Custom GEMINI_SANDBOX_IMAGE / tools.sandbox.image configured."}
+                      </span>
+                    </div>
+                  {/if}
+                  {#if sandboxDockerfileNotice}
+                    <div class="px-2.5 py-1.5 rounded-lg text-[10px] {sandboxDockerfileNotice.type === 'success' ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/30' : 'bg-rose-500/10 text-rose-300 border border-rose-500/30'}">
+                      {sandboxDockerfileNotice.text}
+                    </div>
+                  {/if}
+                {/if}
               </div>
 
               <div>

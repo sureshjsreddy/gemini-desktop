@@ -818,7 +818,8 @@ pub async fn send_prompt(
             }
             if let Ok(Some(loc)) = state.db.get_setting("google_cloud_location") {
                 if !loc.trim().is_empty() {
-                    global_envs.push(("GOOGLE_CLOUD_LOCATION".to_string(), loc.trim().to_string()));
+                    let valid_loc = crate::commands::setup::validate_vertex_location(&loc)?;
+                    global_envs.push(("GOOGLE_CLOUD_LOCATION".to_string(), valid_loc));
                 }
             }
             if let Ok(Some(creds)) = state.db.get_setting("google_app_credentials") {
@@ -1551,6 +1552,52 @@ pub async fn restart_gemini_session(state: State<'_, AppState>) -> Result<String
     Ok("Gemini CLI session reset successfully. Next prompt will launch with updated environment.".to_string())
 }
 
+pub(crate) fn should_forward_session_model_to_acp(engine: &str, model: &str) -> Option<String> {
+    let adapter = crate::engines::get_adapter(engine);
+    let sanitized = adapter.sanitize_model(model);
+    if sanitized == "auto" {
+        None
+    } else {
+        Some(sanitized)
+    }
+}
+
+#[tauri::command]
+pub async fn set_active_session_model(
+    state: State<'_, AppState>,
+    session_id: String,
+    model: String,
+) -> Result<String, String> {
+    let active_engine = state
+        .db
+        .get_setting("active_cli_engine")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "gemini".to_string());
+    let Some(sanitized) = should_forward_session_model_to_acp(&active_engine, &model) else {
+        return Ok("auto".to_string());
+    };
+
+    if let Some(acp_sid) = state.acp_session.get_acp_session_id(&session_id) {
+        let params = serde_json::json!({
+            "sessionId": acp_sid,
+            "modelId": sanitized
+        });
+        if let Err(err) = state
+            .acp_session
+            .send_request_with_response("session/set_model", params)
+            .await
+        {
+            if !err.contains("stdin is not connected") {
+                return Err(err);
+            }
+        }
+    }
+
+    Ok(sanitized)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContinuationResult {
@@ -1846,7 +1893,17 @@ mod tests {
         assert_eq!(sanitize_model_for_engine("gemini", "gemini-2.5-pro"), "gemini-2.5-pro");
         assert_eq!(sanitize_model_for_engine("gemini", "gemini-3.5-flash"), "gemini-3.5-flash");
         assert_eq!(sanitize_model_for_engine("gemini", "gemini-3.8-flash"), "gemini-3.8-flash");
+        assert_eq!(sanitize_model_for_engine("gemini", "gemma-4-31b-it"), "gemma-4-31b-it");
         assert_eq!(sanitize_model_for_engine("gemini", "auto"), "auto");
+
+        // ACP session/set_model gating never forwards "auto"
+        assert_eq!(should_forward_session_model_to_acp("gemini", "auto"), None);
+        assert_eq!(should_forward_session_model_to_acp("agy", ""), None);
+        assert_eq!(should_forward_session_model_to_acp("gemini", "claude-sonnet-4-6"), None);
+        assert_eq!(
+            should_forward_session_model_to_acp("gemini", "gemma-4-31b-it"),
+            Some("gemma-4-31b-it".to_string())
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@ type: product_standard
 title: Dual-Engine Global CLI Settings GUI & Configuration Standard
 domain: product
 status: approved
-version: 1.6.0
+version: 1.7.0
 authority:
   level: official
   confidence: high
@@ -22,6 +22,7 @@ do:
   - "Route `get_global_cli_settings` / `save_global_cli_settings` by `active_cli_engine`, auto-reloading when the active engine switches and initializing parent dirs/defaults if missing."
   - "Merge form edits onto the existing parsed JSON DOM (`apply_gemini_structured_settings` and `apply_agy_structured_settings` for `usageIndicators` + `permissions` allow/ask/deny rules) so unrecognized keys are preserved, expose optional `model.requestTimeoutMs` (cleared when <= 0; requires CLI restart), mask `sandboxProxy.http.password` via `redact_sensitive_cli_settings_for_display` in `get_global_cli_settings` `rawJson` preview while preserving untouched `[REDACTED]` secrets on save (`preserve_redacted_sensitive_cli_settings`, writing POSIX `0o600` permissions), and validate raw JSON before writing."
   - "When `activeEngine === 'agy'`, expose CLI Trajectories (`list_agy_conversations`, `compact_agy_conversations`, `clean_agy_conversations` with safe `--yes`/`--dry-run` flags and ANSI/control-char stripping)."
+  - "When `activeEngine === 'gemini'`, expose the Runtime & Usage tab (`get_gemini_runtime_insights`): 16-week SQLite token heatmap (`list_all_message_daily_stats`), `~/.gemini/theme.json` detection, `~/.gemini/tmp/` storage size stats, and `lint_policy_toml_content` scanning `~/.gemini/policies/*.toml` & `.gemini/policies/*.toml` for RE2-incompatible lookarounds/backreferences and unanchored `commandRegex` patterns."
 
 dont:
   - "Never cross-contaminate `gemini` and `agy` `settings.json` files, drop unknown keys, or write invalid JSON to disk."
