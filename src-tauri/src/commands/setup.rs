@@ -736,7 +736,7 @@ pub struct CliModelDiscoveryResult {
 }
 
 /// Applies Antigravity CLI auth and GCP/Vertex environment variables from saved configuration.
-fn apply_agy_auth_envs(cmd: &mut std::process::Command, cfg: &GeminiAuthConfig) {
+pub(crate) fn apply_agy_auth_envs(cmd: &mut std::process::Command, cfg: &GeminiAuthConfig) {
     if cfg.agy_adc_auth == Some(true) {
         cmd.env("AGY_ADC_AUTH", "true");
     }

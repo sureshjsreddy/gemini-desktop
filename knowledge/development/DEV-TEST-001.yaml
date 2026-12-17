@@ -3,7 +3,7 @@ type: development_standard
 title: Automated Verification, svelte-check & Cargo Test Standards
 domain: development
 status: approved
-version: 1.21.0
+version: 1.22.0
 authority:
   level: official
   confidence: high
@@ -22,9 +22,9 @@ rule:
   "Code changes must pass `npm test`, `npm run check` (0 errors, 0 warnings), `cargo test --lib`, and `akbo validate . -j` (when KB edits occur); releases must run `npm run tauri build` to build native Windows executables and installers."
 
 do:
-  - "Run `npm test` (`node --test tests/pure-utils.test.mjs`) to verify pure TypeScript helpers (`engineModels` incl. `parseSlashModelCommand`, `permissionDiffs`, `acpErrors` incl. `network_tls`/`sandbox_npm_missing`, `themeResolver`, `toolSteps`, `markdownMath`, `mentionFilter`, `cliSetup` incl. `isValidVertexLocation`, `diffViewer`, `sessionCleanup`, `streamingMarkdown`)."
+  - "Run `npm test` (`node --test tests/pure-utils.test.mjs`) to verify pure TypeScript helpers (`engineModels` incl. `parseSlashModelCommand`, `agentSuggestions` incl. `evaluateAkboGate`, `permissionDiffs`, `acpErrors` incl. `network_tls`/`sandbox_npm_missing`, `themeResolver`, `toolSteps`, `markdownMath`, `mentionFilter`, `cliSetup` incl. `isValidVertexLocation`, `diffViewer`, `sessionCleanup`, `streamingMarkdown`)."
   - "Run `npm run check` (`svelte-kit sync && svelte-check --tsconfig ./tsconfig.json`) and require 0 errors and 0 warnings."
-  - "Run `cargo test --lib` (from `src-tauri/`) to verify Rust engines, transports, database (incl. daily token stats), process manager (`.env` proxy/TLS filtering), modular `acp_client/` (`autoReview`, FS/symlink/ADS safety, persistent permission guards, subagent formatting, error classification), and command unit tests (Vertex region validation, sandbox readiness, Gemini extensions, RE2 policy linting, MCP diagnostics)."
+  - "Run `cargo test --lib` (from `src-tauri/`) to verify Rust engines, transports, database (incl. daily token stats), process manager (`.env` proxy/TLS filtering, `JobAssigner`), modular `acp_client/` (`autoReview`, FS/symlink/ADS safety, persistent permission guards, subagent formatting, error classification), and command unit tests (`headless_ai`, `agent_suggest`, `power_tools` JSON parsers & secret scanner, `git` preflight guard, `plugins` standalone/Dream parsers, Vertex region validation, sandbox readiness, Gemini extensions, RE2 policy linting, MCP diagnostics)."
   - "Gate test-only Rust helper functions with `#[cfg(test)]` so `cargo check --release --bin gemini-desktop` and `npm run tauri build` compile with zero dead-code warnings."
   - "Run `akbo validate . -j` after editing any `knowledge/` file."
   - "Run `npm run tauri build` for releases to produce `gemini-desktop.exe`, `.msi`, and `-setup.exe` in `src-tauri/target/release/`."

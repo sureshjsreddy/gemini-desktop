@@ -1281,6 +1281,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
       <TemplatesModal
         isOpen={true}
         templates={promptTemplates}
+        {activeWorkspace}
         onClose={() => modalManager.close()}
         onSelectTemplate={(prompt) => {
           handleSendPrompt(prompt);

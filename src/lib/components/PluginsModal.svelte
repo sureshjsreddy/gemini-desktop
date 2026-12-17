@@ -8,6 +8,8 @@
     CreateCustomPluginRequest,
     AkboPoolConfig,
     AkboCliInstallStatus,
+    AkboStagedProposal,
+    AkboStagedListResult,
     McpRuntimeDiagnostics,
     GeminiExtensionInfo,
     Workspace,
@@ -72,6 +74,9 @@
   let isSavingPoolConfig = $state(false);
   let akboCliStatus = $state<AkboCliInstallStatus | null>(null);
   let isInstallingAkboCli = $state(false);
+  let stagedProposals = $state<AkboStagedProposal[]>([]);
+  let isLoadingStagedProposals = $state(false);
+  let resolvingProposalId = $state<string | null>(null);
   let mcpDiagnostics = $state<McpRuntimeDiagnostics | null>(null);
   let geminiExtensions = $state<GeminiExtensionInfo[]>([]);
   let isLoadingGeminiExtensions = $state(false);
@@ -263,6 +268,50 @@
     }
   }
 
+  async function loadStagedAkboProposals() {
+    const wsPath = activeWorkspace?.path?.trim();
+    if (!wsPath) {
+      stagedProposals = [];
+      return;
+    }
+    isLoadingStagedProposals = true;
+    try {
+      const res = await invoke<AkboStagedListResult>("list_akbo_staged_proposals", {
+        workspacePath: wsPath,
+      });
+      stagedProposals = res.proposals || [];
+    } catch {
+      stagedProposals = [];
+    } finally {
+      isLoadingStagedProposals = false;
+    }
+  }
+
+  async function handleResolveStagedProposal(proposalId: string, approve: boolean) {
+    const wsPath = activeWorkspace?.path?.trim();
+    if (!wsPath || resolvingProposalId) return;
+    resolvingProposalId = proposalId;
+    statusMessage = null;
+    try {
+      const res = await invoke<AgyPluginOpResult>("resolve_akbo_staged_proposal", {
+        workspacePath: wsPath,
+        proposalId,
+        approve,
+      });
+      statusMessage = { text: res.message, type: res.success ? "success" : "error" };
+      if (res.success) {
+        await loadStagedAkboProposals();
+      }
+    } catch (e: any) {
+      statusMessage = {
+        text: `Failed to update staged proposal: ${e}`,
+        type: "error",
+      };
+    } finally {
+      resolvingProposalId = null;
+    }
+  }
+
   $effect(() => {
     if (isOpen) {
       if (activeEngine === "gemini") {
@@ -271,6 +320,7 @@
         loadPlugins();
         loadAkboPoolConfig();
         loadAkboEnvironmentStatus();
+        loadStagedAkboProposals();
       }
     }
   });
@@ -937,12 +987,18 @@
                             <button
                               onclick={() => {
                                 loadAkboPoolConfig();
+                                loadStagedAkboProposals();
                                 isPoolConfigOpen = !isPoolConfigOpen;
                               }}
                               class="flex items-center gap-1 px-2 py-1 rounded bg-accent-theme/10 hover:bg-accent-theme/20 text-accent-theme border border-accent-theme/30 transition-colors cursor-pointer text-xs"
                             >
                               <Sliders size={12} />
                               <span>Configure Pool</span>
+                              {#if stagedProposals.length > 0}
+                                <span class="px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/35 text-[10px] font-mono">
+                                  {stagedProposals.length} staged
+                                </span>
+                              {/if}
                             </button>
                           </Tooltip>
                         {/if}
@@ -1102,6 +1158,97 @@
                             <Check size={12} />
                             <span>Save Pool Config</span>
                           </button>
+                        </div>
+
+                        <!-- Pending Staged Memory ("Dream") Proposals -->
+                        <div class="pt-3 mt-2 border-t border-subtle space-y-2">
+                          <div class="flex items-center justify-between gap-2 flex-wrap">
+                            <div class="flex items-center gap-2">
+                              <span class="text-xs font-semibold text-primary-theme">
+                                Pending Dream Memory Proposals
+                              </span>
+                              <span class="px-1.5 py-0.5 rounded bg-surface text-[10px] font-mono text-muted-theme border border-subtle">
+                                {stagedProposals.length}
+                              </span>
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                              {#if stagedProposals.length > 1}
+                                <button
+                                  type="button"
+                                  onclick={() => handleResolveStagedProposal("all", true)}
+                                  disabled={Boolean(resolvingProposalId)}
+                                  class="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 text-[11px] font-medium cursor-pointer disabled:opacity-45"
+                                >
+                                  {resolvingProposalId === "all" ? "Approving..." : "Approve All"}
+                                </button>
+                              {/if}
+                              <button
+                                type="button"
+                                onclick={loadStagedAkboProposals}
+                                disabled={isLoadingStagedProposals || !activeWorkspace?.path}
+                                class="flex items-center gap-1 px-2 py-1 rounded bg-surface hover:bg-surface-hover text-secondary-theme border border-subtle text-[11px] cursor-pointer disabled:opacity-45"
+                              >
+                                <RefreshCw size={11} class={isLoadingStagedProposals ? "animate-spin" : ""} />
+                                <span>Refresh</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {#if !activeWorkspace?.path}
+                            <p class="text-[11px] text-muted-theme">
+                              Select an active workspace to inspect or approve its staged AKBO memory proposals.
+                            </p>
+                          {:else if isLoadingStagedProposals}
+                            <p class="text-[11px] text-muted-theme">Loading staged memory proposals...</p>
+                          {:else if stagedProposals.length === 0}
+                            <p class="text-[11px] text-muted-theme">
+                              No pending staged memory proposals for this workspace.
+                            </p>
+                          {:else}
+                            <div class="space-y-2 max-h-56 overflow-y-auto pr-1">
+                              {#each stagedProposals as prop (prop.id)}
+                                <div class="p-2.5 rounded-lg bg-app border border-subtle space-y-1">
+                                  <div class="flex items-start justify-between gap-2">
+                                    <div class="min-w-0">
+                                      <div class="flex items-center gap-1.5 flex-wrap">
+                                        <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-accent-theme/12 text-accent-theme border border-accent-theme/25">
+                                          {prop.targetUnitId}
+                                        </span>
+                                        <span class="text-[10px] text-muted-theme">{prop.domain} · {prop.action}</span>
+                                      </div>
+                                      <div class="text-xs font-medium text-primary-theme mt-1">{prop.title}</div>
+                                    </div>
+                                    <div class="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        onclick={() => handleResolveStagedProposal(prop.id, true)}
+                                        disabled={Boolean(resolvingProposalId)}
+                                        class="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 text-[10px] font-medium cursor-pointer disabled:opacity-45"
+                                        title="Approve proposal into knowledge/"
+                                      >
+                                        Approve
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onclick={() => handleResolveStagedProposal(prop.id, false)}
+                                        disabled={Boolean(resolvingProposalId)}
+                                        class="px-2 py-1 rounded bg-rose-500/12 hover:bg-rose-500/20 text-rose-400 border border-rose-500/25 text-[10px] font-medium cursor-pointer disabled:opacity-45"
+                                        title="Reject proposal"
+                                      >
+                                        Reject
+                                      </button>
+                                    </div>
+                                  </div>
+                                  {#if prop.proposedRule}
+                                    <div class="text-[11px] text-secondary-theme leading-snug">{prop.proposedRule}</div>
+                                  {/if}
+                                  {#if prop.reason}
+                                    <div class="text-[10px] text-muted-theme leading-snug break-words">{prop.reason}</div>
+                                  {/if}
+                                </div>
+                              {/each}
+                            </div>
+                          {/if}
                         </div>
                       </div>
                     {/if}

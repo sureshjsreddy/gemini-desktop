@@ -1041,11 +1041,62 @@
     }
   }
 
+  async function checkAttachmentsForSecrets(
+    rawText: string,
+    submitList: AttachmentItem[],
+  ): Promise<boolean> {
+    const filePaths = submitList
+      .filter((a) => a.kind === "file" && a.path)
+      .map((a) => a.path);
+    const snippets = submitList
+      .filter((a) => (a.kind === "terminal" || a.kind === "quote") && a.contextContent)
+      .map((a) => a.contextContent as string);
+    if (filePaths.length === 0 && snippets.length === 0 && !rawText.trim()) {
+      return true;
+    }
+    if (filePaths.length === 0 && snippets.length === 0 && rawText.trim().length < 24) {
+      return true;
+    }
+    try {
+      const report = await invoke<{
+        findings: Array<{ file: string; line: number; ruleId: string; matchPreview: string; engine: string }>;
+        scannerUsed: string;
+      }>("scan_attachment_secrets", {
+        workspacePath: workspace?.path || null,
+        filePaths,
+        inlineSnippets: rawText.trim() ? [...snippets, rawText] : snippets,
+      });
+      if (!report?.findings || report.findings.length === 0) {
+        return true;
+      }
+      const previewLines = report.findings
+        .slice(0, 4)
+        .map((f) => `• ${f.ruleId} (${f.file}:${f.line}): ${f.matchPreview}`)
+        .join("\n");
+      const extraCount =
+        report.findings.length > 4
+          ? `\n...and ${report.findings.length - 4} more.`
+          : "";
+      return await dialogManager.confirm(
+        `Secret Shield (${report.scannerUsed}) detected ${report.findings.length} potential secret(s) before sending:\n\n${previewLines}${extraCount}\n\nSend anyway?`,
+        {
+          title: "Potential Secret Detected in Prompt",
+          isDestructive: true,
+          confirmText: "Send Anyway",
+          cancelText: "Cancel & Review",
+        },
+      );
+    } catch {
+      return true;
+    }
+  }
+
   async function handleQueue() {
     const trimmed = inputPrompt.trim();
     if ((!trimmed && attachments.length === 0) || isSubmittingContext) return;
-    isSubmittingContext = true;
     const submitAttachments = [...attachments];
+    if (!(await checkAttachmentsForSecrets(trimmed, submitAttachments))) return;
+    isSubmittingContext = true;
     inputPrompt = "";
     historyIndex = -1;
     attachments = [];
@@ -1168,8 +1219,10 @@
       return;
     }
 
-    isSubmittingContext = true;
     const submitAttachments = [...attachments];
+    if (!(await checkAttachmentsForSecrets(trimmed, submitAttachments))) return;
+
+    isSubmittingContext = true;
     inputPrompt = "";
     attachments = [];
     showMentionPopover = false;

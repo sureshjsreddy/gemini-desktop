@@ -99,6 +99,15 @@ import {
   buildMentionOptions,
   composePromptWithContextChips,
 } from "../src/lib/utils/mentionFilter.ts";
+import {
+  evaluateAkboGate,
+  resolveSuggestedSaveScope,
+  estimateApproxTokensFromChars,
+  buildSavePayloadFromSuggestion,
+  getCachedWorkspaceSuggestions,
+  setCachedWorkspaceSuggestions,
+  clearCachedWorkspaceSuggestions,
+} from "../src/lib/utils/agentSuggestions.ts";
 
 test("engineModels: cross-engine sanitization & fallback labels", () => {
   assert.equal(sanitizeModelForEngine("gemini-2.5-pro", "agy"), "auto");
@@ -1433,4 +1442,98 @@ test("mentionFilter: fuzzy matching, scoped categories, URL normalization, and p
   assert.ok(composed.finalPrompt.includes("> line 1\n> line 2"));
   assert.ok(composed.finalPrompt.includes("[Attached URL: http://localhost:5173]"));
   assert.ok(composed.finalPrompt.includes("[Referenced Agent Persona: agent:reviewer]"));
+});
+
+test("agentSuggestions: akbo gating, scope resolution, token estimation, and caching", () => {
+  assert.deepEqual(evaluateAkboGate(null), {
+    ready: false,
+    sourceLabel: "missing",
+    version: null,
+  });
+  assert.deepEqual(
+    evaluateAkboGate({ localInstalled: false, localVersion: null, globalAkboAvailable: false }),
+    { ready: false, sourceLabel: "missing", version: null },
+  );
+  assert.deepEqual(
+    evaluateAkboGate({ localInstalled: true, localVersion: "3.7.0", globalAkboAvailable: true }),
+    { ready: true, sourceLabel: "local_plugin", version: "3.7.0" },
+  );
+  assert.deepEqual(
+    evaluateAkboGate({
+      standaloneInstalled: true,
+      standaloneVersion: "3.7.0",
+      localInstalled: false,
+      localVersion: null,
+      globalAkboAvailable: false,
+    }),
+    { ready: true, sourceLabel: "standalone_cli", version: "3.7.0" },
+  );
+  assert.deepEqual(
+    evaluateAkboGate({ localInstalled: false, localVersion: null, globalAkboAvailable: true }),
+    { ready: true, sourceLabel: "global_cli", version: null },
+  );
+
+  assert.equal(resolveSuggestedSaveScope(undefined, "workspace", true), "workspace");
+  assert.equal(resolveSuggestedSaveScope(undefined, "global", true), "global");
+  assert.equal(resolveSuggestedSaveScope("global", "workspace", true), "global");
+  assert.equal(resolveSuggestedSaveScope("workspace", "global", false), "global");
+
+  assert.equal(estimateApproxTokensFromChars(0), 0);
+  assert.equal(estimateApproxTokensFromChars(3500), 875);
+
+  const payload = buildSavePayloadFromSuggestion(
+    {
+      name: "legacy-dotnet-reviewer",
+      description: "Reviews C# 7.3 diffs",
+      rationale: "EF6 solution detected",
+      recommendedScope: "workspace",
+      model: "inherit",
+      tools: ["read_file", "run_command", "send_message"],
+      subagent: true,
+      mainAgent: false,
+      commandExecutionPolicy: "sandbox",
+      body: "# System Prompt\nAudit C# diffs.",
+    },
+    "workspace",
+    "C:\\repos\\Erp",
+  );
+  assert.equal(payload.scope, "workspace");
+  assert.equal(payload.workspacePath, "C:\\repos\\Erp");
+  assert.equal(payload.model, null);
+  assert.equal(payload.commandExecutionPolicy, "sandbox");
+
+  const globalPayload = buildSavePayloadFromSuggestion(
+    {
+      name: "sql-reviewer",
+      description: "SQL checks",
+      rationale: "Shared DB checks",
+      recommendedScope: "global",
+      model: "flash",
+      tools: ["read_file", "send_message"],
+      subagent: true,
+      mainAgent: true,
+      commandExecutionPolicy: null,
+      body: "# System Prompt\nCheck SQL.",
+    },
+    "global",
+    "C:\\repos\\Erp",
+  );
+  assert.equal(globalPayload.scope, "global");
+  assert.equal(globalPayload.workspacePath, null);
+  assert.equal(globalPayload.model, "flash");
+
+  clearCachedWorkspaceSuggestions("C:\\repos\\Erp");
+  assert.equal(getCachedWorkspaceSuggestions("C:\\repos\\Erp"), null);
+  setCachedWorkspaceSuggestions("C:\\repos\\Erp", {
+    suggestions: [],
+    engine: "agy",
+    modelUsed: "gemini-4-hydrogen-low",
+    akboSource: "local_plugin",
+    digestCharCount: 1200,
+    digestPreview: "Workspace: Erp",
+    existingAgentsCount: 0,
+    cacheFile: null,
+  });
+  assert.equal(getCachedWorkspaceSuggestions("c:/repos/erp/")?.digestCharCount, 1200);
+  clearCachedWorkspaceSuggestions("C:\\repos\\Erp");
 });

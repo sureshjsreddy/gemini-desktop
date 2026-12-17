@@ -1466,6 +1466,7 @@
       <DebugDoctorBanner
         debugError={activeDebugError}
         fileSnippet={activeFileSnippet}
+        workspacePath={workspace?.path ?? null}
         onDiagnose={(prompt) => onDiagnoseDebugError?.(prompt)}
         onPrefill={(prompt) => onPrefillDebugError?.(prompt)}
         onDismiss={() => onDismissDebugError?.()}

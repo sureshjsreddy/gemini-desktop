@@ -10,6 +10,7 @@
     Copy,
     RotateCw,
     FileDiff,
+    Layers,
   } from "lucide-svelte";
 
   let {
@@ -17,6 +18,7 @@
     gitItem = null,
     onClose,
     onAttach,
+    onAttachWithCallers,
     onMention,
     onOpenFile,
     onOpenWithNotepad,
@@ -29,6 +31,7 @@
     gitItem?: GitFileItem | null;
     onClose: () => void;
     onAttach: (node: TreeNode) => void;
+    onAttachWithCallers?: (node: TreeNode) => void;
     onMention: (node: TreeNode) => void;
     onOpenFile: (path: string) => void;
     onOpenWithNotepad: (path: string) => void;
@@ -81,6 +84,17 @@
       <Paperclip size={13} />
       <span>Attach to Chat</span>
     </button>
+
+    {#if !contextMenu.node.isDir && onAttachWithCallers}
+      <button
+        type="button"
+        onclick={() => onAttachWithCallers?.(contextMenu.node)}
+        class="w-full px-2.5 py-1.5 text-left hover:bg-surface-hover flex items-center gap-2 text-emerald-400 font-medium cursor-pointer"
+      >
+        <Layers size={13} />
+        <span>Attach + Direct Callers</span>
+      </button>
+    {/if}
 
     <!-- Mention in Chat -->
     <button

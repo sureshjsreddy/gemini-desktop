@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.21.0] - 2026-12-18
+
+### Added
+- **Dedicated Power Tools Tab & Standalone `akbo-cli` Installer (`CliSetupModal`, `power_tools.rs`, `plugins.rs`)**: Added a 4th **Power Tools** tab in CLI & Tooling Setup to inspect, install, and update optional CLI tools (`akbo-cli@3.7.0`, `ripgrep`/`rg`, `ast-grep`/`sg`, `gitleaks`, `osv-scanner`) via official npm/winget/Scoop/Cargo installers, with standalone offline-capable `akbo-cli` management isolated from full AKBO plugin files.
+- **Workspace AI Agent Suggester (`AgentsModal`, `agent_suggest.rs`, `agentSuggestions.ts`)**: Added token-bounded, single-turn AI specialist agent suggestions grounded in `akbo` context and bounded workspace digests, supporting workspace (`.agents/agents/<name>/agent.md`) and global agent creation.
+- **Git Pre-Commit Guard & 1-Turn AI Diff Review (`GitChangesWindow`, `git.rs`)**: Added optional pre-commit secret scanning (`gitleaks` or regex fallback), AKBO invariant checks, and single-turn AI diff review grounded in repository invariants for changed files.
+- **Workspace Governance, CVE Audit & Skill Generator (`WorkspaceModal`, `TemplatesModal`, `workspace.rs`)**: Added `AGENTS.md` draft generation, `osv-scanner` dependency vulnerability auditing, and single-turn Skill generation in the Templates modal.
+- **Explorer Search Modes & Call-Graph Context (`SolutionExplorer`, `ExplorerContextMenu`, `power_tools.rs`)**: Added built-in / `ripgrep` / `ast-grep` structural content search modes and an **Attach + Direct Callers** context menu action powered by `akbo` impact edges.
+- **Composer Secret Shield, Debug Doctor Quick Explain, PR/Handoff Summary & Dream Review (`ChatPromptComposer`, `DebugDoctorBanner`, `SessionChangesModal`, `PluginsModal`)**: Added outbound prompt secret detection warnings, 1-turn Debug Doctor error explanations grounded in stack frames + snippets + AKBO invariants, crisp 1-turn PR/Handoff summaries, and staged AKBO `dream` proposal review.
+
+### Changed & Refactored
+- **Shared Headless AI & Truncation Helpers (`headless_ai.rs`, `debug_doctor.rs`, `session_diff.rs`, `git.rs`)**: Centralized single-turn headless engine execution, JSON envelope unwrapping (`extract_json_value_from_text` with nested-array span tracking), and shared UTF-8 boundary truncation (`truncate_with_notice`), removing duplicate truncation helpers across modules.
+- **Version Alignment & Documentation**: Bumped `gemini-desktop` to `0.21.0` across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`, and updated `README.md` with new v0.21.0 capabilities.
+- **Test Coverage Expansion**: Added unit tests across `tests/pure-utils.test.mjs`, `headless_ai.rs`, `plugins.rs`, `power_tools.rs`, `workspace.rs`, `git.rs`, `debug_doctor.rs`, and `agent_suggest.rs`.
+
+### Verification & Knowledge Base
+- Verified `npm test` (21/21 passing), `npm run check` (0 errors, 0 warnings), `cargo check --bin gemini-desktop` (0 warnings), `cargo test --lib` (226/226 passing), `akbo validate . -j` (29/29 valid units, 0 errors/warnings), and `npm run tauri build` (MSI & NSIS bundles generated).
+- Updated knowledge base units `ARCH-PROC-001` (`v1.8.0`), `DEV-SVELTE-001` (`v1.21.0`), `DEV-TEST-001` (`v1.22.0`), `PROD-WS-001` (`v1.15.0`), `PROD-SETUP-001` (`v1.11.0`), `PROD-GIT-001` (`v1.9.0`), `PROD-DEBUG-001` (`v1.2.0`), `PROD-DIFF-001` (`v1.10.0`), `PROD-ATTACH-001` (`v1.5.0`), `PROD-EXPLORER-001` (`v1.9.0`), `PROD-PLUGIN-001` (`v1.15.0`), and `knowledge/index.yaml` (`last_updated: "2026-12-18"`).
+
+---
+
 ## [0.20.0] - 2026-12-16
 
 ### Added

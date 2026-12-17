@@ -11,6 +11,9 @@ pub mod session_diff;
 pub mod settings;
 pub mod git;
 pub mod plugins;
+pub mod headless_ai;
+pub mod power_tools;
+pub mod agent_suggest;
 
 pub use db::*;
 pub use session::*;
@@ -25,6 +28,8 @@ pub use session_diff::*;
 pub use settings::*;
 pub use git::*;
 pub use plugins::*;
+pub use power_tools::*;
+pub use agent_suggest::*;
 
 use crate::acp_client::AcpSession;
 use crate::database::DbManager;

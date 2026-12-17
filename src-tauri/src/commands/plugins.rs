@@ -43,6 +43,12 @@ pub struct AkboCliInstallStatus {
     pub local_version: Option<String>,
     pub global_akbo_available: bool,
     pub plugin_dir: String,
+    #[serde(default)]
+    pub standalone_installed: bool,
+    #[serde(default)]
+    pub standalone_version: Option<String>,
+    #[serde(default)]
+    pub standalone_dir: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -284,7 +290,101 @@ pub fn save_akbo_pool_config_internal(config: &AkboPoolConfig) -> Result<AgyPlug
     })
 }
 
-const AKBO_CLI_VERSION: &str = "3.7.0";
+pub const AKBO_CLI_VERSION: &str = "3.7.0";
+
+pub fn read_akbo_pkg_version(pkg_dir: &std::path::Path) -> Option<String> {
+    if !pkg_dir.join("dist").join("cli.js").is_file() {
+        return None;
+    }
+    let raw = std::fs::read_to_string(pkg_dir.join("package.json")).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    parsed
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+pub fn is_akbo_cli_outdated(installed: &str, target: &str) -> bool {
+    let parse_ver = |v: &str| -> Option<(u64, u64, u64)> {
+        let core = v.trim().trim_start_matches('v').split('-').next()?;
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        Some((major, minor, patch))
+    };
+    match (parse_ver(installed), parse_ver(target)) {
+        (Some(cur), Some(req)) => cur < req,
+        _ => false,
+    }
+}
+
+pub fn run_npm_install_akbo_cli(
+    prefix_dir: &std::path::Path,
+    job_assigner: Option<crate::process_manager::JobAssigner>,
+    target_label: &str,
+) -> Result<AgyPluginOpResult, String> {
+    std::fs::create_dir_all(prefix_dir)
+        .map_err(|e| format!("Failed to create target directory {:?}: {}", prefix_dir, e))?;
+    let prefix_str = prefix_dir.to_string_lossy().to_string();
+    let pkg_spec = format!("akbo-cli@{}", AKBO_CLI_VERSION);
+    let npm_args = [
+        "install",
+        "--prefix",
+        &prefix_str,
+        "--no-save",
+        "--no-package-lock",
+        "--no-audit",
+        "--no-fund",
+        &pkg_spec,
+    ];
+    let npm_bin = crate::process_manager::find_binary_by_name("npm").unwrap_or_else(|| {
+        PathBuf::from(if cfg!(target_os = "windows") { "npm.cmd" } else { "npm" })
+    });
+    let mut cmd = crate::process_manager::ProcessSupervisor::build_cli_command(&npm_bin, &npm_args);
+    cmd.current_dir(prefix_dir);
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+
+    let exec = crate::commands::headless_ai::run_command_supervised(
+        job_assigner,
+        cmd,
+        None,
+        std::time::Duration::from_secs(180),
+        "npm install akbo-cli",
+    )?;
+
+    let stdout = crate::commands::strip_ansi_and_control_chars(&exec.stdout)
+        .trim()
+        .to_string();
+    let stderr = crate::commands::strip_ansi_and_control_chars(&exec.stderr)
+        .trim()
+        .to_string();
+
+    if exec.success {
+        crate::process_manager::invalidate_cli_path_cache();
+        Ok(AgyPluginOpResult {
+            success: true,
+            message: if stdout.is_empty() {
+                format!("Installed {} {}.", pkg_spec, target_label)
+            } else {
+                format!("Installed {} {}. {}", pkg_spec, target_label, stdout)
+            },
+        })
+    } else {
+        Ok(AgyPluginOpResult {
+            success: false,
+            message: if !stderr.is_empty() {
+                format!("Failed to install {} {}: {}", pkg_spec, target_label, stderr)
+            } else {
+                format!("npm install exited with code {:?}", exec.status_code)
+            },
+        })
+    }
+}
 
 fn akbo_manifest_json() -> serde_json::Value {
     serde_json::json!({
@@ -422,7 +522,10 @@ fn write_builtin_akbo_plugin_bundle(home_dir: &std::path::Path) -> Result<PathBu
     Ok(plugin_dir)
 }
 
-pub fn get_akbo_cli_status_for_home(home_dir: &std::path::Path) -> AkboCliInstallStatus {
+pub fn get_akbo_cli_status_for_roots(
+    home_dir: &std::path::Path,
+    standalone_tools_root: Option<&std::path::Path>,
+) -> AkboCliInstallStatus {
     let plugin_dir = home_dir
         .join(".gemini")
         .join("config")
@@ -431,127 +534,61 @@ pub fn get_akbo_cli_status_for_home(home_dir: &std::path::Path) -> AkboCliInstal
     let local_pkg_dir = plugin_dir.join("node_modules").join("akbo-cli");
     let local_cli = local_pkg_dir.join("dist").join("cli.js");
     let local_installed = local_cli.is_file();
+    let local_version = read_akbo_pkg_version(&local_pkg_dir);
 
-    let mut local_version = None;
-    if local_installed {
-        let pkg_json = local_pkg_dir.join("package.json");
-        if let Ok(raw) = std::fs::read_to_string(&pkg_json) {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
-                local_version = parsed
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-            }
+    let (standalone_installed, standalone_version, standalone_dir) = match standalone_tools_root {
+        Some(tools_root) => {
+            let standalone_prefix = tools_root.join("akbo-cli");
+            let pkg_dir = standalone_prefix.join("node_modules").join("akbo-cli");
+            let cli_js = pkg_dir.join("dist").join("cli.js");
+            let installed = cli_js.is_file();
+            let ver = read_akbo_pkg_version(&pkg_dir);
+            (installed, ver, standalone_prefix.to_string_lossy().to_string())
         }
-    }
-
-    let global_akbo_available = {
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            Command::new("cmd.exe")
-                .args(["/c", "where.exe", "akbo"])
-                .creation_flags(0x08000000)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            Command::new("which")
-                .arg("akbo")
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        }
+        None => (false, None, String::new()),
     };
+
+    let global_akbo_available = crate::process_manager::find_binary_by_name("akbo").is_some();
 
     AkboCliInstallStatus {
         local_installed,
         local_version,
         global_akbo_available,
         plugin_dir: plugin_dir.to_string_lossy().to_string(),
+        standalone_installed,
+        standalone_version,
+        standalone_dir,
     }
+}
+
+#[cfg(test)]
+pub fn get_akbo_cli_status_for_home(home_dir: &std::path::Path) -> AkboCliInstallStatus {
+    get_akbo_cli_status_for_roots(home_dir, None)
 }
 
 pub fn get_akbo_cli_status_internal() -> Result<AkboCliInstallStatus, String> {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .map_err(|_| "Could not determine user home directory".to_string())?;
-    Ok(get_akbo_cli_status_for_home(PathBuf::from(&home).as_path()))
+    let standalone_root = crate::commands::power_tools::local_tools_root_dir();
+    Ok(get_akbo_cli_status_for_roots(
+        PathBuf::from(&home).as_path(),
+        Some(&standalone_root),
+    ))
 }
 
-pub fn install_akbo_cli_local_internal() -> Result<AgyPluginOpResult, String> {
+pub fn install_akbo_cli_local_internal(
+    job_assigner: Option<crate::process_manager::JobAssigner>,
+) -> Result<AgyPluginOpResult, String> {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .map_err(|_| "Could not determine user home directory".to_string())?;
     let plugin_dir = write_builtin_akbo_plugin_bundle(PathBuf::from(&home).as_path())?;
-    let plugin_dir_str = plugin_dir.to_string_lossy().to_string();
-
-    let pkg_spec = format!("akbo-cli@{}", AKBO_CLI_VERSION);
-    let npm_args = [
-        "install",
-        "--prefix",
-        &plugin_dir_str,
-        "--no-save",
-        "--no-package-lock",
-        "--no-audit",
-        "--no-fund",
-        &pkg_spec,
-    ];
-
-    let out = {
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            let mut cmd_args = Vec::with_capacity(npm_args.len() + 2);
-            cmd_args.extend(["/c", "npm"]);
-            cmd_args.extend(npm_args);
-            Command::new("cmd.exe")
-                .args(cmd_args)
-                .current_dir(&plugin_dir)
-                .creation_flags(0x08000000)
-                .output()
-                .map_err(|e| format!("Failed to invoke npm install: {}", e))?
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            Command::new("npm")
-                .args(npm_args)
-                .current_dir(&plugin_dir)
-                .output()
-                .map_err(|e| format!("Failed to invoke npm install: {}", e))?
-        }
-    };
-
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-
-    if out.status.success() {
-        Ok(AgyPluginOpResult {
-            success: true,
-            message: if stdout.is_empty() {
-                format!(
-                    "Installed {} locally inside the AKBO plugin for offline CLI & hook execution.",
-                    pkg_spec
-                )
-            } else {
-                format!(
-                    "Installed {} locally inside the AKBO plugin. {}",
-                    pkg_spec, stdout
-                )
-            },
-        })
-    } else {
-        Ok(AgyPluginOpResult {
-            success: false,
-            message: if !stderr.is_empty() {
-                format!("Failed to install {} locally: {}", pkg_spec, stderr)
-            } else {
-                format!("npm install exited with code {:?}", out.status.code())
-            },
-        })
-    }
+    run_npm_install_akbo_cli(
+        &plugin_dir,
+        job_assigner,
+        "locally inside the AKBO plugin for offline CLI & hook execution",
+    )
 }
 
 pub fn install_builtin_akbo_plugin() -> Result<AgyPluginOpResult, String> {
@@ -1088,8 +1125,11 @@ pub async fn get_akbo_cli_status() -> Result<AkboCliInstallStatus, String> {
 }
 
 #[tauri::command]
-pub async fn install_akbo_cli_local() -> Result<AgyPluginOpResult, String> {
-    tokio::task::spawn_blocking(install_akbo_cli_local_internal)
+pub async fn install_akbo_cli_local(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<AgyPluginOpResult, String> {
+    let job_assigner = state.supervisor.job_assigner();
+    tokio::task::spawn_blocking(move || install_akbo_cli_local_internal(Some(job_assigner)))
         .await
         .map_err(|e| format!("Task execution error: {}", e))?
 }
@@ -1256,6 +1296,218 @@ pub async fn list_gemini_extensions(workspace_path: Option<String>) -> Result<Ve
     })
     .await
     .map_err(|e| format!("Failed to scan Gemini CLI extensions: {}", e))?
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AkboStagedProposal {
+    pub id: String,
+    pub target_unit_id: String,
+    pub domain: String,
+    pub action: String,
+    pub title: String,
+    pub proposed_rule: String,
+    pub reason: String,
+    pub timestamp: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AkboStagedListResult {
+    pub akbo_available: bool,
+    pub proposals: Vec<AkboStagedProposal>,
+    pub workspace_path: String,
+}
+
+pub fn is_safe_akbo_proposal_id(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 160 || trimmed.starts_with('-') || trimmed.contains("..") {
+        return false;
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub fn parse_akbo_staged_proposals_json(val: &serde_json::Value) -> Vec<AkboStagedProposal> {
+    let items: &[serde_json::Value] = if let Some(arr) = val.as_array() {
+        arr.as_slice()
+    } else if let Some(arr) = val.get("staged").and_then(|v| v.as_array()) {
+        arr.as_slice()
+    } else if let Some(arr) = val.get("proposals").and_then(|v| v.as_array()) {
+        arr.as_slice()
+    } else {
+        &[]
+    };
+
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let target_unit_id = item
+                .get("targetUnitId")
+                .or_else(|| item.get("unitId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(&id)
+                .to_string();
+            let domain = item
+                .get("domain")
+                .and_then(|v| v.as_str())
+                .unwrap_or("decisions")
+                .to_string();
+            let action = item
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("upsert")
+                .to_string();
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&target_unit_id)
+                .to_string();
+            let proposed_rule = item
+                .get("proposed_decision")
+                .or_else(|| item.get("proposed_rule"))
+                .or_else(|| item.get("rule"))
+                .or_else(|| item.get("decision"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let reason = item
+                .get("reason")
+                .or_else(|| item.get("context"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let timestamp = item
+                .get("timestamp")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let status = item
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("staged")
+                .to_string();
+
+            Some(AkboStagedProposal {
+                id,
+                target_unit_id,
+                domain,
+                action,
+                title,
+                proposed_rule,
+                reason,
+                timestamp,
+                status,
+            })
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn list_akbo_staged_proposals(
+    state: tauri::State<'_, crate::AppState>,
+    workspace_path: String,
+) -> Result<AkboStagedListResult, String> {
+    let job_assigner = state.supervisor.job_assigner();
+    tokio::task::spawn_blocking(move || {
+        let trimmed_ws = workspace_path.trim().to_string();
+        let ws_path = PathBuf::from(&trimmed_ws);
+        if !ws_path.is_dir() {
+            return Err(format!("Workspace directory does not exist: {}", trimmed_ws));
+        }
+
+        let Ok(runner) = crate::commands::headless_ai::resolve_akbo_runner() else {
+            return Ok(AkboStagedListResult {
+                akbo_available: false,
+                proposals: Vec::new(),
+                workspace_path: trimmed_ws,
+            });
+        };
+
+        let cmd = runner.build_command(&["dream", "--list-staged", "-j"], &ws_path);
+        let exec = crate::commands::headless_ai::run_command_supervised(
+            Some(job_assigner),
+            cmd,
+            None,
+            std::time::Duration::from_secs(20),
+            "akbo dream --list-staged",
+        )?;
+
+        let proposals = crate::commands::headless_ai::extract_json_value_from_text(&exec.stdout)
+            .map(|val| parse_akbo_staged_proposals_json(&val))
+            .unwrap_or_default();
+
+        Ok(AkboStagedListResult {
+            akbo_available: true,
+            proposals,
+            workspace_path: trimmed_ws,
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed to list staged AKBO proposals: {}", e))?
+}
+
+#[tauri::command]
+pub async fn resolve_akbo_staged_proposal(
+    state: tauri::State<'_, crate::AppState>,
+    workspace_path: String,
+    proposal_id: String,
+    approve: bool,
+) -> Result<AgyPluginOpResult, String> {
+    let job_assigner = state.supervisor.job_assigner();
+    tokio::task::spawn_blocking(move || {
+        let trimmed_ws = workspace_path.trim().to_string();
+        let ws_path = PathBuf::from(&trimmed_ws);
+        if !ws_path.is_dir() {
+            return Err(format!("Workspace directory does not exist: {}", trimmed_ws));
+        }
+        let clean_id = proposal_id.trim().to_string();
+        if !is_safe_akbo_proposal_id(&clean_id) {
+            return Err("Invalid staged proposal identifier.".to_string());
+        }
+        if !approve && clean_id.eq_ignore_ascii_case("all") {
+            return Err("Bulk reject is not supported; reject proposals individually.".to_string());
+        }
+
+        let runner = crate::commands::headless_ai::resolve_akbo_runner()?;
+        let flag = if approve { "--approve" } else { "--reject" };
+        let cmd = runner.build_command(&["dream", flag, &clean_id, "-j"], &ws_path);
+        let exec = crate::commands::headless_ai::run_command_supervised(
+            Some(job_assigner),
+            cmd,
+            None,
+            std::time::Duration::from_secs(20),
+            "akbo dream resolve",
+        )?;
+
+        if exec.success {
+            let verb = if approve { "Approved" } else { "Rejected" };
+            Ok(AgyPluginOpResult {
+                success: true,
+                message: format!("{} staged memory proposal '{}'.", verb, clean_id),
+            })
+        } else {
+            let detail = if exec.stderr.trim().is_empty() {
+                exec.stdout.trim().to_string()
+            } else {
+                exec.stderr.trim().to_string()
+            };
+            Ok(AgyPluginOpResult {
+                success: false,
+                message: format!("Failed to update staged proposal '{}': {}", clean_id, detail),
+            })
+        }
+    })
+    .await
+    .map_err(|e| format!("Failed to resolve staged AKBO proposal: {}", e))?
 }
 
 #[cfg(test)]
@@ -2173,6 +2425,66 @@ process.stdin.on('data', (chunk) => {
         assert_eq!(exts[0].mcp_servers, vec!["nanobanana_mcp".to_string()]);
         assert!(exts[0].has_hooks);
         assert_eq!(exts[0].exclude_tools_count, 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_akbo_staged_proposals_parser_and_id_guard() {
+        assert!(is_safe_akbo_proposal_id("staged-ADR-WINGET-0ACD-mxqa74v8"));
+        assert!(is_safe_akbo_proposal_id("all"));
+        assert!(!is_safe_akbo_proposal_id(""));
+        assert!(!is_safe_akbo_proposal_id("../secret"));
+        assert!(!is_safe_akbo_proposal_id("--flag"));
+        assert!(!is_safe_akbo_proposal_id("a/b"));
+
+        let payload = serde_json::json!([
+            {
+                "id": "staged-1",
+                "targetUnitId": "ADR-001",
+                "domain": "decisions",
+                "action": "record_decision",
+                "title": "Keep config clean",
+                "proposed_decision": "Use central pool",
+                "reason": "Avoid dirtying git",
+                "timestamp": "2026-12-16T15:00:00Z",
+                "status": "staged"
+            }
+        ]);
+        let parsed = parse_akbo_staged_proposals_json(&payload);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "staged-1");
+        assert_eq!(parsed[0].target_unit_id, "ADR-001");
+        assert_eq!(parsed[0].proposed_rule, "Use central pool");
+    }
+
+    #[test]
+    fn test_akbo_cli_standalone_status_and_outdated_semver() {
+        assert!(is_akbo_cli_outdated("3.6.1", "3.7.0"));
+        assert!(is_akbo_cli_outdated("v3.6.9", "3.7.0"));
+        assert!(!is_akbo_cli_outdated("3.7.0", "3.7.0"));
+        assert!(!is_akbo_cli_outdated("3.8.0", "3.7.0"));
+
+        let tmp = std::env::temp_dir().join(format!(
+            "gemini_akbo_roots_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let fake_home = tmp.join("home");
+        let tools_root = tmp.join("tools");
+        let standalone_pkg = tools_root.join("akbo-cli").join("node_modules").join("akbo-cli");
+        std::fs::create_dir_all(standalone_pkg.join("dist")).unwrap();
+        std::fs::create_dir_all(&fake_home).unwrap();
+        std::fs::write(standalone_pkg.join("dist").join("cli.js"), "// ok").unwrap();
+        std::fs::write(
+            standalone_pkg.join("package.json"),
+            r#"{"name":"akbo-cli","version":"3.7.0"}"#,
+        )
+        .unwrap();
+
+        let status = get_akbo_cli_status_for_roots(&fake_home, Some(&tools_root));
+        assert!(status.standalone_installed);
+        assert_eq!(status.standalone_version.as_deref(), Some("3.7.0"));
+        assert!(!status.local_installed);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

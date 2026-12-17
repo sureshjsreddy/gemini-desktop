@@ -14,6 +14,8 @@
     AgyUsageReport,
     AgyLoginStatus,
     AgentCapabilitiesState,
+    PowerToolStatus,
+    PowerToolInstallResult,
   } from "$lib/types";
   import { modalManager } from "$lib/modal.svelte";
   import EngineSwitcher from "$lib/components/EngineSwitcher.svelte";
@@ -72,7 +74,7 @@
     onEnvStatusUpdated?: (status: GeminiEnvStatus) => void;
   } = $props();
 
-  type TabType = "cli" | "auth" | "diagnostics";
+  type TabType = "cli" | "auth" | "diagnostics" | "tools";
   let activeTab = $state<TabType>("cli");
 
   // Auth Configuration State
@@ -133,6 +135,14 @@
 
   // Agy Updater & Importer State
   let isUpdatingAgy = $state(false);
+
+  // Optional Power Tools State
+  let powerTools = $state<PowerToolStatus[]>([]);
+  let isLoadingPowerTools = $state(false);
+  let installingPowerToolId = $state<string | null>(null);
+  let powerToolsNotice = $state<{ type: "success" | "error"; text: string } | null>(null);
+  let powerToolsInstalledCount = $derived(powerTools.filter((t) => t.installed).length);
+  let powerToolsTotalCount = $derived(powerTools.length);
   let agyInstallResult = $state<CliInstallResult | null>(null);
   let isImportingPlugins = $state(false);
   let pluginImportResult = $state<{ success: boolean; message: string; output: string } | null>(null);
@@ -220,7 +230,7 @@
     userEnvFeedback = null;
     loginResult = null;
     const reqTab = modalManager.consumeRequestedTab();
-    if (reqTab === "cli" || reqTab === "auth" || reqTab === "diagnostics") {
+    if (reqTab === "cli" || reqTab === "auth" || reqTab === "diagnostics" || reqTab === "tools") {
       activeTab = reqTab;
     }
     await loadSavedConfig();
@@ -234,6 +244,64 @@
       loadAgyLoginStatus();
     }
     loadAcpRuntimeCaps();
+    loadPowerToolsStatus(false);
+  }
+
+  async function loadPowerToolsStatus(includeVersions = false) {
+    isLoadingPowerTools = true;
+    try {
+      powerTools = await invoke<PowerToolStatus[]>("list_power_tools_status", {
+        includeVersions,
+      });
+    } catch {
+      powerTools = [];
+    } finally {
+      isLoadingPowerTools = false;
+    }
+  }
+
+  async function handleInstallPowerTool(toolId: string) {
+    installingPowerToolId = toolId;
+    powerToolsNotice = null;
+    try {
+      const res = await invoke<PowerToolInstallResult>("install_power_tool", {
+        toolId,
+      });
+      powerToolsNotice = {
+        type: res.success ? "success" : "error",
+        text: res.message,
+      };
+      await loadPowerToolsStatus(true);
+    } catch (e: any) {
+      powerToolsNotice = {
+        type: "error",
+        text: e?.toString() || `Failed to install ${toolId}.`,
+      };
+    } finally {
+      installingPowerToolId = null;
+    }
+  }
+
+  async function handleUninstallPowerTool(toolId: string) {
+    installingPowerToolId = toolId;
+    powerToolsNotice = null;
+    try {
+      const res = await invoke<PowerToolInstallResult>("uninstall_power_tool", {
+        toolId,
+      });
+      powerToolsNotice = {
+        type: res.success ? "success" : "error",
+        text: res.message,
+      };
+      await loadPowerToolsStatus(false);
+    } catch (e: any) {
+      powerToolsNotice = {
+        type: "error",
+        text: e?.toString() || `Failed to uninstall ${toolId}.`,
+      };
+    } finally {
+      installingPowerToolId = null;
+    }
   }
 
   async function loadAcpRuntimeCaps() {
@@ -782,13 +850,25 @@
         <button
           type="button"
           onclick={() => (activeTab = "diagnostics")}
-          class="px-3 py-2 text-xs font-medium border-b-2 transition-colors flex items-center gap-2 cursor-pointer {activeTab === 'diagnostics' ? 'border-accent-theme text-accent-theme font-semibold' : 'border-transparent text-secondary-theme hover:text-primary-theme'}"
+          class="px-3 py-2 text-xs font-medium border-b-2 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap {activeTab === 'diagnostics' ? 'border-accent-theme text-accent-theme font-semibold' : 'border-transparent text-secondary-theme hover:text-primary-theme'}"
         >
           <ShieldCheck size={14} />
           <span>3. Connection Test</span>
           {#if testResult?.success}
             <span class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
           {/if}
+        </button>
+
+        <button
+          type="button"
+          onclick={() => (activeTab = "tools")}
+          class="px-3 py-2 text-xs font-medium border-b-2 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap {activeTab === 'tools' ? 'border-accent-theme text-accent-theme font-semibold' : 'border-transparent text-secondary-theme hover:text-primary-theme'}"
+        >
+          <Sparkles size={14} />
+          <span>Power Tools</span>
+          <span class="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-surface-elevated border border-subtle text-secondary-theme">
+            {powerToolsInstalledCount}/{powerToolsTotalCount}
+          </span>
         </button>
       </div>
 
@@ -1875,12 +1955,146 @@
             {/if}
           </div>
         {/if}
+
+        <!-- ================= TAB 4: OPTIONAL POWER TOOLS ================= -->
+        {#if activeTab === "tools"}
+          <div class="space-y-4">
+            <div class="flex items-start justify-between gap-3">
+              <div>
+                <h3 class="text-xs font-semibold text-primary-theme flex items-center gap-2">
+                  <Sparkles size={14} class="text-accent-theme" />
+                  <span>Optional Power Tools & Zero-Token Scanners</span>
+                </h3>
+                <p class="text-[11px] text-muted-theme mt-0.5 leading-relaxed">
+                  Standalone developer tools detected from <code class="font-mono text-secondary-theme">PATH</code> / WinGet, or installed on demand into <code class="font-mono text-secondary-theme">%LOCALAPPDATA%\GeminiDesktop\tools\</code>. Zero plugin or hook files are written here.
+                </p>
+              </div>
+              <button
+                type="button"
+                onclick={() => loadPowerToolsStatus(true)}
+                disabled={isLoadingPowerTools || Boolean(installingPowerToolId)}
+                class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-subtle bg-surface hover:bg-surface-hover text-secondary-theme hover:text-primary-theme transition-colors cursor-pointer text-[11px] shrink-0 disabled:opacity-50"
+                title="Refresh Power Tools Status"
+              >
+                <RefreshCw size={12} class={isLoadingPowerTools ? "animate-spin" : ""} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {#if powerToolsNotice}
+              <div class="p-2.5 rounded-lg text-xs border {powerToolsNotice.type === 'success' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-rose-500/10 border-rose-500/30 text-rose-300'}">
+                {powerToolsNotice.text}
+              </div>
+            {/if}
+
+            <div class="p-4 rounded-lg border border-subtle bg-surface space-y-3">
+              <div class="flex items-start justify-between gap-2 flex-wrap">
+                <div>
+                  <div class="text-xs font-semibold text-primary-theme flex items-center gap-2">
+                    <ShieldCheck size={14} class="text-emerald-400" />
+                    <span>Standalone CLI Tools & Scanners</span>
+                  </div>
+                  <p class="text-[11px] text-muted-theme mt-0.5 leading-relaxed">
+                    <code class="font-mono text-secondary-theme">akbo-cli</code> installs via <code class="font-mono text-secondary-theme">npm</code>; native scanners use WinGet first with TLS 1.2 SHA256-verified GitHub Release fallback.
+                  </p>
+                </div>
+                {#if activeEngine === "agy"}
+                  <button
+                    type="button"
+                    onclick={() => modalManager.open("plugins")}
+                    class="text-[11px] text-accent-theme hover:underline cursor-pointer shrink-0"
+                    title="Manage full AKBO Antigravity plugin (MCP, hooks, Central Pool & Dream review)"
+                  >
+                    Need MCP/hooks? Open Plugins →
+                  </button>
+                {/if}
+              </div>
+
+              <div class="grid grid-cols-1 gap-2">
+                {#each powerTools as tool (tool.id)}
+                  {@const isBusy = installingPowerToolId === tool.id}
+                  <div class="p-2.5 rounded-lg border border-subtle bg-app/50 flex items-start justify-between gap-3">
+                    <div class="min-w-0 space-y-0.5">
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <span class="text-xs font-medium text-primary-theme">{tool.displayName}</span>
+                        {#if tool.installed}
+                          <span class="text-[10px] px-1.5 py-0.5 rounded font-mono border {tool.updateAvailable ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'}">
+                            {tool.source === "local_tools" ? "Local Tool" : tool.source === "winget" ? "WinGet" : tool.source === "local_plugin" ? "Plugin" : "PATH"}{tool.version ? ` · ${tool.version}` : ""}
+                          </span>
+                        {:else}
+                          <span class="text-[10px] px-1.5 py-0.5 rounded bg-surface text-muted-theme border border-subtle font-mono">
+                            Not installed
+                          </span>
+                        {/if}
+                      </div>
+                      <p class="text-[11px] text-muted-theme">{tool.description}</p>
+                      <div class="text-[10px] font-mono text-secondary-theme/80 truncate" title={tool.binaryPath || tool.manualInstallCommand}>
+                        {tool.binaryPath || tool.manualInstallCommand}
+                      </div>
+                    </div>
+
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      {#if !tool.installed}
+                        <button
+                          type="button"
+                          onclick={() => handleInstallPowerTool(tool.id)}
+                          disabled={Boolean(installingPowerToolId)}
+                          class="px-2.5 py-1 rounded-lg bg-accent-theme hover:bg-accent-hover text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          {#if isBusy}
+                            <RefreshCw size={11} class="animate-spin" />
+                            <span>Installing...</span>
+                          {:else}
+                            <Download size={11} />
+                            <span>Install</span>
+                          {/if}
+                        </button>
+                      {:else}
+                        {#if tool.updateAvailable && tool.pinnedVersion}
+                          <button
+                            type="button"
+                            onclick={() => handleInstallPowerTool(tool.id)}
+                            disabled={Boolean(installingPowerToolId)}
+                            class="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[11px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            {#if isBusy}
+                              <RefreshCw size={11} class="animate-spin" />
+                              <span>Updating...</span>
+                            {:else}
+                              <Download size={11} />
+                              <span>Update v{tool.pinnedVersion}</span>
+                            {/if}
+                          </button>
+                        {/if}
+                        {#if tool.source === "local_tools" || tool.source === "winget"}
+                          <button
+                            type="button"
+                            onclick={() => handleUninstallPowerTool(tool.id)}
+                            disabled={Boolean(installingPowerToolId)}
+                            class="p-1.5 rounded-lg text-muted-theme hover:text-rose-400 hover:bg-surface cursor-pointer disabled:opacity-50"
+                            title="Uninstall optional tool"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        {/if}
+                      {/if}
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          </div>
+        {/if}
       </div>
 
       <!-- Footer -->
       <div class="flex items-center justify-between px-5 py-3 border-t border-subtle bg-surface/50 text-xs">
         <span class="text-[11px] text-muted-theme">
-          Settings saved locally in SQLite; non-secret GCP variables optionally synced to Windows User Env.
+          {#if activeTab === "tools"}
+            Optional tools install on demand via npm, WinGet, or verified local binary drops.
+          {:else}
+            Settings saved locally in SQLite; non-secret GCP variables optionally synced to Windows User Env.
+          {/if}
         </span>
         <button
           type="button"

@@ -3,7 +3,7 @@ type: product_feature
 title: "Instant Debug Doctor, Smart Clipboard Exception Sniffer & Global Hotkey"
 domain: product
 status: approved
-version: 1.1.0
+version: 1.2.0
 authority:
   level: official
   confidence: high
@@ -24,6 +24,7 @@ do:
   - "Parse Visual Studio 'Copy details' JSON (`ClassName`, `Message`, `StackTraceString`) and .NET/C++/Node/Python/Rust stack traces."
   - "Fetch +-15 source lines via Tauri `read_file_snippet` and listen for `Ctrl+Alt+D` on a background Win32 `RegisterHotKey` loop."
   - "Sniff clipboard safely on window focus and gracefully fall back if target source files are absent."
+  - "Offer an isolated 1-turn explanation (`quick_explain_debug_error` grounded in snippet + optional `akbo invariants -f`) inline inside `DebugDoctorBanner.svelte` without polluting conversation history."
 
 dont:
   - "Do not require IDE/VSIX plugins or throw unhandled errors when referenced source files are missing on disk."

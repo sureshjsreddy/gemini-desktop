@@ -3,7 +3,7 @@ type: product_standard
 title: Dual-Engine Setup, In-App Upgrades, Dual Auth & CrowdStrike EDR Safe Execution Standard
 domain: product
 status: approved
-version: 1.10.0
+version: 1.11.0
 authority:
   level: official
   confidence: high
@@ -17,6 +17,7 @@ applies_to:
   - src/lib/components/CliPathStatusBanner.svelte
   - src/lib/utils/cliSetup.ts
   - src-tauri/src/commands/setup.rs
+  - src-tauri/src/commands/power_tools.rs
 
 rule:
   "In-app CLI setup configures `gemini` and `agy`, User PATH, Vertex AI / AI Studio auth, and live diagnostics under EDR-safe execution boundaries without spawning noisy shell processes."
@@ -27,6 +28,7 @@ do:
   - "Default auth mode to `vertex_ai` (`~/.gemini/settings.json` `security.auth.selectedType`), detect `~/.gemini/oauth_creds.json` + ADC, default Gemini CLI test probes to `auto` (`fallback_test_model`), support top-level `launch_agy_login` (`agy login [--no-browser]`), `get_agy_login_status` (`agy login --status`), `logout_agy` (`agy logout`), `launch_gemini_login`, `.env.local` sync, and surface ACP runtime identity (`get_acp_runtime_info`: `agentInfo`, `authMethods`, `supports_load`/`supports_list`/`supports_auth_logout`)."
   - "Register workspace paths in `~/.gemini/trustedFolders.json` (`ensure_folder_trusted`), pass `--skip-trust` on headless/ACP calls, inject configured auth env via `apply_agy_auth_envs` across `discover_gemini_models` (`agy`), `test_agy_cli`, and `get_agy_usage`, and use `CREATE_NO_WINDOW` (0x08000000)."
   - "Harden `test_agy_cli` via `build_agy_live_probe_args` (`--disable-slash-commands`, `--print-timeout 15s`, `--output-format json`) + `parse_agy_probe_json_result` (classifying `403`, `407`, `401`, `402`, timeout), classify Vertex region, TLS/HTTPS (`GoogleCredentialProvider`), and network unreachable errors in `test_gemini_cli`, unify auth/CWD/`CREATE_NO_WINDOW` in `discover_gemini_models` `--list-models` fallback, support `--force` plugin imports, surface OS system proxy fallback diagnostics, parse optional `remaining_fraction` + count-based `remainingAmount` + informational empty-bucket groups in `get_agy_usage` (`agy usage --json`), and strip ANSI/control characters via shared `commands::strip_ansi_and_control_chars`."
+  - "Expose a dedicated `Power Tools` tab (`activeTab === 'tools'`, deep-linkable via `modalManager.openWithTab('cli-setup', 'tools')`) managing standalone `akbo-cli` (`PowerToolKind::AkboCli` installed via `npm install --prefix` into `%LOCALAPPDATA%\\GeminiDesktop\\tools\\akbo-cli\\` with zero plugin/hook files written) alongside optional native scanners (`gitleaks`, `osv-scanner`, `ast-grep`, `ripgrep`) detected passively across `%LOCALAPPDATA%\\GeminiDesktop\\tools\\`, WinGet links/packages, and `PATH` without spawning shells (`list_power_tools_status`); offer opt-in UI install (`install_power_tool` trying WinGet first, falling back to TLS1.2 SHA256-verified GitHub Release download without `-ExecutionPolicy Bypass`, never auto-installing during MSI setup/update)."
 
 dont:
   - "Never run diagnostics/CLI processes with CWD in `%TEMP%`, `C:\\Program Files`, or `C:\\` (CrowdStrike Falcon volatile-dir network IOA / UAC `ERROR_ACCESS_DENIED`)."

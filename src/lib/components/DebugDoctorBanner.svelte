@@ -1,6 +1,8 @@
 <script lang="ts">
-  import type { ParsedDebugError, FileSnippetResult } from "$lib/types";
+  import type { ParsedDebugError, FileSnippetResult, QuickExplainResult } from "$lib/types";
   import { formatDebugPrompt } from "$lib/utils/debugParser";
+  import { invoke } from "@tauri-apps/api/core";
+  import { renderMarkdown } from "$lib/markdown";
   import {
     Bug,
     Sparkles,
@@ -17,12 +19,14 @@
   let {
     debugError,
     fileSnippet = null,
+    workspacePath = null,
     onDiagnose,
     onPrefill,
     onDismiss,
   }: {
     debugError: ParsedDebugError;
     fileSnippet?: FileSnippetResult | null;
+    workspacePath?: string | null;
     onDiagnose: (prompt: string) => void;
     onPrefill: (prompt: string) => void;
     onDismiss: () => void;
@@ -31,6 +35,35 @@
   let isSnippetExpanded = $state(true);
   let isTraceExpanded = $state(false);
   let hasCopied = $state(false);
+  let isExplaining = $state(false);
+  let quickExplain = $state<QuickExplainResult | null>(null);
+  let explainError = $state<string | null>(null);
+
+  $effect(() => {
+    const _trace = debugError?.rawTrace;
+    quickExplain = null;
+    explainError = null;
+  });
+
+  async function handleQuickExplain() {
+    if (isExplaining) return;
+    isExplaining = true;
+    explainError = null;
+    try {
+      quickExplain = await invoke<QuickExplainResult>("quick_explain_debug_error", {
+        message: debugError.message || "",
+        rawTrace: debugError.rawTrace || "",
+        filePath: fileSnippet?.file_path || debugError.filePath || null,
+        snippet: fileSnippet?.snippet || null,
+        lineNumber: debugError.lineNumber ?? null,
+        workspacePath: workspacePath || null,
+      });
+    } catch (e: any) {
+      explainError = e?.toString() || "Quick explain failed.";
+    } finally {
+      isExplaining = false;
+    }
+  }
 
   let formattedPrompt = $derived(formatDebugPrompt(debugError, fileSnippet));
 
@@ -170,8 +203,61 @@
       {/if}
     </div>
 
+    {#if explainError}
+      <div class="rounded-lg border border-rose-500/30 bg-rose-950/30 px-2.5 py-2 text-[11px] text-rose-200 flex items-center justify-between gap-2">
+        <span>{explainError}</span>
+        <button
+          type="button"
+          onclick={() => (explainError = null)}
+          class="text-rose-300/70 hover:text-rose-100 cursor-pointer"
+          aria-label="Dismiss quick explain error"
+        >
+          <X size={12} />
+        </button>
+      </div>
+    {/if}
+
+    {#if quickExplain}
+      <div class="rounded-lg border border-violet-500/35 bg-violet-500/10 px-3 py-2.5 space-y-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5 text-[11px] font-semibold text-violet-300">
+            <Sparkles size={12} />
+            <span>Quick Explain (Isolated 1-Turn)</span>
+            {#if quickExplain.usedAkboInvariants}
+              <span class="px-1 py-0.5 rounded bg-violet-500/20 text-[9px] font-mono">+AKBO</span>
+            {/if}
+          </div>
+          <div class="flex items-center gap-2 text-[10px] text-muted-theme">
+            <span>{quickExplain.engine} · {(quickExplain.durationMs / 1000).toFixed(1)}s</span>
+            <button
+              type="button"
+              onclick={() => (quickExplain = null)}
+              class="text-muted-theme hover:text-primary-theme cursor-pointer"
+              aria-label="Close quick explanation"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+        <div class="markdown-body text-[11px] text-primary-theme leading-relaxed max-h-52 overflow-y-auto pr-1">
+          {@html renderMarkdown(quickExplain.explanationMarkdown)}
+        </div>
+      </div>
+    {/if}
+
     <!-- Action Buttons -->
-    <div class="pt-1 flex items-center justify-end gap-2 border-t border-rose-500/20">
+    <div class="pt-1 flex items-center justify-end gap-2 border-t border-rose-500/20 flex-wrap">
+      <button
+        type="button"
+        onclick={handleQuickExplain}
+        disabled={isExplaining}
+        class="px-2.5 py-1.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 border border-violet-500/35 transition-colors text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+        title="Get an isolated 1-turn explanation without cluttering your chat history"
+      >
+        <Sparkles size={12} class={isExplaining ? "animate-spin" : ""} />
+        <span>{isExplaining ? "Explaining..." : "Quick Explain (1-Turn)"}</span>
+      </button>
+
       <button
         type="button"
         onclick={() => onPrefill(formattedPrompt)}

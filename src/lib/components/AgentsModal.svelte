@@ -1,7 +1,26 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import type { Workspace, AgyAgentPersona, CliEngine } from "$lib/types";
+  import type {
+    Workspace,
+    AgyAgentPersona,
+    CliEngine,
+    AkboCliInstallStatus,
+    PowerToolInstallResult,
+    AgentSaveScope,
+    SuggestedAgentDraft,
+    SuggestWorkspaceAgentsResult,
+  } from "$lib/types";
+  import {
+    NATIVE_ANTIGRAVITY_AGENT_TOOLS,
+    evaluateAkboGate,
+    resolveSuggestedSaveScope,
+    estimateApproxTokensFromChars,
+    buildSavePayloadFromSuggestion,
+    getCachedWorkspaceSuggestions,
+    setCachedWorkspaceSuggestions,
+  } from "$lib/utils/agentSuggestions";
+  import { PINNED_AKBO_CLI_VERSION } from "$lib/utils/mcpPresets";
   import { dialogManager } from "$lib/dialog.svelte";
   import ModalShell from "$lib/components/ModalShell.svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
@@ -19,6 +38,7 @@
     Shield,
     Wrench,
     Sparkles,
+    Download,
     X,
   } from "lucide-svelte";
 
@@ -36,18 +56,10 @@
     onSelectActiveAgent: (agentName: string | undefined) => Promise<void>;
   } = $props();
 
-  type TabType = "browse" | "editor";
+  type TabType = "browse" | "suggest" | "editor";
   type ScopeFilter = "all" | "workspace" | "global" | "plugin" | "cli";
 
-  const COMMON_TOOLS = [
-    "read_file",
-    "edit_file",
-    "write_file",
-    "run_command",
-    "grep_search",
-    "find_by_name",
-    "send_message",
-  ];
+  const COMMON_TOOLS: string[] = [...NATIVE_ANTIGRAVITY_AGENT_TOOLS];
 
   let activeTab = $state<TabType>("browse");
   let scopeFilter = $state<ScopeFilter>("all");
@@ -57,6 +69,21 @@
   let isSaving = $state(false);
   let statusMessage = $state<{ text: string; type: "success" | "error" | "info" } | null>(null);
 
+  // AKBO-powered AI suggestion state
+  let akboStatus = $state<AkboCliInstallStatus | null>(null);
+  let isCheckingAkbo = $state(false);
+  let isInstallingAkbo = $state(false);
+  let suggestCount = $state<number>(3);
+  let suggestFocus = $state("");
+  let suggestModelTier = $state<"fast" | "workspace">("fast");
+  let isSuggesting = $state(false);
+  let suggestResult = $state<SuggestWorkspaceAgentsResult | null>(null);
+  let draftScopes = $state<Record<string, AgentSaveScope>>({});
+  let selectedDraftNames = $state<string[]>([]);
+  let savedDraftNames = $state<string[]>([]);
+  let expandedPromptNames = $state<string[]>([]);
+  let showDigestPreview = $state(false);
+
   // Create/Edit form state
   let formScope = $state<"workspace" | "global">("workspace");
   let formName = $state("");
@@ -65,11 +92,12 @@
   let formExecPolicy = $state("default");
   let formSubagent = $state(true);
   let formMainAgent = $state(true);
-  let formTools = $state<string[]>(["read_file", "grep_search", "find_by_name", "send_message"]);
+  let formTools = $state<string[]>(["read_file", "send_message"]);
   let formExtraTools = $state("");
   let formBody = $state("");
 
   let activePersonaName = $derived((activeWorkspace?.agent_name || "").trim());
+  let akboGate = $derived(evaluateAkboGate(akboStatus));
 
   let filteredPersonas = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -86,6 +114,37 @@
       );
     });
   });
+
+  async function loadAkboStatus() {
+    isCheckingAkbo = true;
+    try {
+      akboStatus = await invoke<AkboCliInstallStatus>("get_akbo_cli_status");
+    } catch {
+      akboStatus = null;
+    } finally {
+      isCheckingAkbo = false;
+    }
+  }
+
+  function hydrateSuggestDraftMaps(res: SuggestWorkspaceAgentsResult | null) {
+    if (!res) {
+      draftScopes = {};
+      selectedDraftNames = [];
+      return;
+    }
+    const nextScopes: Record<string, AgentSaveScope> = {};
+    const nextSelected: string[] = [];
+    for (const d of res.suggestions) {
+      nextScopes[d.name] = resolveSuggestedSaveScope(
+        undefined,
+        d.recommendedScope,
+        Boolean(activeWorkspace?.path),
+      );
+      nextSelected.push(d.name);
+    }
+    draftScopes = nextScopes;
+    selectedDraftNames = nextSelected;
+  }
 
   async function loadPersonas() {
     isLoading = true;
@@ -106,9 +165,175 @@
       if (!activeWorkspace?.path) {
         formScope = "global";
       }
+      const cached = getCachedWorkspaceSuggestions(activeWorkspace?.path);
+      if (cached) {
+        suggestResult = cached;
+        hydrateSuggestDraftMaps(cached);
+      }
       loadPersonas();
+      loadAkboStatus();
     }
   });
+
+  async function handleInstallAkboStandalone() {
+    isInstallingAkbo = true;
+    statusMessage = {
+      text: `Installing standalone akbo-cli@${PINNED_AKBO_CLI_VERSION} into local tools folder (no plugin/hooks written)...`,
+      type: "info",
+    };
+    try {
+      const res = await invoke<PowerToolInstallResult>("install_power_tool", {
+        toolId: "akbo-cli",
+      });
+      statusMessage = { text: res.message, type: res.success ? "success" : "error" };
+      await loadAkboStatus();
+    } catch (e: any) {
+      statusMessage = { text: `Failed to install standalone akbo-cli: ${e}`, type: "error" };
+    } finally {
+      isInstallingAkbo = false;
+    }
+  }
+
+  async function handleSuggestAgents() {
+    if (!activeWorkspace?.path) {
+      statusMessage = { text: "Select an active workspace before scanning for agent suggestions.", type: "error" };
+      return;
+    }
+    isSuggesting = true;
+    statusMessage = {
+      text: "Running 0-token AKBO harvest and generating workspace-tailored agent suggestions...",
+      type: "info",
+    };
+    try {
+      const res = await invoke<SuggestWorkspaceAgentsResult>("suggest_workspace_agents", {
+        workspacePath: activeWorkspace.path,
+        count: suggestCount,
+        focusHint: suggestFocus.trim() || null,
+        modelTier: suggestModelTier,
+        workspaceModel: activeWorkspace.model || null,
+      });
+      suggestResult = res;
+      savedDraftNames = [];
+      expandedPromptNames = [];
+      setCachedWorkspaceSuggestions(activeWorkspace.path, res);
+      hydrateSuggestDraftMaps(res);
+      statusMessage = {
+        text: `Generated ${res.suggestions.length} agent suggestion(s) via ${res.engine} (${res.modelUsed}, ~${estimateApproxTokensFromChars(res.digestCharCount)} digest tokens).`,
+        type: "success",
+      };
+    } catch (e: any) {
+      statusMessage = { text: `Agent suggestion failed: ${e}`, type: "error" };
+    } finally {
+      isSuggesting = false;
+    }
+  }
+
+  function setDraftScope(name: string, scope: AgentSaveScope) {
+    draftScopes = { ...draftScopes, [name]: scope };
+  }
+
+  function toggleDraftSelected(name: string) {
+    if (selectedDraftNames.includes(name)) {
+      selectedDraftNames = selectedDraftNames.filter((n) => n !== name);
+    } else {
+      selectedDraftNames = [...selectedDraftNames, name];
+    }
+  }
+
+  function togglePromptPreview(name: string) {
+    if (expandedPromptNames.includes(name)) {
+      expandedPromptNames = expandedPromptNames.filter((n) => n !== name);
+    } else {
+      expandedPromptNames = [...expandedPromptNames, name];
+    }
+  }
+
+  async function handleSaveSuggestion(draft: SuggestedAgentDraft) {
+    const scope = resolveSuggestedSaveScope(
+      draftScopes[draft.name],
+      draft.recommendedScope,
+      Boolean(activeWorkspace?.path),
+    );
+    isSaving = true;
+    try {
+      const saved = await invoke<AgyAgentPersona>("save_custom_agent_definition", {
+        payload: buildSavePayloadFromSuggestion(draft, scope, activeWorkspace?.path || null),
+      });
+      if (!savedDraftNames.includes(draft.name)) {
+        savedDraftNames = [...savedDraftNames, draft.name];
+      }
+      statusMessage = {
+        text: `Saved "${saved.name}" (${scope}) to ${saved.filePath || saved.source}.`,
+        type: "success",
+      };
+      await loadPersonas();
+    } catch (e: any) {
+      statusMessage = { text: `Failed to save suggested agent "${draft.name}": ${e}`, type: "error" };
+    } finally {
+      isSaving = false;
+    }
+  }
+
+  async function handleSaveSelectedSuggestions() {
+    if (!suggestResult) return;
+    const targets = suggestResult.suggestions.filter(
+      (d) => selectedDraftNames.includes(d.name) && !savedDraftNames.includes(d.name),
+    );
+    if (targets.length === 0) return;
+
+    isSaving = true;
+    let savedCount = 0;
+    const newlySaved: string[] = [];
+    try {
+      for (const draft of targets) {
+        const scope = resolveSuggestedSaveScope(
+          draftScopes[draft.name],
+          draft.recommendedScope,
+          Boolean(activeWorkspace?.path),
+        );
+        await invoke<AgyAgentPersona>("save_custom_agent_definition", {
+          payload: buildSavePayloadFromSuggestion(draft, scope, activeWorkspace?.path || null),
+        });
+        newlySaved.push(draft.name);
+        savedCount += 1;
+      }
+      savedDraftNames = Array.from(new Set([...savedDraftNames, ...newlySaved]));
+      statusMessage = {
+        text: `Created ${savedCount} custom agent(s) successfully.`,
+        type: "success",
+      };
+      await loadPersonas();
+    } catch (e: any) {
+      if (newlySaved.length > 0) {
+        savedDraftNames = Array.from(new Set([...savedDraftNames, ...newlySaved]));
+        await loadPersonas();
+      }
+      statusMessage = {
+        text: `Saved ${savedCount} of ${targets.length} agent(s) before error: ${e}`,
+        type: "error",
+      };
+    } finally {
+      isSaving = false;
+    }
+  }
+
+  function customizeSuggestedDraft(draft: SuggestedAgentDraft) {
+    formScope = resolveSuggestedSaveScope(
+      draftScopes[draft.name],
+      draft.recommendedScope,
+      Boolean(activeWorkspace?.path),
+    );
+    formName = draft.name;
+    formDescription = draft.description;
+    formModel = draft.model || "inherit";
+    formExecPolicy = draft.commandExecutionPolicy || "default";
+    formSubagent = draft.subagent;
+    formMainAgent = draft.mainAgent;
+    formTools = draft.tools.filter((t) => COMMON_TOOLS.includes(t));
+    formExtraTools = draft.tools.filter((t) => !COMMON_TOOLS.includes(t)).join(", ");
+    formBody = draft.body;
+    activeTab = "editor";
+  }
 
   function resetEditorForNew() {
     formScope = activeWorkspace?.path ? "workspace" : "global";
@@ -118,7 +343,7 @@
     formExecPolicy = "default";
     formSubagent = true;
     formMainAgent = true;
-    formTools = ["read_file", "grep_search", "find_by_name", "send_message"];
+    formTools = ["read_file", "send_message"];
     formExtraTools = "";
     formBody = "";
   }
@@ -131,7 +356,7 @@
       formExecPolicy = "sandbox";
       formSubagent = true;
       formMainAgent = false;
-      formTools = ["read_file", "grep_search", "find_by_name", "run_command", "send_message"];
+      formTools = ["read_file", "run_command", "send_message"];
       formExtraTools = "";
       formBody =
         "# System Prompt\nYou are an expert code auditor. Inspect changes for security vulnerabilities, logic bugs, and regressions without editing files unless requested.";
@@ -139,10 +364,10 @@
       formName = "test-verifier";
       formDescription = "Runs test suites, reproduces failures, and reports verification evidence.";
       formModel = "inherit";
-      formExecPolicy = "default";
+      formExecPolicy = "sandbox";
       formSubagent = true;
       formMainAgent = false;
-      formTools = ["read_file", "run_command", "grep_search", "send_message"];
+      formTools = ["read_file", "run_command", "send_message"];
       formExtraTools = "";
       formBody =
         "# System Prompt\nRun the project's test and typecheck gates cleanly, quote exact failures, and report concise verification results.";
@@ -153,7 +378,7 @@
       formExecPolicy = "default";
       formSubagent = true;
       formMainAgent = true;
-      formTools = ["read_file", "grep_search", "find_by_name", "send_message"];
+      formTools = ["read_file", "send_message"];
       formExtraTools = "";
       formBody =
         "# System Prompt\nExplore only the files needed to answer the query, cite exact file paths and symbols, and summarize findings concisely.";
@@ -370,6 +595,19 @@
         class="px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer {activeTab === 'browse' ? 'bg-accent-theme/15 text-accent-theme border border-accent-theme/30 font-semibold' : 'text-secondary-theme hover:text-primary-theme hover:bg-surface'}"
       >
         Browse &amp; Switch ({personas.length})
+      </button>
+      <button
+        type="button"
+        onclick={() => (activeTab = "suggest")}
+        class="px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer {activeTab === 'suggest' ? 'bg-accent-theme/15 text-accent-theme border border-accent-theme/30 font-semibold' : 'text-secondary-theme hover:text-primary-theme hover:bg-surface'}"
+      >
+        <Sparkles size={13} />
+        <span>AI Suggest</span>
+        {#if suggestResult && suggestResult.suggestions.length > 0}
+          <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-accent-theme/20 text-accent-theme">
+            {suggestResult.suggestions.length}
+          </span>
+        {/if}
       </button>
       <button
         type="button"
@@ -596,6 +834,291 @@
           {/each}
         </div>
       {/if}
+    {:else if activeTab === "suggest"}
+      <!-- AI Suggest Workspace Agents Tab -->
+      <div class="space-y-4">
+        {#if !activeWorkspace?.path}
+          <div class="py-10 text-center border border-dashed border-subtle rounded-xl space-y-2 px-4">
+            <Sparkles size={26} class="mx-auto text-muted-theme opacity-60" />
+            <div class="text-xs font-medium text-secondary-theme">No active workspace selected</div>
+            <p class="text-[11px] text-muted-theme max-w-md mx-auto">
+              Select a workspace first so <code class="font-mono">akbo-cli</code> can run a 0-token harvest and suggest tailored specialist agents.
+            </p>
+          </div>
+        {:else if isCheckingAkbo && !akboStatus}
+          <div class="py-10 text-center text-xs text-muted-theme">Checking local akbo-cli availability...</div>
+        {:else if !akboGate.ready}
+          <div class="p-5 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-3">
+            <div class="flex items-start gap-3">
+              <Sparkles size={18} class="text-amber-400 shrink-0 mt-0.5" />
+              <div class="space-y-1.5">
+                <h3 class="text-xs font-semibold text-primary-theme">
+                  Requires <code class="font-mono">akbo-cli@{PINNED_AKBO_CLI_VERSION}</code> for 0-token Workspace Scanning
+                </h3>
+                <p class="text-xs text-secondary-theme leading-relaxed">
+                  To avoid exhausting tokens on large codebases, Gemini Desktop runs a 0-token <code class="font-mono">akbo harvest</code> into your central pool first, then asks your active CLI engine for the top N specialists using a compact ~3.5 KB digest.
+                </p>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 pt-1 flex-wrap">
+              <button
+                type="button"
+                onclick={handleInstallAkboStandalone}
+                disabled={isInstallingAkbo}
+                class="px-3.5 py-1.5 rounded-lg bg-accent-theme hover:bg-accent-hover text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Download size={13} />
+                <span>{isInstallingAkbo ? `Installing akbo-cli@${PINNED_AKBO_CLI_VERSION}...` : `Install Standalone akbo-cli@${PINNED_AKBO_CLI_VERSION}`}</span>
+              </button>
+              <button
+                type="button"
+                onclick={loadAkboStatus}
+                disabled={isCheckingAkbo || isInstallingAkbo}
+                class="px-3 py-1.5 rounded-lg border border-theme-default text-xs text-secondary-theme hover:text-primary-theme cursor-pointer disabled:opacity-50"
+              >
+                Re-check PATH / Tools
+              </button>
+            </div>
+          </div>
+        {:else}
+          <!-- Ready: Controls -->
+          <div class="p-4 rounded-xl bg-app/60 border border-subtle space-y-3">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-xs font-medium text-primary-theme">Suggest Agents for Workspace</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  akbo: {akboGate.sourceLabel === "standalone_cli" ? `standalone CLI${akboGate.version ? ` v${akboGate.version}` : ""}` : akboGate.sourceLabel === "local_plugin" ? `local plugin${akboGate.version ? ` v${akboGate.version}` : ""}` : "global CLI"}
+                </span>
+              </div>
+              <span class="text-[11px] text-muted-theme">
+                0-token central-pool harvest → 1-turn bounded prompt
+              </span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+              <div class="sm:col-span-2">
+                <label for="suggest-count-select" class="block text-[11px] font-medium text-secondary-theme mb-1">
+                  Top N
+                </label>
+                <select
+                  id="suggest-count-select"
+                  bind:value={suggestCount}
+                  disabled={isSuggesting}
+                  class="w-full px-2.5 py-1.5 rounded-lg bg-surface border border-theme-default text-xs text-primary-theme focus:outline-none focus:border-accent-theme"
+                >
+                  <option value={2}>2 agents</option>
+                  <option value={3}>3 agents</option>
+                  <option value={5}>5 agents</option>
+                </select>
+              </div>
+
+              <div class="sm:col-span-3">
+                <label for="suggest-model-tier" class="block text-[11px] font-medium text-secondary-theme mb-1">
+                  Token Budget Tier
+                </label>
+                <select
+                  id="suggest-model-tier"
+                  bind:value={suggestModelTier}
+                  disabled={isSuggesting}
+                  class="w-full px-2.5 py-1.5 rounded-lg bg-surface border border-theme-default text-xs text-primary-theme focus:outline-none focus:border-accent-theme"
+                >
+                  <option value="fast">Fast / Low-token</option>
+                  <option value="workspace">Workspace model</option>
+                </select>
+              </div>
+
+              <div class="sm:col-span-5">
+                <label for="suggest-focus-input" class="block text-[11px] font-medium text-secondary-theme mb-1">
+                  Optional Focus Area
+                </label>
+                <input
+                  id="suggest-focus-input"
+                  type="text"
+                  bind:value={suggestFocus}
+                  disabled={isSuggesting}
+                  placeholder="e.g. EF6 safety, PR diff audit, migration..."
+                  class="w-full px-3 py-1.5 rounded-lg bg-surface border border-theme-default text-xs text-primary-theme focus:outline-none focus:border-accent-theme"
+                />
+              </div>
+
+              <div class="sm:col-span-2">
+                <button
+                  type="button"
+                  onclick={handleSuggestAgents}
+                  disabled={isSuggesting || isSaving}
+                  class="w-full px-3 py-1.5 rounded-lg bg-accent-theme hover:bg-accent-hover text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles size={13} />
+                  <span>{isSuggesting ? "Scanning..." : suggestResult ? "Re-scan" : "Suggest"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {#if isSuggesting}
+            <div class="py-10 text-center border border-subtle rounded-xl space-y-2">
+              <RefreshCw size={22} class="mx-auto text-accent-theme animate-spin" />
+              <div class="text-xs font-medium text-primary-theme">
+                Harvesting codebase structure &amp; drafting top {suggestCount} specialists...
+              </div>
+              <div class="text-[11px] text-muted-theme">
+                Capped single-turn analysis (no multi-turn file crawling)
+              </div>
+            </div>
+          {:else if suggestResult}
+            {@const unsavedSelectedCount = suggestResult.suggestions.filter(
+              (d) => selectedDraftNames.includes(d.name) && !savedDraftNames.includes(d.name),
+            ).length}
+            <div class="flex items-center justify-between gap-2 flex-wrap px-1">
+              <div class="flex items-center gap-2 flex-wrap text-[11px] text-secondary-theme">
+                <span class="font-mono px-2 py-0.5 rounded bg-surface border border-subtle">
+                  {suggestResult.engine} · {suggestResult.modelUsed}
+                </span>
+                <span class="font-mono px-2 py-0.5 rounded bg-surface border border-subtle">
+                  Digest: {suggestResult.digestCharCount} chars (~{estimateApproxTokensFromChars(suggestResult.digestCharCount)} tokens)
+                </span>
+                <button
+                  type="button"
+                  onclick={() => (showDigestPreview = !showDigestPreview)}
+                  class="text-accent-theme hover:underline cursor-pointer"
+                >
+                  {showDigestPreview ? "Hide digest" : "Inspect digest"}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onclick={handleSaveSelectedSuggestions}
+                disabled={isSaving || unsavedSelectedCount === 0}
+                class="px-3 py-1 rounded-lg bg-accent-theme hover:bg-accent-hover text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+              >
+                Save Selected ({unsavedSelectedCount})
+              </button>
+            </div>
+
+            {#if showDigestPreview}
+              <pre class="p-3 rounded-xl bg-app border border-subtle font-mono text-[11px] text-secondary-theme whitespace-pre-wrap max-h-48 overflow-y-auto">{suggestResult.digestPreview}</pre>
+            {/if}
+
+            <div class="grid grid-cols-1 gap-3">
+              {#each suggestResult.suggestions as draft (draft.name)}
+                {@const currentScope = resolveSuggestedSaveScope(
+                  draftScopes[draft.name],
+                  draft.recommendedScope,
+                  Boolean(activeWorkspace?.path),
+                )}
+                {@const isSaved = savedDraftNames.includes(draft.name)}
+                {@const isChecked = selectedDraftNames.includes(draft.name)}
+                {@const isPromptOpen = expandedPromptNames.includes(draft.name)}
+                <div
+                  class="p-4 rounded-xl border transition-all space-y-2.5 {isSaved
+                    ? 'border-emerald-500/40 bg-emerald-500/5'
+                    : 'border-theme-default bg-surface'}"
+                >
+                  <div class="flex items-start justify-between gap-3 flex-wrap">
+                    <div class="flex items-start gap-2.5 min-w-0 flex-1">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        disabled={isSaved}
+                        onchange={() => toggleDraftSelected(draft.name)}
+                        aria-label={`Select suggested agent ${draft.name}`}
+                        class="mt-1 rounded border-theme-default cursor-pointer"
+                      />
+                      <div class="min-w-0 space-y-1">
+                        <div class="flex items-center gap-2 flex-wrap">
+                          <span class="font-mono text-xs font-semibold text-primary-theme">{draft.name}</span>
+                          <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-app border border-subtle text-secondary-theme">
+                            model: {draft.model}
+                          </span>
+                          {#if !draft.mainAgent}
+                            <span class="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              subagent-only
+                            </span>
+                          {/if}
+                          {#if draft.commandExecutionPolicy === "sandbox"}
+                            <span class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1">
+                              <Shield size={10} />
+                              <span>sandbox</span>
+                            </span>
+                          {/if}
+                        </div>
+                        <p class="text-xs text-primary-theme">{draft.description}</p>
+                        <p class="text-[11px] text-secondary-theme">Why: {draft.rationale}</p>
+                      </div>
+                    </div>
+
+                    <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                      <select
+                        value={currentScope}
+                        disabled={isSaved || isSaving}
+                        onchange={(e) => setDraftScope(draft.name, (e.currentTarget as HTMLSelectElement).value as AgentSaveScope)}
+                        aria-label={`Save scope for ${draft.name}`}
+                        class="px-2 py-1 rounded-lg bg-app border border-theme-default text-[11px] text-primary-theme focus:outline-none focus:border-accent-theme"
+                      >
+                        <option value="workspace">Workspace (.agents/agents)</option>
+                        <option value="global">Global (~/.gemini/config)</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        onclick={() => customizeSuggestedDraft(draft)}
+                        disabled={isSaving}
+                        class="px-2.5 py-1 rounded-lg border border-theme-default text-[11px] text-secondary-theme hover:text-primary-theme hover:bg-app cursor-pointer"
+                      >
+                        Edit
+                      </button>
+
+                      <button
+                        type="button"
+                        onclick={() => handleSaveSuggestion(draft)}
+                        disabled={isSaving || isSaved}
+                        class="px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60 {isSaved
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                          : 'bg-accent-theme hover:bg-accent-hover text-white'}"
+                      >
+                        {#if isSaved}
+                          <Check size={12} />
+                          <span>Saved</span>
+                        {:else}
+                          <Plus size={12} />
+                          <span>Create</span>
+                        {/if}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-subtle/60">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <Wrench size={11} class="text-muted-theme shrink-0" />
+                      {#each draft.tools as tool}
+                        <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-app text-secondary-theme border border-subtle">
+                          {tool}
+                        </span>
+                      {/each}
+                    </div>
+                    <button
+                      type="button"
+                      onclick={() => togglePromptPreview(draft.name)}
+                      class="text-[11px] text-accent-theme hover:underline cursor-pointer"
+                    >
+                      {isPromptOpen ? "Hide prompt" : "Preview prompt"}
+                    </button>
+                  </div>
+
+                  {#if isPromptOpen}
+                    <pre class="p-3 rounded-lg bg-app border border-subtle font-mono text-[11px] text-secondary-theme whitespace-pre-wrap max-h-44 overflow-y-auto">{draft.body}</pre>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <div class="py-8 text-center border border-dashed border-subtle rounded-xl text-[11px] text-muted-theme">
+              Click <strong class="text-secondary-theme">Suggest</strong> above to harvest workspace structure at 0 LLM tokens and propose tailored specialists.
+            </div>
+          {/if}
+        {/if}
+      </div>
     {:else}
       <!-- Create / Edit Agent Tab -->
       <div class="space-y-4">

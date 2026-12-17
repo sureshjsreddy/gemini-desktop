@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { SessionFileChange } from "$lib/types";
+  import type { SessionFileChange, SessionHandoffSummaryResult } from "$lib/types";
+  import { renderMarkdown } from "$lib/markdown";
   import {
     X,
     FileDiff,
@@ -14,6 +15,7 @@
     FileText,
     Eye,
     Copy,
+    Sparkles,
   } from "lucide-svelte";
   import DiffViewer from "$lib/components/DiffViewer.svelte";
   import ModalShell from "$lib/components/ModalShell.svelte";
@@ -51,6 +53,54 @@
   let isRevertingAll = $state(false);
   let confirmRevertAll = $state(false);
   let contextMenu = $state<{ x: number; y: number; filePath: string } | null>(null);
+  let isDraftingSummary = $state(false);
+  let handoffSummary = $state<SessionHandoffSummaryResult | null>(null);
+  let summaryError = $state<string | null>(null);
+  let copiedSummary = $state(false);
+
+  $effect(() => {
+    if (!isOpen) {
+      handoffSummary = null;
+      summaryError = null;
+      copiedSummary = false;
+    }
+  });
+
+  async function handleDraftHandoffSummary() {
+    if (isDraftingSummary || changes.length === 0) return;
+    isDraftingSummary = true;
+    summaryError = null;
+    copiedSummary = false;
+    try {
+      const digestItems = changes.slice(0, 20).map((c) => ({
+        filePath: c.file_path,
+        status: c.status,
+        additions: c.additions,
+        deletions: c.deletions,
+        diffExcerpt: (c.diff_text || "").slice(0, 2200),
+      }));
+      handoffSummary = await invoke<SessionHandoffSummaryResult>("summarize_session_changes", {
+        workspacePath: workspacePath || null,
+        changes: digestItems,
+        contextHint: title || null,
+      });
+    } catch (e: any) {
+      summaryError = e?.toString() || "Failed to draft handoff summary.";
+    } finally {
+      isDraftingSummary = false;
+    }
+  }
+
+  async function handleCopyHandoffSummary() {
+    if (!handoffSummary?.summaryMarkdown) return;
+    try {
+      await navigator.clipboard.writeText(handoffSummary.summaryMarkdown);
+      copiedSummary = true;
+      setTimeout(() => (copiedSummary = false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  }
 
   // Automatically select the first file when modal opens or selection is empty
   $effect(() => {
@@ -191,6 +241,17 @@
               <span class="text-rose-400">-{totalDeletions}</span>
             </div>
 
+            <button
+              type="button"
+              onclick={handleDraftHandoffSummary}
+              disabled={isDraftingSummary}
+              class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-500/35 bg-violet-500/12 hover:bg-violet-500/20 text-violet-300 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+              title="Generate a 1-turn PR / Handoff note from these file changes"
+            >
+              <Sparkles size={13} class={isDraftingSummary ? "animate-spin" : ""} />
+              <span>{isDraftingSummary ? "Drafting..." : "Draft PR Note"}</span>
+            </button>
+
             <!-- Revert All Button -->
             {#if onRevertAll && canRevertAll}
               {#if !confirmRevertAll}
@@ -238,6 +299,58 @@
       </div>
 
       <!-- Modal Body (Split: Files list on left, Diff viewer on right) -->
+      {#if summaryError}
+        <div class="px-6 py-2 bg-rose-500/12 border-b border-rose-500/25 text-xs text-rose-300 flex items-center justify-between gap-2 shrink-0">
+          <span>{summaryError}</span>
+          <button
+            type="button"
+            onclick={() => (summaryError = null)}
+            class="text-muted-theme hover:text-primary-theme cursor-pointer"
+            aria-label="Dismiss handoff note error"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      {/if}
+      {#if handoffSummary}
+        <div class="px-6 py-3 bg-violet-500/8 border-b border-violet-500/25 space-y-2 shrink-0">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 text-xs font-semibold text-violet-300">
+              <Sparkles size={13} />
+              <span>PR / Handoff Note ({handoffSummary.filesCount} file{handoffSummary.filesCount === 1 ? "" : "s"})</span>
+              <span class="text-[10px] font-normal text-muted-theme">
+                {handoffSummary.engine} / {handoffSummary.model} · {(handoffSummary.durationMs / 1000).toFixed(1)}s
+              </span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                onclick={handleCopyHandoffSummary}
+                class="flex items-center gap-1 px-2.5 py-1 rounded-md bg-surface hover:bg-surface-hover border border-theme-default text-[11px] text-primary-theme cursor-pointer"
+              >
+                {#if copiedSummary}
+                  <Check size={12} class="text-emerald-400" />
+                  <span>Copied</span>
+                {:else}
+                  <Copy size={12} />
+                  <span>Copy Markdown</span>
+                {/if}
+              </button>
+              <button
+                type="button"
+                onclick={() => (handoffSummary = null)}
+                class="p-1 text-muted-theme hover:text-primary-theme cursor-pointer"
+                aria-label="Close PR handoff note"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+          <div class="markdown-body text-xs text-primary-theme max-h-48 overflow-y-auto pr-1 leading-relaxed">
+            {@html renderMarkdown(handoffSummary.summaryMarkdown)}
+          </div>
+        </div>
+      {/if}
       <div class="flex-1 flex min-h-0 overflow-hidden">
         {#if changes.length === 0}
           <div class="flex-1 flex flex-col items-center justify-center text-center p-8 text-muted-theme">

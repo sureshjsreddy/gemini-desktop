@@ -1,6 +1,13 @@
 <script lang="ts">
-  import type { Workspace, GitStatusResult, GitFileItem } from "$lib/types";
+  import type {
+    Workspace,
+    GitStatusResult,
+    GitFileItem,
+    GitPreflightReport,
+    GitDiffReviewReport,
+  } from "$lib/types";
   import { invoke } from "@tauri-apps/api/core";
+  import { renderMarkdown } from "$lib/markdown";
   import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
   import {
     GitBranch,
@@ -28,6 +35,8 @@
     ArrowUp,
     UploadCloud,
     ShieldCheck,
+    ShieldAlert,
+    FileSearch,
     Search,
     Paperclip,
     AtSign,
@@ -72,6 +81,10 @@
   } = $props();
 
   let isGeneratingCommit = $state(false);
+  let isRunningPreflight = $state(false);
+  let preflightReport = $state<GitPreflightReport | null>(null);
+  let isReviewingDiff = $state(false);
+  let diffReviewReport = $state<GitDiffReviewReport | null>(null);
   let isCommitting = $state(false);
   let isPulling = $state(false);
   let isPushing = $state(false);
@@ -118,6 +131,8 @@
     filterText = "";
     commitFeedback = null;
     syncFeedback = null;
+    preflightReport = null;
+    diffReviewReport = null;
   });
 
   export async function refreshStatus() {
@@ -308,6 +323,52 @@
     }
   }
 
+  async function handleRunPreflightGuard() {
+    if (!workspace?.path || isRunningPreflight) return;
+    isRunningPreflight = true;
+    commitFeedback = null;
+    try {
+      preflightReport = await invoke<GitPreflightReport>("git_preflight_guard", {
+        workspaceDir: workspace.path,
+      });
+    } catch (err: any) {
+      commitFeedback = {
+        type: "error",
+        text: typeof err === "string" ? err : "Pre-commit guard failed",
+      };
+    } finally {
+      isRunningPreflight = false;
+    }
+  }
+
+  async function handleReviewDiffWithAi() {
+    if (!workspace?.path || isReviewingDiff) return;
+    isReviewingDiff = true;
+    commitFeedback = null;
+    try {
+      diffReviewReport = await invoke<GitDiffReviewReport>("git_review_diff_with_ai", {
+        workspaceDir: workspace.path,
+      });
+    } catch (err: any) {
+      commitFeedback = {
+        type: "error",
+        text: typeof err === "string" ? err : "AI diff review failed",
+      };
+    } finally {
+      isReviewingDiff = false;
+    }
+  }
+
+  async function handleCopyDiffReview() {
+    if (!diffReviewReport?.reviewMarkdown) return;
+    try {
+      await navigator.clipboard.writeText(diffReviewReport.reviewMarkdown);
+      commitFeedback = { type: "success", text: "Diff review copied to clipboard." };
+    } catch {
+      // Ignore clipboard failure
+    }
+  }
+
   async function handleCommit(): Promise<boolean> {
     if (!workspace?.path || !canCommit) return false;
     isCommitting = true;
@@ -325,6 +386,8 @@
         commitAll,
       });
       commitMessage = "";
+      preflightReport = null;
+      diffReviewReport = null;
       commitFeedback = {
         type: "success",
         text: result.split("\n")[0] || "Changes committed successfully.",
@@ -657,18 +720,44 @@
         ></textarea>
       </div>
 
-      <!-- Action Row: AI Generate + Commit Buttons -->
-      <div class="flex items-center justify-between gap-2 flex-wrap">
-        <button
-          type="button"
-          class="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-secondary-theme bg-surface hover:bg-surface-hover hover:text-emerald-500 border border-theme-default rounded transition-all disabled:opacity-45 cursor-pointer"
-          onclick={handleGenerateCommitMessage}
-          disabled={isGeneratingCommit || totalChanges === 0}
-          title="Analyze uncommitted diff and generate a Conventional Commit message"
-        >
-          <Sparkles class="w-3.5 h-3.5 {isGeneratingCommit ? 'animate-spin text-emerald-500' : 'text-emerald-500'}" />
-          <span>{isGeneratingCommit ? "Generating..." : "AI Generate"}</span>
-        </button>
+      <!-- Action Row: AI Generate + Guard + AI Review + Commit Buttons -->
+      <div class="flex items-center justify-between gap-1.5 flex-wrap">
+        <div class="flex items-center gap-1 flex-wrap">
+          <button
+            type="button"
+            class="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-secondary-theme bg-surface hover:bg-surface-hover hover:text-emerald-500 border border-theme-default rounded transition-all disabled:opacity-45 cursor-pointer"
+            onclick={handleGenerateCommitMessage}
+            disabled={isGeneratingCommit || totalChanges === 0}
+            title="Analyze uncommitted diff and generate a Conventional Commit message"
+          >
+            <Sparkles class="w-3.5 h-3.5 {isGeneratingCommit ? 'animate-spin text-emerald-500' : 'text-emerald-500'}" />
+            <span>{isGeneratingCommit ? "Generating..." : "AI Generate"}</span>
+          </button>
+
+          <Tooltip text="Pre-Commit Guard: 0-token Secret Scan + AKBO Staged Invariant Check">
+            <button
+              type="button"
+              class="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-secondary-theme bg-surface hover:bg-surface-hover hover:text-sky-400 border border-theme-default rounded transition-all disabled:opacity-45 cursor-pointer"
+              onclick={handleRunPreflightGuard}
+              disabled={isRunningPreflight || totalChanges === 0}
+            >
+              <ShieldCheck class="w-3.5 h-3.5 {isRunningPreflight ? 'animate-pulse text-sky-400' : 'text-sky-400'}" />
+              <span>{isRunningPreflight ? "Checking..." : "Guard"}</span>
+            </button>
+          </Tooltip>
+
+          <Tooltip text="Single-turn AI code review grounded in repo invariants">
+            <button
+              type="button"
+              class="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-secondary-theme bg-surface hover:bg-surface-hover hover:text-violet-400 border border-theme-default rounded transition-all disabled:opacity-45 cursor-pointer"
+              onclick={handleReviewDiffWithAi}
+              disabled={isReviewingDiff || totalChanges === 0}
+            >
+              <FileSearch class="w-3.5 h-3.5 {isReviewingDiff ? 'animate-pulse text-violet-400' : 'text-violet-400'}" />
+              <span>{isReviewingDiff ? "Reviewing..." : "AI Review"}</span>
+            </button>
+          </Tooltip>
+        </div>
 
         <div class="flex items-center gap-1.5">
           <button
@@ -746,6 +835,87 @@
           >
             <X class="w-3 h-3" />
           </button>
+        </div>
+      {/if}
+
+      {#if preflightReport}
+        <div class="text-[11px] px-2.5 py-2 rounded border space-y-1.5 {preflightReport.passed ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400' : 'bg-rose-500/10 border-rose-500/30 text-rose-400'}">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-center gap-1.5 font-semibold min-w-0">
+              {#if preflightReport.passed}
+                <ShieldCheck class="w-3.5 h-3.5 shrink-0" />
+              {:else}
+                <ShieldAlert class="w-3.5 h-3.5 shrink-0" />
+              {/if}
+              <span class="leading-snug">{preflightReport.summary}</span>
+            </div>
+            <button
+              type="button"
+              class="text-muted-theme hover:text-primary-theme p-0.5 shrink-0 cursor-pointer"
+              onclick={() => (preflightReport = null)}
+              aria-label="Dismiss preflight guard report"
+            >
+              <X class="w-3 h-3" />
+            </button>
+          </div>
+          {#if preflightReport.secretFindings.length > 0}
+            <div class="space-y-1 max-h-32 overflow-y-auto pt-1 border-t border-rose-500/20 text-[10px]">
+              {#each preflightReport.secretFindings as finding}
+                <div class="font-mono text-rose-300 break-all">
+                  • [{finding.engine}] {finding.file}:{finding.line} ({finding.ruleId}) — {finding.matchPreview}
+                </div>
+              {/each}
+            </div>
+          {/if}
+          {#if preflightReport.akboViolations.length > 0}
+            <div class="space-y-1 max-h-32 overflow-y-auto pt-1 border-t border-amber-500/20 text-[10px]">
+              {#each preflightReport.akboViolations as issue}
+                <div class="text-amber-300 break-words">
+                  • [{issue.severity.toUpperCase()}] <span class="font-mono">{issue.ruleId}</span> in <span class="font-mono">{issue.file}</span>: {issue.matchedRule || issue.title}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+      {#if diffReviewReport}
+        <div class="text-[11px] px-2.5 py-2 rounded border border-violet-500/30 bg-violet-500/8 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 font-semibold text-violet-300 min-w-0">
+              <FileSearch class="w-3.5 h-3.5 shrink-0" />
+              <span class="truncate">AI Review ({diffReviewReport.filesReviewed.length} file{diffReviewReport.filesReviewed.length === 1 ? '' : 's'})</span>
+              {#if diffReviewReport.usedAkboInvariants}
+                <span class="px-1 py-0.5 rounded bg-violet-500/20 text-[9px] font-mono shrink-0">+AKBO</span>
+              {/if}
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                class="text-muted-theme hover:text-primary-theme p-0.5 cursor-pointer"
+                onclick={handleCopyDiffReview}
+                aria-label="Copy diff review"
+                title="Copy review Markdown"
+              >
+                <Copy class="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                class="text-muted-theme hover:text-primary-theme p-0.5 cursor-pointer"
+                onclick={() => (diffReviewReport = null)}
+                aria-label="Dismiss diff review"
+              >
+                <X class="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+          <div class="markdown-body text-[11px] text-primary-theme max-h-56 overflow-y-auto pr-1 leading-relaxed">
+            {@html renderMarkdown(diffReviewReport.reviewMarkdown)}
+          </div>
+          <div class="text-[9px] text-muted-theme flex items-center justify-between pt-0.5 border-t border-subtle">
+            <span>{diffReviewReport.engine} / {diffReviewReport.model}</span>
+            <span>{(diffReviewReport.durationMs / 1000).toFixed(1)}s</span>
+          </div>
         </div>
       {/if}
     </div>

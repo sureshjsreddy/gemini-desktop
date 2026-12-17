@@ -3,7 +3,7 @@ type: product_standard
 title: Context & File Attachments with Inline Mention Autocomplete
 domain: product
 status: approved
-version: 1.4.0
+version: 1.5.0
 authority:
   level: official
   confidence: high
@@ -21,6 +21,7 @@ applies_to:
   - src/lib/utils/mentionFilter.ts
   - src/lib/stores/terminalContextStore.svelte.ts
   - src-tauri/src/commands/workspace.rs
+  - src-tauri/src/commands/power_tools.rs
   - src-tauri/src/commands/session.rs
   - src-tauri/src/commands/db.rs
   - src-tauri/src/database.rs
@@ -33,6 +34,7 @@ do:
   - "Resolve `@git:diff`, `@git:staged`, and `@git:status` in `resolve_git_context` (`CREATE_NO_WINDOW`), query `@conversation:` via SQLite FTS5 (`search_mention_sessions`, `get_session_context_excerpt`), cap `@terminal` snippets at 8 KB (`terminalContextStore`), and normalize URL chips strictly to `http://`/`https://` without credentials (`normalizeAttachUrl`)."
   - "Save pasted/dropped images via `save_clipboard_image`, validate PNG/JPEG/GIF/WebP dimensions (32,768px cap), validate MP4/MOV non-zero duration (`check_mp4_mov_non_zero_duration`), fall back oversized non-image/non-audio files (>512 KiB text or >8 MiB binary/video) cleanly to `@path` references (`Ok(None)`), and emit ACP `image` / `audio` / `resource` blocks cleanly."
   - "Expose Actions (`/plan`, `/browser`, `/templates`, slash commands) and Browser presets (`chrome-devtools-mcp`, Playwright) directly from the Add Context (`+`) hub and `/` popover."
+  - "Pre-screen attached text files cleanly on submit/queue via `scan_attachment_secrets` (optional `gitleaks` or built-in regex secret shield) and confirm with the user before transmitting flagged credentials."
 
 dont:
   - "Do not block the UI thread during directory crawling or display hidden/build directories by default."

@@ -305,6 +305,148 @@ pub fn register_global_debug_hotkey(app: tauri::AppHandle) {
 #[cfg(not(target_os = "windows"))]
 pub fn register_global_debug_hotkey(_app: tauri::AppHandle) {}
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickExplainResult {
+    pub explanation_markdown: String,
+    pub used_akbo_invariants: bool,
+    pub duration_ms: u64,
+    pub engine: String,
+    pub model: String,
+}
+
+use crate::commands::headless_ai::truncate_with_notice;
+
+pub fn build_quick_explain_prompt(
+    message: &str,
+    raw_trace: &str,
+    file_path: Option<&str>,
+    line_number: Option<usize>,
+    snippet: Option<&str>,
+    invariants: Option<&str>,
+) -> String {
+    let loc = match (file_path.map(str::trim).filter(|s| !s.is_empty()), line_number) {
+        (Some(f), Some(ln)) => format!("{}:{}", f, ln),
+        (Some(f), None) => f.to_string(),
+        _ => "Unknown location".to_string(),
+    };
+    let bounded_trace = truncate_with_notice(raw_trace.trim(), 4_500, "\n... [truncated]");
+    let snippet_section = snippet
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\nSource Snippet:\n```\n{}\n```\n", truncate_with_notice(s, 3_000, "\n... [truncated]")))
+        .unwrap_or_default();
+    let invariants_section = invariants
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\nRelevant Repository Invariants (AKBO):\n{}\n", truncate_with_notice(s, 1_800, "\n... [truncated]")))
+        .unwrap_or_default();
+
+    format!(
+        "Explain this runtime/compiler error in a single concise turn without calling any tools.\n\n\
+        Error Message: {}\n\
+        Location: {}\n\
+        {}{}\n\
+        Raw Trace:\n```\n{}\n```\n\n\
+        Output crisp Markdown under 150 words with ONLY three short sections:\n\
+        1. **Root Cause**: 1-2 sentences grounded strictly in the error and snippet.\n\
+        2. **Likely Fix**: Concrete minimal code/config change.\n\
+        3. **Next Verification**: Single command or check to confirm the fix.",
+        message.trim(),
+        loc,
+        snippet_section,
+        invariants_section,
+        bounded_trace
+    )
+}
+
+#[tauri::command]
+pub async fn quick_explain_debug_error(
+    state: tauri::State<'_, crate::AppState>,
+    message: String,
+    raw_trace: String,
+    file_path: Option<String>,
+    snippet: Option<String>,
+    line_number: Option<usize>,
+    workspace_path: Option<String>,
+) -> Result<QuickExplainResult, String> {
+    if message.trim().is_empty() && raw_trace.trim().is_empty() {
+        return Err("Error message or trace is required.".to_string());
+    }
+    let cfg = crate::commands::headless_ai::prepare_headless_run_config(
+        &state.db,
+        Some("fast"),
+        None,
+    )?;
+    let job_assigner = state.supervisor.job_assigner();
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let ws_candidate = workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir());
+        let exec_dir = ws_candidate
+            .clone()
+            .unwrap_or_else(crate::process_manager::ProcessSupervisor::fallback_safe_dir);
+
+        let mut invariants_text: Option<String> = None;
+        let mut used_akbo_invariants = false;
+        if let (Some(ws_root), Some(fp)) = (ws_candidate.as_ref(), file_path.as_deref()) {
+            if let Ok(rel) = crate::commands::workspace::normalize_workspace_rel_path(ws_root, fp) {
+                if let Ok(runner) = crate::commands::headless_ai::resolve_akbo_runner() {
+                    let cmd = runner.build_command(
+                        &["invariants", "-f", &rel, "--brief", "--raw"],
+                        ws_root,
+                    );
+                    if let Ok(exec) = crate::commands::headless_ai::run_command_supervised(
+                        Some(job_assigner),
+                        cmd,
+                        None,
+                        std::time::Duration::from_secs(10),
+                        "akbo invariants quick_explain",
+                    ) {
+                        let txt = exec.stdout.trim().to_string();
+                        if !txt.is_empty() {
+                            invariants_text = Some(txt);
+                            used_akbo_invariants = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        let prompt = build_quick_explain_prompt(
+            &message,
+            &raw_trace,
+            file_path.as_deref(),
+            line_number,
+            snippet.as_deref(),
+            invariants_text.as_deref(),
+        );
+        let out = crate::commands::headless_ai::execute_single_turn_headless_prompt(
+            cfg,
+            Some(job_assigner),
+            &exec_dir,
+            &prompt,
+            std::time::Duration::from_secs(50),
+        )?;
+        let explanation_markdown =
+            crate::commands::headless_ai::unwrap_headless_response_text(&out.exec)?;
+
+        Ok(QuickExplainResult {
+            explanation_markdown,
+            used_akbo_invariants,
+            duration_ms: started.elapsed().as_millis() as u64,
+            engine: out.engine_id,
+            model: out.model_used,
+        })
+    })
+    .await
+    .map_err(|e| format!("Quick explain failed: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,5 +534,20 @@ public class Calculator
     fn test_get_clipboard_text_does_not_panic() {
         let res = get_clipboard_text();
         assert!(res.is_ok() || res.is_err());
+    }
+
+    #[test]
+    fn test_build_quick_explain_prompt_includes_location_and_bounds() {
+        let prompt = build_quick_explain_prompt(
+            "NullReferenceException",
+            &"at Foo.Bar()\n".repeat(10),
+            Some("src/Foo.cs"),
+            Some(42),
+            Some("x.DoThing();"),
+            Some("Check null inputs"),
+        );
+        assert!(prompt.contains("src/Foo.cs:42"));
+        assert!(prompt.contains("x.DoThing();"));
+        assert!(prompt.contains("Check null inputs"));
     }
 }

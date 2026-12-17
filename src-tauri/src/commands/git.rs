@@ -2446,6 +2446,38 @@ index 111..222 100644
         assert!(!is_new);
         assert!(!is_deleted);
     }
+
+    #[test]
+    fn test_parse_akbo_check_report_parses_object_and_array() {
+        let obj_json = serde_json::json!({
+            "success": false,
+            "filesChecked": 3,
+            "violations": {
+                "src/main.rs": [
+                    {
+                        "id": "DEV-RUST-001",
+                        "title": "No unwrap in commands",
+                        "rule": "Avoid unwrap()",
+                        "severity": "block"
+                    }
+                ]
+            },
+            "warnings": {
+                "src/ui.svelte": [
+                    {
+                        "ruleId": "DEV-SVELTE-001",
+                        "title": "Runes only",
+                        "message": "Prefer $state"
+                    }
+                ]
+            }
+        });
+        let (count, issues) = parse_akbo_check_report(&obj_json);
+        assert_eq!(count, 3);
+        assert_eq!(issues.len(), 2);
+        assert!(issues.iter().any(|i| i.file == "src/main.rs" && i.rule_id == "DEV-RUST-001" && i.severity == "block"));
+        assert!(issues.iter().any(|i| i.file == "src/ui.svelte" && i.rule_id == "DEV-SVELTE-001" && i.severity == "warn"));
+    }
 }
 
 /// Counts added/deleted lines and mode flags in a unified diff while treating
@@ -2556,4 +2588,432 @@ pub fn count_unified_diff_changes(diff_str: &str) -> (usize, usize, bool, bool) 
     }
 
     (additions, deletions, is_new, is_deleted)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitPreflightAkboIssue {
+    pub file: String,
+    pub rule_id: String,
+    pub title: String,
+    pub severity: String,
+    pub matched_rule: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitPreflightReport {
+    pub passed: bool,
+    pub scanner_secrets: String,
+    pub akbo_available: bool,
+    pub akbo_checked_files: usize,
+    pub secret_findings: Vec<crate::commands::power_tools::SecretFinding>,
+    pub akbo_violations: Vec<GitPreflightAkboIssue>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitDiffReviewReport {
+    pub review_markdown: String,
+    pub files_reviewed: Vec<String>,
+    pub used_akbo_invariants: bool,
+    pub duration_ms: u64,
+    pub engine: String,
+    pub model: String,
+}
+
+fn push_akbo_issue_entry(
+    out: &mut Vec<GitPreflightAkboIssue>,
+    default_file: &str,
+    default_severity: &str,
+    item: &serde_json::Value,
+) {
+    let file = item
+        .get("file")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(default_file)
+        .to_string();
+    let rule_id = item
+        .get("ruleId")
+        .or_else(|| item.get("invariantId"))
+        .or_else(|| item.get("id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("AKBO")
+        .to_string();
+    let title = item
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&rule_id)
+        .to_string();
+    let severity = item
+        .get("severity")
+        .and_then(|v| v.as_str())
+        .unwrap_or(default_severity)
+        .to_string();
+    let matched_rule = item
+        .get("message")
+        .or_else(|| item.get("rule"))
+        .or_else(|| item.get("matched_pattern"))
+        .or_else(|| item.get("pattern"))
+        .or_else(|| item.get("reason"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    out.push(GitPreflightAkboIssue {
+        file,
+        rule_id,
+        title,
+        severity,
+        matched_rule,
+    });
+}
+
+pub fn parse_akbo_check_report(val: &serde_json::Value) -> (usize, Vec<GitPreflightAkboIssue>) {
+    let files_checked = val
+        .get("filesChecked")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
+    let mut issues = Vec::new();
+    for (key, default_sev) in [("violations", "block"), ("warnings", "warn")] {
+        if let Some(section) = val.get(key) {
+            if let Some(map) = section.as_object() {
+                for (file_key, entries) in map {
+                    if let Some(arr) = entries.as_array() {
+                        for item in arr {
+                            push_akbo_issue_entry(&mut issues, file_key, default_sev, item);
+                        }
+                    } else if entries.is_object() {
+                        push_akbo_issue_entry(&mut issues, file_key, default_sev, entries);
+                    }
+                }
+            } else if let Some(arr) = section.as_array() {
+                for item in arr {
+                    push_akbo_issue_entry(&mut issues, "", default_sev, item);
+                }
+            }
+        }
+    }
+    (files_checked, issues)
+}
+
+fn collect_untracked_diff_preview(repo_root: &Path, max_files: usize) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Ok(ls) = run_git_command(repo_root, &["ls-files", "--others", "--exclude-standard"]) {
+        if ls.status.success() {
+            for rel_line in String::from_utf8_lossy(&ls.stdout).lines().take(max_files) {
+                let rel = rel_line.trim();
+                if rel.is_empty() {
+                    continue;
+                }
+                let full = repo_root.join(rel);
+                if let Ok(meta) = std::fs::metadata(&full) {
+                    if meta.is_file() && meta.len() <= 256 * 1024 {
+                        if let Ok(bytes) = std::fs::read(&full) {
+                            if !is_binary_content(&bytes) {
+                                out.push((
+                                    rel.to_string(),
+                                    String::from_utf8_lossy(&bytes).to_string(),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_git_diff_for_review(repo_root: &Path) -> Result<(String, Vec<String>, bool), String> {
+    let staged_names_out = run_git_command(repo_root, &["diff", "--cached", "--name-only"])?;
+    let staged_files: Vec<String> = if staged_names_out.status.success() {
+        String::from_utf8_lossy(&staged_names_out.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if !staged_files.is_empty() {
+        let diff_out = run_git_command(repo_root, &["diff", "--cached", "--no-color"])?;
+        let diff_text = String::from_utf8_lossy(&diff_out.stdout).to_string();
+        if !diff_text.trim().is_empty() {
+            return Ok((diff_text, staged_files, true));
+        }
+    }
+
+    let mut files: Vec<String> = Vec::new();
+    if let Ok(unstaged_names) = run_git_command(repo_root, &["diff", "--name-only"]) {
+        if unstaged_names.status.success() {
+            for line in String::from_utf8_lossy(&unstaged_names.stdout).lines() {
+                let s = line.trim().to_string();
+                if !s.is_empty() && !files.contains(&s) {
+                    files.push(s);
+                }
+            }
+        }
+    }
+
+    let mut combined_diff = String::new();
+    if let Ok(diff_out) = run_git_command(repo_root, &["diff", "--no-color"]) {
+        if diff_out.status.success() {
+            combined_diff.push_str(&String::from_utf8_lossy(&diff_out.stdout));
+        }
+    }
+
+    let untracked = collect_untracked_diff_preview(repo_root, 5);
+    for (rel, body) in untracked {
+        if !files.contains(&rel) {
+            files.push(rel.clone());
+        }
+        combined_diff.push_str(&format!("\n--- /dev/null\n+++ b/{}\n", rel));
+        for line in body.lines().take(120) {
+            combined_diff.push('+');
+            combined_diff.push_str(line);
+            combined_diff.push('\n');
+        }
+    }
+
+    if combined_diff.trim().is_empty() {
+        return Err("No staged or working-tree diff found to review.".to_string());
+    }
+
+    Ok((combined_diff, files, false))
+}
+
+#[tauri::command]
+pub async fn git_preflight_guard(
+    state: tauri::State<'_, crate::AppState>,
+    workspace_dir: String,
+) -> Result<GitPreflightReport, String> {
+    let job_assigner = state.supervisor.job_assigner();
+    tokio::task::spawn_blocking(move || {
+        let ws_path = PathBuf::from(&workspace_dir);
+        if !ws_path.is_dir() {
+            return Err(format!("Workspace directory does not exist: {}", workspace_dir));
+        }
+        let repo_root = resolve_git_workdir(&ws_path);
+
+        let staged_files: Vec<String> = run_git_command(&repo_root, &["diff", "--cached", "--name-only"])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let (secret_findings, scanner_secrets) = if !staged_files.is_empty() {
+            if let Some(gl_findings) =
+                crate::commands::power_tools::run_gitleaks_staged_scan(Some(job_assigner), &repo_root)
+            {
+                (gl_findings, "gitleaks (staged)".to_string())
+            } else {
+                let staged_diff = run_git_command(&repo_root, &["diff", "--cached", "--no-color"])
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .unwrap_or_default();
+                let findings = crate::commands::power_tools::scan_text_for_builtin_secrets(
+                    "<staged-diff>",
+                    &staged_diff,
+                    true,
+                );
+                (findings, "builtin (staged)".to_string())
+            }
+        } else {
+            let working_diff = run_git_command(&repo_root, &["diff", "--no-color"])
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            let mut findings = crate::commands::power_tools::scan_text_for_builtin_secrets(
+                "<working-tree-diff>",
+                &working_diff,
+                true,
+            );
+            for (rel, body) in collect_untracked_diff_preview(&repo_root, 12) {
+                findings.extend(crate::commands::power_tools::scan_text_for_builtin_secrets(
+                    &rel,
+                    &body,
+                    false,
+                ));
+            }
+            (findings, "builtin (working tree)".to_string())
+        };
+
+        let mut akbo_available = false;
+        let mut akbo_checked_files = 0usize;
+        let mut akbo_violations = Vec::new();
+        if let Ok(runner) = crate::commands::headless_ai::resolve_akbo_runner() {
+            akbo_available = true;
+            if !staged_files.is_empty() {
+                let cmd = runner.build_command(&["check", "--staged", "-j"], &repo_root);
+                if let Ok(exec) = crate::commands::headless_ai::run_command_supervised(
+                    Some(job_assigner),
+                    cmd,
+                    None,
+                    std::time::Duration::from_secs(20),
+                    "akbo check",
+                ) {
+                    if let Some(json_val) =
+                        crate::commands::headless_ai::extract_json_value_from_text(&exec.stdout)
+                    {
+                        let (checked, issues) = parse_akbo_check_report(&json_val);
+                        akbo_checked_files = checked;
+                        akbo_violations = issues;
+                    }
+                }
+            }
+        }
+
+        let blocking_akbo = akbo_violations
+            .iter()
+            .filter(|v| !v.severity.eq_ignore_ascii_case("warn"))
+            .count();
+        let passed = secret_findings.is_empty() && blocking_akbo == 0;
+
+        let summary = if passed {
+            if staged_files.is_empty() && akbo_available {
+                format!(
+                    "Pre-commit guard passed ({}: 0 secrets). Stage files to include AKBO AST invariant checks.",
+                    scanner_secrets
+                )
+            } else if akbo_available {
+                format!(
+                    "Pre-commit guard passed (0 secrets via {}; {} file(s) verified by AKBO).",
+                    scanner_secrets, akbo_checked_files
+                )
+            } else {
+                format!("Pre-commit guard passed (0 secrets via {}).", scanner_secrets)
+            }
+        } else {
+            format!(
+                "Guard flagged {} secret finding(s) and {} AKBO issue(s).",
+                secret_findings.len(),
+                akbo_violations.len()
+            )
+        };
+
+        Ok(GitPreflightReport {
+            passed,
+            scanner_secrets,
+            akbo_available,
+            akbo_checked_files,
+            secret_findings,
+            akbo_violations,
+            summary,
+        })
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn git_review_diff_with_ai(
+    state: tauri::State<'_, crate::AppState>,
+    workspace_dir: String,
+) -> Result<GitDiffReviewReport, String> {
+    let cfg = crate::commands::headless_ai::prepare_headless_run_config(
+        &state.db,
+        Some("fast"),
+        None,
+    )?;
+    let job_assigner = state.supervisor.job_assigner();
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let ws_path = PathBuf::from(&workspace_dir);
+        if !ws_path.is_dir() {
+            return Err(format!("Workspace directory does not exist: {}", workspace_dir));
+        }
+        let repo_root = resolve_git_workdir(&ws_path);
+        let (diff_raw, changed_files, is_staged) = collect_git_diff_for_review(&repo_root)?;
+        let bounded_diff = crate::commands::headless_ai::truncate_with_notice(
+            &diff_raw,
+            14_000,
+            "\n... [truncated for token efficiency]",
+        );
+
+        let mut invariants_context = String::new();
+        let mut used_akbo_invariants = false;
+        if let Ok(runner) = crate::commands::headless_ai::resolve_akbo_runner() {
+            let mut seen_blocks = std::collections::HashSet::new();
+            for file in changed_files.iter().take(5) {
+                let cmd = runner.build_command(
+                    &["invariants", "-f", file, "--brief", "--raw"],
+                    &repo_root,
+                );
+                if let Ok(exec) = crate::commands::headless_ai::run_command_supervised(
+                    Some(job_assigner),
+                    cmd,
+                    None,
+                    std::time::Duration::from_secs(12),
+                    "akbo invariants",
+                ) {
+                    let text = exec.stdout.trim();
+                    if !text.is_empty() && seen_blocks.insert(text.to_string()) {
+                        if !invariants_context.is_empty() {
+                            invariants_context.push_str("\n---\n");
+                        }
+                        invariants_context.push_str(text);
+                        used_akbo_invariants = true;
+                        if invariants_context.chars().count() >= 3_500 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let bounded_invariants = if invariants_context.is_empty() {
+            "(None found for changed files)".to_string()
+        } else {
+            crate::commands::headless_ai::truncate_with_notice(
+                &invariants_context,
+                3_500,
+                "\n... [truncated for token efficiency]",
+            )
+        };
+
+        let scope_label = if is_staged { "Staged Git Diff" } else { "Working Tree Diff" };
+        let prompt = format!(
+            "You are a concise, high-signal senior code reviewer. Perform a single-turn review of the following {} without running any tools.\n\n\
+            Changed files ({}): {}\n\n\
+            Active Repository Invariants (from AKBO):\n{}\n\n\
+            Diff:\n```diff\n{}\n```\n\n\
+            Output concise Markdown grouped ONLY under:\n\
+            - **Bugs & Edge Cases**\n\
+            - **Security & Resource Safety**\n\
+            - **Convention & Invariant Checks**\n\n\
+            Rules: cite exact filenames and symbols you observe in the diff; keep total output under 12 bullet points; if a section has no issues write `- None found.`.",
+            scope_label,
+            changed_files.len(),
+            changed_files.iter().take(12).cloned().collect::<Vec<_>>().join(", "),
+            bounded_invariants,
+            bounded_diff
+        );
+
+        let out = crate::commands::headless_ai::execute_single_turn_headless_prompt(
+            cfg,
+            Some(job_assigner),
+            &repo_root,
+            &prompt,
+            std::time::Duration::from_secs(60),
+        )?;
+        let review_markdown =
+            crate::commands::headless_ai::unwrap_headless_response_text(&out.exec)?;
+
+        Ok(GitDiffReviewReport {
+            review_markdown,
+            files_reviewed: changed_files,
+            used_akbo_invariants,
+            duration_ms: started.elapsed().as_millis() as u64,
+            engine: out.engine_id,
+            model: out.model_used,
+        })
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
 }

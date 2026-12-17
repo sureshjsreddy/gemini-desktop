@@ -6,6 +6,9 @@
     SessionFileChange,
     GitStatusResult,
     GitFileItem,
+    AkboImpactFilesResult,
+    CodeSearchMatch,
+    CodeSearchReport,
   } from "$lib/types";
   import ExplorerContextMenu from "$lib/components/ExplorerContextMenu.svelte";
   import ExplorerTreeRow from "$lib/components/ExplorerTreeRow.svelte";
@@ -14,6 +17,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { dialogManager } from "$lib/dialog.svelte";
+  import { modalManager } from "$lib/modal.svelte";
   import { getFileIconMeta } from "$lib/utils/fileIcons";
   import { isNodeVisible } from "$lib/utils/fileFilters";
   import { buildGitStatusMaps, getGitStatusBadge } from "$lib/utils/gitStatus";
@@ -85,6 +89,7 @@
   let expandedDirs = $state<Set<string>>(new Set());
   let selectedNode = $state<TreeNode | null>(null);
   let attachedPath = $state<string | null>(null);
+  let callerAttachNotice = $state<string | null>(null);
   let isRefreshing = $state(false);
 
   // Hidden files toggle state (hidden by default)
@@ -151,11 +156,17 @@
     return count;
   });
 
-  // Search State (Off-thread Native Filesystem Search, Explicit Enter Submission, Files Only)
+  // Search State (Files, Ripgrep/Text Content, or AST-Grep Structural Pattern)
+  let searchMode = $state<"files" | "text" | "ast">("files");
+  let astLangFilter = $state("");
   let searchQuery = $state("");
   let activeSearch = $state("");
   let isSearching = $state(false);
   let searchResults = $state<TreeNode[]>([]);
+  let codeSearchMatches = $state<CodeSearchMatch[]>([]);
+  let codeSearchEngine = $state("");
+  let codeSearchToolInstalled = $state(true);
+  let codeSearchNotice = $state<string | null>(null);
   let searchInputEl: HTMLInputElement | null = $state(null);
   let searchReqSeq = 0;
 
@@ -176,27 +187,59 @@
     const thisReq = ++searchReqSeq;
     isSearching = true;
     activeSearch = q;
+    codeSearchNotice = null;
     try {
-      const entries = await invoke<WorkspaceFileEntry[]>("search_workspace_files", {
-        workspaceId: workspace.id,
-        query: q,
-        maxResults: 100,
-      });
-      if (thisReq !== searchReqSeq || !activeSearch) return;
+      if (searchMode === "files") {
+        codeSearchMatches = [];
+        codeSearchEngine = "";
+        const entries = await invoke<WorkspaceFileEntry[]>("search_workspace_files", {
+          workspaceId: workspace.id,
+          query: q,
+          maxResults: 100,
+        });
+        if (thisReq !== searchReqSeq || !activeSearch) return;
 
-      searchResults = entries.map((entry) => ({
-        name: entry.name,
-        path: entry.relative_path,
-        isDir: false,
-        extension: entry.extension,
-        children: [],
-        isLoaded: true,
-        isLoading: false,
-      }));
-    } catch (err) {
+        searchResults = entries.map((entry) => ({
+          name: entry.name,
+          path: entry.relative_path,
+          isDir: false,
+          extension: entry.extension,
+          children: [],
+          isLoaded: true,
+          isLoading: false,
+        }));
+      } else if (searchMode === "text") {
+        searchResults = [];
+        const report = await invoke<CodeSearchReport>("search_workspace_code_content", {
+          workspacePath: workspace.path,
+          query: q,
+          maxResults: 80,
+        });
+        if (thisReq !== searchReqSeq || !activeSearch) return;
+        codeSearchMatches = report.matches || [];
+        codeSearchEngine = report.engine || "builtin";
+        codeSearchToolInstalled = Boolean(report.toolInstalled);
+        codeSearchNotice = report.message || null;
+      } else {
+        searchResults = [];
+        const report = await invoke<CodeSearchReport>("run_ast_grep_scan", {
+          workspacePath: workspace.path,
+          pattern: q,
+          lang: astLangFilter.trim() || null,
+          maxResults: 80,
+        });
+        if (thisReq !== searchReqSeq || !activeSearch) return;
+        codeSearchMatches = report.matches || [];
+        codeSearchEngine = report.engine || "ast-grep";
+        codeSearchToolInstalled = Boolean(report.toolInstalled);
+        codeSearchNotice = report.message || null;
+      }
+    } catch (err: any) {
       if (thisReq === searchReqSeq) {
         console.error("Search failed:", err);
         searchResults = [];
+        codeSearchMatches = [];
+        codeSearchNotice = typeof err === "string" ? err : err?.toString() || "Search failed.";
       }
     } finally {
       if (thisReq === searchReqSeq) {
@@ -210,6 +253,10 @@
     searchQuery = "";
     activeSearch = "";
     searchResults = [];
+    codeSearchMatches = [];
+    codeSearchEngine = "";
+    codeSearchToolInstalled = true;
+    codeSearchNotice = null;
     isSearching = false;
     invoke("cancel_workspace_search").catch(() => {});
     searchInputEl?.focus();
@@ -229,6 +276,10 @@
       searchQuery = "";
       activeSearch = "";
       searchResults = [];
+      codeSearchMatches = [];
+      codeSearchEngine = "";
+      codeSearchToolInstalled = true;
+      codeSearchNotice = null;
       needsTreeRefresh = false;
       if (wsId) {
         loadRootNodes(wsId);
@@ -418,6 +469,52 @@
       }, 1500);
     }
     contextMenu = null;
+  }
+
+  async function handleAttachWithCallers(node: TreeNode) {
+    contextMenu = null;
+    if (!workspace?.path || node.isDir) {
+      handleAttachNode(node);
+      return;
+    }
+    callerAttachNotice = `Resolving direct callers for ${node.name}...`;
+    try {
+      const impact = await invoke<AkboImpactFilesResult>("get_akbo_impacted_files", {
+        workspacePath: workspace.path,
+        filePath: node.path,
+      });
+      const items: { path: string; isDir: boolean; name?: string }[] = [
+        { path: node.path, isDir: false, name: node.name },
+        ...impact.relatedFiles.map((relPath) => ({
+          path: relPath,
+          isDir: false,
+          name: relPath.split("/").pop() || relPath,
+        })),
+      ];
+      if (onAttachMultiple) {
+        onAttachMultiple(items);
+      } else if (onAttachItem) {
+        for (const it of items) {
+          onAttachItem(it.path, it.isDir, it.name);
+        }
+      }
+      attachedPath = node.path;
+      setTimeout(() => {
+        if (attachedPath === node.path) attachedPath = null;
+      }, 1500);
+
+      callerAttachNotice = impact.relatedFiles.length > 0
+        ? `Attached ${node.name} + ${impact.relatedFiles.length} related file${impact.relatedFiles.length === 1 ? "" : "s"} via AKBO.`
+        : impact.akboAvailable
+          ? `Attached ${node.name} (no 1-hop AKBO callers found).`
+          : `Attached ${node.name} (install akbo-cli in Plugins to include callers).`;
+    } catch {
+      handleAttachNode(node);
+      callerAttachNotice = `Attached ${node.name}.`;
+    }
+    setTimeout(() => {
+      callerAttachNotice = null;
+    }, 4500);
   }
 
   function handleAttachChecked() {
@@ -820,6 +917,19 @@
 
     <!-- Solution Explorer Tree View -->
     <div class="flex-1 min-h-0 overflow-hidden flex flex-col {activeTab === 'explorer' ? '' : 'hidden'}">
+      {#if callerAttachNotice}
+        <div class="px-2.5 py-1 text-[10px] bg-emerald-500/12 text-emerald-400 border-b border-emerald-500/20 flex items-center justify-between gap-2">
+          <span class="truncate">{callerAttachNotice}</span>
+          <button
+            type="button"
+            onclick={() => (callerAttachNotice = null)}
+            class="text-muted-theme hover:text-primary-theme cursor-pointer shrink-0"
+            aria-label="Dismiss caller attach status"
+          >
+            <X size={11} />
+          </button>
+        </div>
+      {/if}
       <!-- Compact Workspace Sub-Header & Action Icons -->
       <div class="h-8 min-h-8 px-2.5 bg-sidebar border-b border-subtle/60 flex items-center justify-between gap-1.5 relative z-20">
         <div class="flex items-center gap-1.5 min-w-0">
@@ -895,8 +1005,8 @@
         </div>
       </div>
 
-      <!-- Search / Filter Bar (Explicit Enter Submission, Files Only or path/file) -->
-      <div class="px-2 py-1.5 bg-sidebar border-b border-subtle">
+      <!-- Search / Filter Bar (Files, Text/Ripgrep, or AST Pattern) -->
+      <div class="px-2 py-1.5 bg-sidebar border-b border-subtle space-y-1">
         <div class="relative flex items-center">
           <Search size={12} class="absolute left-2 text-muted-theme pointer-events-none" />
           <input
@@ -912,8 +1022,12 @@
                 clearSearch();
               }
             }}
-            placeholder="Filter files (Enter)..."
-            class="w-full pl-7 pr-12 py-1 text-xs bg-surface text-primary-theme placeholder:text-muted-theme rounded border border-theme-default focus:border-accent-theme focus:outline-none transition-colors"
+            placeholder={searchMode === "files"
+              ? "Filter files (Enter)..."
+              : searchMode === "text"
+                ? "Search code text via rg (Enter)..."
+                : "AST pattern e.g. console.log($A) (Enter)..."}
+            class="w-full pl-7 pr-12 py-1 text-xs bg-surface text-primary-theme placeholder:text-muted-theme rounded border border-theme-default focus:border-accent-theme focus:outline-none transition-colors {searchMode === 'ast' ? 'font-mono text-[11px]' : ''}"
           />
           <div class="absolute right-1.5 flex items-center gap-0.5">
             {#if searchQuery}
@@ -931,7 +1045,7 @@
               onclick={handleSearchSubmit}
               disabled={!searchQuery.trim() || isSearching}
               class="p-0.5 text-muted-theme hover:text-accent-theme disabled:opacity-40 cursor-pointer"
-              title="Search files (Enter)"
+              title="Submit search (Enter)"
               aria-label="Submit search"
             >
               {#if isSearching}
@@ -941,6 +1055,35 @@
               {/if}
             </button>
           </div>
+        </div>
+        <div class="flex items-center justify-between gap-1 text-[10px]">
+          <div class="flex items-center gap-1">
+            {#each [
+              { id: "files", label: "Files" },
+              { id: "text", label: "Text (rg)" },
+              { id: "ast", label: "AST" },
+            ] as tab (tab.id)}
+              <button
+                type="button"
+                onclick={() => {
+                  searchMode = tab.id as "files" | "text" | "ast";
+                  if (activeSearch) handleSearchSubmit();
+                }}
+                class="px-1.5 py-0.5 rounded border transition-colors cursor-pointer {searchMode === tab.id ? 'bg-accent-subtle text-accent-theme border-accent-theme/35 font-semibold' : 'bg-surface text-muted-theme border-transparent hover:text-primary-theme'}"
+              >
+                {tab.label}
+              </button>
+            {/each}
+          </div>
+          {#if searchMode === "ast"}
+            <input
+              type="text"
+              bind:value={astLangFilter}
+              placeholder="lang (ts, rs...)"
+              class="w-20 px-1.5 py-0.5 rounded bg-surface border border-subtle text-[10px] font-mono text-primary-theme focus:outline-none focus:border-accent-theme"
+              title="Optional ast-grep language (e.g. rs, ts, py, cs)"
+            />
+          {/if}
         </div>
       </div>
 
@@ -991,10 +1134,30 @@
             <div class="flex items-center gap-1.5 truncate">
               <Search size={12} class="text-accent-theme shrink-0" />
               <span class="truncate">"{activeSearch}"</span>
+              {#if searchMode !== "files" && codeSearchEngine}
+                {#if !codeSearchToolInstalled}
+                  <button
+                    type="button"
+                    onclick={() => modalManager.openWithTab("cli-setup", "tools")}
+                    class="text-[9px] font-mono px-1 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 cursor-pointer"
+                    title="Install optional scanner in CLI Setup -> Power Tools"
+                  >
+                    {codeSearchEngine} · install
+                  </button>
+                {:else}
+                  <span class="text-[9px] font-mono px-1 rounded bg-surface-elevated text-muted-theme border border-subtle">
+                    {codeSearchEngine}
+                  </span>
+                {/if}
+              {/if}
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
               <span class="text-[10px] text-muted-theme font-mono">
-                {visibleSearchResults.length} match{visibleSearchResults.length === 1 ? "" : "es"}
+                {#if searchMode === "files"}
+                  {visibleSearchResults.length} match{visibleSearchResults.length === 1 ? "" : "es"}
+                {:else}
+                  {codeSearchMatches.length} hit{codeSearchMatches.length === 1 ? "" : "s"}
+                {/if}
               </span>
               <button
                 type="button"
@@ -1009,8 +1172,76 @@
           {#if isSearching}
             <div class="p-8 text-center text-muted-theme text-xs flex flex-col items-center justify-center gap-2">
               <RotateCw size={18} class="animate-spin text-accent-theme" />
-              <span>Searching files...</span>
+              <span>{searchMode === "files" ? "Searching files..." : searchMode === "text" ? "Searching code..." : "Scanning AST..."}</span>
             </div>
+          {:else if searchMode !== "files"}
+            {#if codeSearchNotice}
+              <div class="m-2.5 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-300 leading-relaxed space-y-1.5">
+                <div>{codeSearchNotice}</div>
+                {#if !codeSearchToolInstalled}
+                  <button
+                    type="button"
+                    onclick={() => modalManager.openWithTab("cli-setup", "tools")}
+                    class="text-[11px] font-medium text-accent-theme hover:underline cursor-pointer"
+                  >
+                    Open Power Tools Tab →
+                  </button>
+                {/if}
+              </div>
+            {/if}
+            {#if codeSearchMatches.length === 0}
+              <div class="p-6 text-center text-muted-theme text-xs flex flex-col items-center gap-2">
+                <Search size={22} class="opacity-40 text-muted-theme" />
+                <span>No {searchMode === "ast" ? "AST pattern" : "content"} matches for "{activeSearch}"</span>
+                <button
+                  type="button"
+                  onclick={clearSearch}
+                  class="text-accent-theme hover:underline cursor-pointer text-xs"
+                >
+                  Clear search filter
+                </button>
+              </div>
+            {:else}
+              <div class="py-1 divide-y divide-subtle/40">
+                {#each codeSearchMatches as hit, idx (`${hit.file}:${hit.line}:${idx}`)}
+                  <div class="px-2.5 py-1.5 hover:bg-surface-hover/60 group space-y-0.5">
+                    <div class="flex items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onclick={() => handleOpenFile(hit.file)}
+                        class="text-[11px] font-medium text-accent-theme hover:underline truncate text-left cursor-pointer"
+                        title={`Open ${hit.file}:${hit.line}`}
+                      >
+                        {hit.file}<span class="font-mono text-muted-theme">:{hit.line}</span>
+                      </button>
+                      <div class="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                        <button
+                          type="button"
+                          onclick={() => onAttachItem?.(hit.file, false, hit.file.split("/").pop())}
+                          class="p-0.5 text-accent-theme hover:text-accent-hover cursor-pointer"
+                          title="Attach file to chat"
+                          aria-label="Attach matched file"
+                        >
+                          <Paperclip size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => onInsertMention?.(`${hit.file}:${hit.line}`)}
+                          class="p-0.5 text-secondary-theme hover:text-primary-theme cursor-pointer"
+                          title="Mention file:line in chat"
+                          aria-label="Mention matched line"
+                        >
+                          <AtSign size={11} />
+                        </button>
+                      </div>
+                    </div>
+                    <div class="text-[10px] font-mono text-secondary-theme truncate" title={hit.snippet}>
+                      {hit.snippet}
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
           {:else if visibleSearchResults.length === 0}
             <div class="p-6 text-center text-muted-theme text-xs flex flex-col items-center gap-2">
               <Search size={22} class="opacity-40 text-muted-theme" />
@@ -1161,6 +1392,7 @@
   gitItem={contextGitItem}
   onClose={() => (contextMenu = null)}
   onAttach={handleAttachNode}
+  onAttachWithCallers={handleAttachWithCallers}
   onMention={handleInsertMention}
   onOpenFile={handleOpenFile}
   onOpenWithNotepad={(path) => handleOpenFile(path, undefined, { forceNotepad: true })}

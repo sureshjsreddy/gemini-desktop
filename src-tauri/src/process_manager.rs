@@ -177,6 +177,34 @@ pub struct ProcessSupervisor {
     job_handle: Option<HANDLE>,
 }
 
+#[derive(Clone, Copy)]
+pub struct JobAssigner {
+    #[cfg(target_os = "windows")]
+    job_handle: Option<HANDLE>,
+}
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for JobAssigner {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for JobAssigner {}
+
+impl JobAssigner {
+    /// Attaches a spawned child process to the shared Windows Job Object when active.
+    pub fn assign_child(&self, child: &Child) {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(job) = self.job_handle {
+                let process_handle = child.as_raw_handle();
+                unsafe {
+                    AssignProcessToJobObject(job, process_handle as _);
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = child;
+    }
+}
+
 #[cfg(target_os = "windows")]
 unsafe impl Send for ProcessSupervisor {}
 #[cfg(target_os = "windows")]
@@ -392,6 +420,19 @@ impl ProcessSupervisor {
         cmd
     }
 
+    /// Returns a lightweight `Copy` handle wrapper for assigning children inside blocking tasks.
+    pub fn job_assigner(&self) -> JobAssigner {
+        JobAssigner {
+            #[cfg(target_os = "windows")]
+            job_handle: self.job_handle,
+        }
+    }
+
+    /// Attaches a spawned child process to the Windows Job Object when active.
+    pub fn assign_child(&self, child: &Child) {
+        self.job_assigner().assign_child(child);
+    }
+
     pub fn spawn_agent(
         &self,
         engine: &str,
@@ -446,15 +487,7 @@ impl ProcessSupervisor {
             .spawn()
             .map_err(|e| format!("Failed to spawn {} CLI ({}): {}", adapter.id(), path_str, e))?;
 
-        #[cfg(target_os = "windows")]
-        {
-            if let Some(job) = self.job_handle {
-                let process_handle = child.as_raw_handle();
-                unsafe {
-                    AssignProcessToJobObject(job, process_handle as _);
-                }
-            }
-        }
+        self.assign_child(&child);
 
         Ok(child)
     }

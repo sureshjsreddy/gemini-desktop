@@ -1057,7 +1057,7 @@ pub async fn list_agy_agents(workspace_path: Option<String>) -> Result<Vec<AgyAg
     .map_err(|e| e.to_string())?
 }
 
-fn is_safe_agent_identifier(name: &str) -> bool {
+pub(crate) fn is_safe_agent_identifier(name: &str) -> bool {
     let trimmed = name.trim();
     !trimmed.is_empty()
         && trimmed.len() <= 64
@@ -2454,6 +2454,542 @@ fn dirs_fallback_attachments() -> Result<PathBuf, String> {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftWorkspaceInstructionsResult {
+    pub content: String,
+    pub source: String,
+    pub duration_ms: u64,
+    pub engine: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AkboImpactFilesResult {
+    pub target_file: String,
+    pub related_files: Vec<String>,
+    pub akbo_available: bool,
+    pub source: String,
+}
+
+pub fn strip_markdown_outer_fence(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("```") {
+        return trimmed.to_string();
+    }
+    let Some(first_nl) = trimmed.find('\n') else {
+        return trimmed.to_string();
+    };
+    let header = trimmed[3..first_nl].trim().to_ascii_lowercase();
+    if !matches!(header.as_str(), "" | "markdown" | "md" | "txt" | "text") {
+        return trimmed.to_string();
+    }
+    let rest = &trimmed[first_nl + 1..];
+    if let Some(last_fence) = rest.rfind("\n```") {
+        let trailing = rest[last_fence + 4..].trim();
+        if trailing.is_empty() {
+            return rest[..last_fence].trim().to_string();
+        }
+    } else if rest.trim_end().ends_with("```") {
+        let without_end = rest.trim_end();
+        return without_end[..without_end.len() - 3].trim().to_string();
+    }
+    trimmed.to_string()
+}
+
+pub fn normalize_workspace_rel_path(ws_root: &Path, input_path: &str) -> Result<String, String> {
+    let trimmed = input_path.trim();
+    if trimmed.is_empty()
+        || is_unsafe_windows_unc_or_device_path(trimmed)
+        || has_unsafe_windows_path_segment(trimmed)
+    {
+        return Err("Invalid file path.".to_string());
+    }
+    let candidate = Path::new(trimmed);
+    let rel_buf = if candidate.is_absolute() {
+        candidate
+            .strip_prefix(ws_root)
+            .map_err(|_| "Target file must reside inside the workspace root.".to_string())?
+            .to_path_buf()
+    } else {
+        candidate.to_path_buf()
+    };
+    let normalized = rel_buf
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string();
+    if normalized.split('/').any(|seg| seg == "..") || normalized.is_empty() {
+        return Err("Path traversal segments are not allowed.".to_string());
+    }
+    Ok(normalized)
+}
+
+pub fn extract_akbo_context_related_files(
+    json_val: &serde_json::Value,
+    target_rel: &str,
+    ws_root: &Path,
+    limit: usize,
+) -> Vec<String> {
+    let normalized_target = target_rel.replace('\\', "/").trim_start_matches("./").to_string();
+    let target_lower = normalized_target.to_ascii_lowercase();
+    let mut related = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let mut push_candidate = |raw_file: &str| {
+        if related.len() >= limit {
+            return;
+        }
+        let clean = raw_file.trim().replace('\\', "/").trim_start_matches("./").to_string();
+        if clean.is_empty() || clean.starts_with("knowledge/") || clean.contains("..") {
+            return;
+        }
+        let lower = clean.to_ascii_lowercase();
+        if lower == target_lower || !seen.insert(lower) {
+            return;
+        }
+        if ws_root.join(&clean).is_file() {
+            related.push(clean);
+        }
+    };
+
+    if let Some(nodes) = json_val.get("nodes").and_then(|v| v.as_array()) {
+        for node in nodes {
+            if let Some(file_str) = node.get("file").and_then(|v| v.as_str()) {
+                push_candidate(file_str);
+            }
+        }
+    }
+    if let Some(callers) = json_val.get("directCallers").and_then(|v| v.as_array()) {
+        for entry in callers {
+            if let Some(s) = entry.as_str() {
+                if let Some((file_part, _sym)) = s.split_once('#') {
+                    push_candidate(file_part);
+                }
+            }
+        }
+    }
+    related
+}
+
+#[tauri::command]
+pub async fn draft_workspace_instructions(
+    state: tauri::State<'_, crate::AppState>,
+    workspace_path: String,
+    focus_hint: Option<String>,
+) -> Result<DraftWorkspaceInstructionsResult, String> {
+    let trimmed_ws = workspace_path.trim().to_string();
+    let cfg = crate::commands::headless_ai::prepare_headless_run_config(
+        &state.db,
+        Some("fast"),
+        None,
+    )?;
+    let job_assigner = state.supervisor.job_assigner();
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let validation = validate_workspace_path(trimmed_ws.clone())?;
+        if !validation.is_valid {
+            return Err(validation
+                .error_message
+                .unwrap_or_else(|| "Workspace directory is invalid or restricted.".to_string()));
+        }
+        let ws_path = PathBuf::from(&trimmed_ws);
+        let (digest_text, source) = match crate::commands::headless_ai::resolve_user_home_dir() {
+            Ok(home_dir) => match crate::commands::headless_ai::collect_akbo_harvest_digest(
+                Some(job_assigner),
+                &ws_path,
+                &home_dir,
+                focus_hint.as_deref(),
+            ) {
+                Ok(h) => (h.digest_text, format!("akbo-{}", h.akbo_source)),
+                Err(_) => (
+                    crate::commands::headless_ai::build_lightweight_workspace_digest(
+                        &ws_path,
+                        focus_hint.as_deref(),
+                    ),
+                    "lightweight".to_string(),
+                ),
+            },
+            Err(_) => (
+                crate::commands::headless_ai::build_lightweight_workspace_digest(
+                    &ws_path,
+                    focus_hint.as_deref(),
+                ),
+                "lightweight".to_string(),
+            ),
+        };
+
+        let focus_line = focus_hint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("Primary user focus: {}\n\n", s))
+            .unwrap_or_default();
+
+        let prompt = format!(
+            "Generate concise, high-signal AI coding instructions (suitable for AGENTS.md or workspace custom system instructions) for the repository below in a single turn without invoking any tools.\n\n\
+            {}Workspace Architectural Digest:\n{}\n\n\
+            Requirements:\n\
+            - Maximum 45 lines of clean Markdown.\n\
+            - Cover ONLY facts grounded in the digest above (do NOT invent scripts, frameworks, or file paths).\n\
+            - Include concise sections: `## Stack & Layout`, `## Build & Verification`, `## Core Guardrails`, `## Scope & Ignore Rules`.\n\
+            - Output ONLY the Markdown content (no preamble or conversational filler).",
+            focus_line, digest_text
+        );
+
+        let out = crate::commands::headless_ai::execute_single_turn_headless_prompt(
+            cfg,
+            Some(job_assigner),
+            &ws_path,
+            &prompt,
+            std::time::Duration::from_secs(75),
+        )?;
+        let raw_text = crate::commands::headless_ai::unwrap_headless_response_text(&out.exec)?;
+        let content = strip_markdown_outer_fence(&raw_text);
+        if content.trim().is_empty() {
+            return Err("AI returned empty workspace instructions.".to_string());
+        }
+
+        Ok(DraftWorkspaceInstructionsResult {
+            content,
+            source,
+            duration_ms: started.elapsed().as_millis() as u64,
+            engine: out.engine_id,
+            model: out.model_used,
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed to draft workspace instructions: {}", e))?
+}
+
+#[tauri::command]
+pub async fn write_workspace_agents_md(
+    workspace_path: String,
+    content: String,
+    filename: Option<String>,
+    overwrite: Option<bool>,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let trimmed_ws = workspace_path.trim().to_string();
+        let validation = validate_workspace_path(trimmed_ws.clone())?;
+        if !validation.is_valid {
+            return Err(validation
+                .error_message
+                .unwrap_or_else(|| "Workspace directory is invalid or restricted.".to_string()));
+        }
+        let target_name = filename
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("AGENTS.md");
+        if target_name != "AGENTS.md" && target_name != "GEMINI.md" {
+            return Err("Only AGENTS.md or GEMINI.md can be saved at workspace root.".to_string());
+        }
+        let trimmed_body = content.trim();
+        if trimmed_body.is_empty() {
+            return Err("Instructions content is empty.".to_string());
+        }
+        let target_path = PathBuf::from(&trimmed_ws).join(target_name);
+        if target_path.exists() && overwrite != Some(true) {
+            return Err(format!("{} already exists in workspace.", target_name));
+        }
+        let normalized_body = format!("{}\n", trimmed_body);
+        std::fs::write(&target_path, normalized_body)
+            .map_err(|e| format!("Failed to write {}: {}", target_name, e))?;
+        Ok(target_path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Failed to write workspace instructions: {}", e))?
+}
+
+#[tauri::command]
+pub async fn get_akbo_impacted_files(
+    state: tauri::State<'_, crate::AppState>,
+    workspace_path: String,
+    file_path: String,
+) -> Result<AkboImpactFilesResult, String> {
+    let job_assigner = state.supervisor.job_assigner();
+    tokio::task::spawn_blocking(move || {
+        let trimmed_ws = workspace_path.trim().to_string();
+        let ws_path = PathBuf::from(&trimmed_ws);
+        if !ws_path.is_dir() {
+            return Err(format!("Workspace directory does not exist: {}", workspace_path));
+        }
+        let rel_file = normalize_workspace_rel_path(&ws_path, &file_path)?;
+
+        let Ok(runner) = crate::commands::headless_ai::resolve_akbo_runner() else {
+            return Ok(AkboImpactFilesResult {
+                target_file: rel_file,
+                related_files: Vec::new(),
+                akbo_available: false,
+                source: "none".to_string(),
+            });
+        };
+
+        let mut related_files = Vec::new();
+        let mut source = "akbo-context".to_string();
+
+        let cmd = runner.build_command(
+            &["context", &rel_file, "--scope", "symbol", "--depth", "1", "-j"],
+            &ws_path,
+        );
+        if let Ok(exec) = crate::commands::headless_ai::run_command_supervised(
+            Some(job_assigner),
+            cmd,
+            None,
+            std::time::Duration::from_secs(20),
+            "akbo context",
+        ) {
+            if let Some(val) =
+                crate::commands::headless_ai::extract_json_value_from_text(&exec.stdout)
+            {
+                related_files = extract_akbo_context_related_files(&val, &rel_file, &ws_path, 5);
+            }
+        }
+
+        if related_files.is_empty() {
+            let impact_cmd = runner.build_command(
+                &["impact", &rel_file, "--depth", "1", "-j"],
+                &ws_path,
+            );
+            if let Ok(exec) = crate::commands::headless_ai::run_command_supervised(
+                Some(job_assigner),
+                impact_cmd,
+                None,
+                std::time::Duration::from_secs(20),
+                "akbo impact",
+            ) {
+                if let Some(val) =
+                    crate::commands::headless_ai::extract_json_value_from_text(&exec.stdout)
+                {
+                    let extra =
+                        extract_akbo_context_related_files(&val, &rel_file, &ws_path, 5);
+                    if !extra.is_empty() {
+                        related_files = extra;
+                        source = "akbo-impact".to_string();
+                    }
+                }
+            }
+        }
+
+        Ok(AkboImpactFilesResult {
+            target_file: rel_file,
+            related_files,
+            akbo_available: true,
+            source,
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed to resolve AKBO impacted files: {}", e))?
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedSkillResult {
+    pub skill_name: String,
+    pub skill_markdown: String,
+    pub source: String,
+    pub duration_ms: u64,
+    pub engine: String,
+    pub model: String,
+}
+
+pub fn sanitize_skill_identifier(raw: &str, fallback_from_goal: &str) -> String {
+    let source = if raw.trim().is_empty() {
+        fallback_from_goal
+    } else {
+        raw
+    };
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in source.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let clean = slug.trim_matches('-').to_string();
+    if is_safe_agent_identifier(&clean) {
+        clean
+    } else {
+        "workspace-workflow".to_string()
+    }
+}
+
+pub fn save_workspace_skill_internal(
+    workspace_path: Option<&str>,
+    skill_name: &str,
+    skill_markdown: &str,
+    scope: &str,
+    overwrite: bool,
+    home_dir_override: Option<&Path>,
+) -> Result<String, String> {
+    let clean_name = skill_name.trim().to_string();
+    if !is_safe_agent_identifier(&clean_name) {
+        return Err("Invalid skill name; use lowercase alphanumeric segments separated by hyphens or underscores.".to_string());
+    }
+    let clean_body = skill_markdown.trim();
+    if clean_body.is_empty() {
+        return Err("Skill markdown content cannot be empty.".to_string());
+    }
+
+    let target_dir = if scope.eq_ignore_ascii_case("global") {
+        let home = home_dir_override
+            .map(Path::to_path_buf)
+            .or_else(|| crate::commands::headless_ai::resolve_user_home_dir().ok())
+            .ok_or_else(|| "Could not determine user home directory.".to_string())?;
+        home.join(".gemini").join("config").join("skills").join(&clean_name)
+    } else {
+        let ws_raw = workspace_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Workspace path is required for workspace-scoped skills.".to_string())?;
+        let validation = validate_workspace_path(ws_raw.to_string())?;
+        if !validation.is_valid {
+            return Err(validation
+                .error_message
+                .unwrap_or_else(|| "Workspace directory is invalid or restricted.".to_string()));
+        }
+        PathBuf::from(ws_raw).join(".agents").join("skills").join(&clean_name)
+    };
+
+    let skill_file = target_dir.join("SKILL.md");
+    if skill_file.exists() && !overwrite {
+        return Err(format!("Skill '{}' already exists at {}.", clean_name, skill_file.to_string_lossy()));
+    }
+    std::fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("Failed to create skill directory: {}", e))?;
+    std::fs::write(&skill_file, format!("{}\n", clean_body))
+        .map_err(|e| format!("Failed to write SKILL.md: {}", e))?;
+    Ok(skill_file.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn generate_workspace_skill(
+    state: tauri::State<'_, crate::AppState>,
+    workspace_path: String,
+    goal: String,
+    skill_name: Option<String>,
+) -> Result<GeneratedSkillResult, String> {
+    let trimmed_goal = goal.trim().to_string();
+    if trimmed_goal.is_empty() {
+        return Err("Please describe the workflow or skill goal.".to_string());
+    }
+    let cfg = crate::commands::headless_ai::prepare_headless_run_config(
+        &state.db,
+        Some("fast"),
+        None,
+    )?;
+    let job_assigner = state.supervisor.job_assigner();
+    let trimmed_ws = workspace_path.trim().to_string();
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let validation = validate_workspace_path(trimmed_ws.clone())?;
+        if !validation.is_valid {
+            return Err(validation
+                .error_message
+                .unwrap_or_else(|| "Workspace directory is invalid or restricted.".to_string()));
+        }
+        let ws_path = PathBuf::from(&trimmed_ws);
+        let safe_name = sanitize_skill_identifier(
+            skill_name.as_deref().unwrap_or(""),
+            &trimmed_goal,
+        );
+
+        let (digest_text, source) = match crate::commands::headless_ai::resolve_user_home_dir() {
+            Ok(home_dir) => match crate::commands::headless_ai::collect_akbo_harvest_digest(
+                Some(job_assigner),
+                &ws_path,
+                &home_dir,
+                Some(&trimmed_goal),
+            ) {
+                Ok(h) => (h.digest_text, format!("akbo-{}", h.akbo_source)),
+                Err(_) => (
+                    crate::commands::headless_ai::build_lightweight_workspace_digest(
+                        &ws_path,
+                        Some(&trimmed_goal),
+                    ),
+                    "lightweight".to_string(),
+                ),
+            },
+            Err(_) => (
+                crate::commands::headless_ai::build_lightweight_workspace_digest(
+                    &ws_path,
+                    Some(&trimmed_goal),
+                ),
+                "lightweight".to_string(),
+            ),
+        };
+
+        let prompt = format!(
+            "Create a focused Antigravity `SKILL.md` file in a single turn without running tools.\n\n\
+            Target skill identifier: `{}`\n\
+            Requested workflow / capability: {}\n\n\
+            Workspace Context Digest:\n{}\n\n\
+            Output ONLY valid Markdown for `SKILL.md` starting cleanly with YAML frontmatter:\n\
+            ---\n\
+            name: {}\n\
+            description: <one crisp sentence explaining when to use this skill>\n\
+            ---\n\
+            Follow frontmatter with clear numbered steps, exact grounded commands/paths from the digest (never invented), and a short verification gate (<= 60 lines total).",
+            safe_name, trimmed_goal, digest_text, safe_name
+        );
+
+        let out = crate::commands::headless_ai::execute_single_turn_headless_prompt(
+            cfg,
+            Some(job_assigner),
+            &ws_path,
+            &prompt,
+            std::time::Duration::from_secs(75),
+        )?;
+        let raw_text = crate::commands::headless_ai::unwrap_headless_response_text(&out.exec)?;
+        let skill_markdown = strip_markdown_outer_fence(&raw_text);
+        if skill_markdown.trim().is_empty() {
+            return Err("AI returned empty skill markdown.".to_string());
+        }
+
+        Ok(GeneratedSkillResult {
+            skill_name: safe_name,
+            skill_markdown,
+            source,
+            duration_ms: started.elapsed().as_millis() as u64,
+            engine: out.engine_id,
+            model: out.model_used,
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed to generate workspace skill: {}", e))?
+}
+
+#[tauri::command]
+pub async fn save_workspace_skill(
+    workspace_path: Option<String>,
+    skill_name: String,
+    skill_markdown: String,
+    scope: String,
+    overwrite: Option<bool>,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        save_workspace_skill_internal(
+            workspace_path.as_deref(),
+            &skill_name,
+            &skill_markdown,
+            &scope,
+            overwrite == Some(true),
+            None,
+        )
+    })
+    .await
+    .map_err(|e| format!("Failed to save skill: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3159,5 +3695,117 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_strip_markdown_outer_fence_preserves_inner_code_blocks() {
+        let wrapped = "```markdown\n## Stack\n```bash\nnpm test\n```\n```";
+        let stripped = strip_markdown_outer_fence(wrapped);
+        assert!(stripped.starts_with("## Stack"));
+        assert!(stripped.contains("```bash\nnpm test\n```"));
+
+        let rs_only = "```rust\nfn main() {}\n```";
+        assert_eq!(strip_markdown_outer_fence(rs_only), rs_only);
+    }
+
+    #[test]
+    fn test_extract_akbo_context_related_files_filters_target_and_missing() {
+        let tmp = std::env::temp_dir().join(format!("gemini_akbo_ctx_{}", uuid::Uuid::new_v4()));
+        let src_dir = tmp.join("src");
+        let kb_dir = tmp.join("knowledge");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&kb_dir).unwrap();
+        std::fs::write(src_dir.join("target.rs"), "fn a() {}").unwrap();
+        std::fs::write(src_dir.join("caller.rs"), "fn b() {}").unwrap();
+        std::fs::write(kb_dir.join("ARCH.yaml"), "id: ARCH").unwrap();
+
+        let json = serde_json::json!({
+            "nodes": [
+                { "id": "a", "file": "src/target.rs" },
+                { "id": "b", "file": "src\\caller.rs" },
+                { "id": "c", "file": "src/missing.rs" },
+                { "id": "d", "file": "knowledge/ARCH.yaml" }
+            ]
+        });
+
+        let related = extract_akbo_context_related_files(&json, "src/target.rs", &tmp, 5);
+        assert_eq!(related, vec!["src/caller.rs".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_sanitize_and_save_workspace_skill_internal() {
+        assert_eq!(sanitize_skill_identifier("", "Run Rust & Svelte Release Gate!"), "run-rust-svelte-release-gate");
+        assert_eq!(sanitize_skill_identifier("  DB_Migration_Check ", "x"), "db-migration-check");
+
+        let tmp = std::env::temp_dir().join(format!("gemini_skill_save_{}", uuid::Uuid::new_v4()));
+        let ws = tmp.join("ws");
+        let home = tmp.join("home");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+
+        let ws_saved = save_workspace_skill_internal(
+            Some(&home.to_string_lossy()),
+            "release-gate",
+            "---\nname: release-gate\ndescription: Run tests\n---\n1. Run cargo test",
+            "global",
+            false,
+            Some(&home),
+        )
+        .unwrap();
+        assert!(PathBuf::from(&ws_saved).is_file());
+        assert!(home.join(".gemini").join("config").join("skills").join("release-gate").join("SKILL.md").is_file());
+
+        // Reject overwrite without flag
+        assert!(save_workspace_skill_internal(
+            Some(&home.to_string_lossy()),
+            "release-gate",
+            "updated",
+            "global",
+            false,
+            Some(&home),
+        )
+        .is_err());
+
+        // Reject EDR-monitored %TEMP% workspace path
+        assert!(save_workspace_skill_internal(
+            Some(&ws.to_string_lossy()),
+            "release-gate",
+            "updated",
+            "workspace",
+            false,
+            Some(&home),
+        )
+        .is_err());
+
+        // Reject unsafe name
+        assert!(save_workspace_skill_internal(
+            Some(&home.to_string_lossy()),
+            "../evil",
+            "bad",
+            "global",
+            true,
+            Some(&home),
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_normalize_workspace_rel_path_enforces_containment() {
+        let ws = Path::new("C:\\repos\\demo");
+        assert_eq!(
+            normalize_workspace_rel_path(ws, "src\\lib\\mod.rs").unwrap(),
+            "src/lib/mod.rs"
+        );
+        assert_eq!(
+            normalize_workspace_rel_path(ws, "C:\\repos\\demo\\src\\main.ts").unwrap(),
+            "src/main.ts"
+        );
+        assert!(normalize_workspace_rel_path(ws, "../secret.txt").is_err());
+        assert!(normalize_workspace_rel_path(ws, "C:\\other\\file.txt").is_err());
+        assert!(normalize_workspace_rel_path(ws, "src\\file.txt:ads").is_err());
     }
 }

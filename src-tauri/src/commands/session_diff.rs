@@ -941,6 +941,128 @@ pub fn clear_session_snapshots(session_id: String) -> Result<(), String> {
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionChangeDigestItem {
+    #[serde(alias = "file_path")]
+    pub file_path: String,
+    pub status: String,
+    pub additions: usize,
+    pub deletions: usize,
+    #[serde(alias = "diff_text", default)]
+    pub diff_excerpt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHandoffSummaryResult {
+    pub summary_markdown: String,
+    pub files_count: usize,
+    pub duration_ms: u64,
+    pub engine: String,
+    pub model: String,
+}
+
+use crate::commands::headless_ai::truncate_with_notice;
+
+pub fn build_session_handoff_prompt(
+    changes: &[SessionChangeDigestItem],
+    context_hint: Option<&str>,
+) -> String {
+    let mut digest = String::new();
+    let per_file_cap = if changes.len() <= 4 { 2_200 } else { 800 };
+    for (idx, item) in changes.iter().take(20).enumerate() {
+        digest.push_str(&format!(
+            "{}. [{}] {} (+{} / -{})\n",
+            idx + 1,
+            item.status.to_uppercase(),
+            item.file_path,
+            item.additions,
+            item.deletions
+        ));
+        if let Some(excerpt) = item.diff_excerpt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            digest.push_str("```diff\n");
+            digest.push_str(&truncate_with_notice(excerpt, per_file_cap, "\n... [truncated]"));
+            digest.push_str("\n```\n");
+        }
+        if digest.chars().count() >= 12_000 {
+            break;
+        }
+    }
+    if changes.len() > 20 {
+        digest.push_str(&format!("...and {} additional file(s).\n", changes.len() - 20));
+    }
+
+    let hint_section = context_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("Optional Context / Goal: {}\n\n", s))
+        .unwrap_or_default();
+
+    format!(
+        "Draft a crisp PR description / developer handoff note in a single turn without running any tools, based ONLY on the file changes below.\n\n\
+        {}Changed Files ({}):\n{}\n\
+        Output Markdown with ONLY these sections:\n\
+        ### Summary\n(2-3 concise bullets of what changed and why)\n\
+        ### Key File Changes\n(compact bullet list mapping modified files to behavior changes)\n\
+        ### Verification / Follow-up\n(short checklist of tests or manual checks appropriate for these changes)\n\n\
+        Rules: never claim tests were run unless shown; never invent files not listed above.",
+        hint_section,
+        changes.len(),
+        truncate_with_notice(&digest, 12_500, "\n... [truncated]")
+    )
+}
+
+#[tauri::command]
+pub async fn summarize_session_changes(
+    state: State<'_, AppState>,
+    workspace_path: Option<String>,
+    changes: Vec<SessionChangeDigestItem>,
+    context_hint: Option<String>,
+) -> Result<SessionHandoffSummaryResult, String> {
+    if changes.is_empty() {
+        return Err("No file changes available to summarize.".to_string());
+    }
+    let cfg = crate::commands::headless_ai::prepare_headless_run_config(
+        &state.db,
+        Some("fast"),
+        None,
+    )?;
+    let job_assigner = state.supervisor.job_assigner();
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let exec_dir = workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(crate::process_manager::ProcessSupervisor::fallback_safe_dir);
+
+        let files_count = changes.len();
+        let prompt = build_session_handoff_prompt(&changes, context_hint.as_deref());
+        let out = crate::commands::headless_ai::execute_single_turn_headless_prompt(
+            cfg,
+            Some(job_assigner),
+            &exec_dir,
+            &prompt,
+            std::time::Duration::from_secs(60),
+        )?;
+        let summary_markdown =
+            crate::commands::headless_ai::unwrap_headless_response_text(&out.exec)?;
+
+        Ok(SessionHandoffSummaryResult {
+            summary_markdown,
+            files_count,
+            duration_ms: started.elapsed().as_millis() as u64,
+            engine: out.engine_id,
+            model: out.model_used,
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed to summarize session changes: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1402,5 +1524,20 @@ mod tests {
         let manifest = load_manifest(&session_dir);
         assert_eq!(manifest.files.len(), file_count);
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_build_session_handoff_prompt_formats_digest() {
+        let items = vec![SessionChangeDigestItem {
+            file_path: "src/main.rs".to_string(),
+            status: "modified".to_string(),
+            additions: 10,
+            deletions: 2,
+            diff_excerpt: Some("+println!(\"hi\");".to_string()),
+        }];
+        let prompt = build_session_handoff_prompt(&items, Some("Add greeting log"));
+        assert!(prompt.contains("Add greeting log"));
+        assert!(prompt.contains("[MODIFIED] src/main.rs (+10 / -2)"));
+        assert!(prompt.contains("println!"));
     }
 }

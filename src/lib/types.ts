@@ -737,6 +737,9 @@ export interface AkboCliInstallStatus {
   localVersion?: string | null;
   globalAkboAvailable: boolean;
   pluginDir: string;
+  standaloneInstalled?: boolean;
+  standaloneVersion?: string | null;
+  standaloneDir?: string;
 }
 
 export interface McpRuntimeDiagnostics {
@@ -798,6 +801,50 @@ export interface AgyConversationOpResult {
   success: boolean;
   message: string;
   output: string;
+}
+
+export type {
+  AgentSaveScope,
+  SuggestedAgentDraft,
+  SuggestWorkspaceAgentsResult,
+} from "./utils/agentSuggestions";
+
+export interface PowerToolStatus {
+  id: string;
+  displayName: string;
+  binaryName: string;
+  description: string;
+  installed: boolean;
+  source: string;
+  binaryPath?: string | null;
+  version?: string | null;
+  wingetId: string;
+  githubRepo: string;
+  manualInstallCommand: string;
+  updateAvailable?: boolean;
+  pinnedVersion?: string | null;
+}
+
+export interface PowerToolInstallResult {
+  success: boolean;
+  toolId: string;
+  method: string;
+  message: string;
+  status: PowerToolStatus;
+}
+
+export interface SecretFinding {
+  file: string;
+  line: number;
+  ruleId: string;
+  matchPreview: string;
+  engine: string;
+}
+
+export interface SecretScanReport {
+  findings: SecretFinding[];
+  scannerUsed: string;
+  scannedFiles: number;
 }
 
 export interface AgyAgentPersona {
@@ -864,6 +911,125 @@ export interface GeminiRuntimeInsights {
   themeJson: ThemeJsonInfo;
   policyWarnings: PolicyRuleWarning[];
   policyFilesScanned: number;
+}
+
+export interface GitPreflightAkboIssue {
+  file: string;
+  ruleId: string;
+  title: string;
+  severity: string;
+  matchedRule: string;
+}
+
+export interface GitPreflightReport {
+  passed: boolean;
+  scannerSecrets: string;
+  akboAvailable: boolean;
+  akboCheckedFiles: number;
+  secretFindings: SecretFinding[];
+  akboViolations: GitPreflightAkboIssue[];
+  summary: string;
+}
+
+export interface GitDiffReviewReport {
+  reviewMarkdown: string;
+  filesReviewed: string[];
+  usedAkboInvariants: boolean;
+  durationMs: number;
+  engine: string;
+  model: string;
+}
+
+export interface DraftWorkspaceInstructionsResult {
+  content: string;
+  source: string;
+  durationMs: number;
+  engine: string;
+  model: string;
+}
+
+export interface AkboImpactFilesResult {
+  targetFile: string;
+  relatedFiles: string[];
+  akboAvailable: boolean;
+  source: string;
+}
+
+export interface AkboStagedProposal {
+  id: string;
+  targetUnitId: string;
+  domain: string;
+  action: string;
+  title: string;
+  proposedRule: string;
+  reason: string;
+  timestamp: string;
+  status: string;
+}
+
+export interface AkboStagedListResult {
+  akboAvailable: boolean;
+  proposals: AkboStagedProposal[];
+  workspacePath: string;
+}
+
+export interface QuickExplainResult {
+  explanationMarkdown: string;
+  usedAkboInvariants: boolean;
+  durationMs: number;
+  engine: string;
+  model: string;
+}
+
+export interface SessionHandoffSummaryResult {
+  summaryMarkdown: string;
+  filesCount: number;
+  durationMs: number;
+  engine: string;
+  model: string;
+}
+
+export interface GeneratedSkillResult {
+  skillName: string;
+  skillMarkdown: string;
+  source: string;
+  durationMs: number;
+  engine: string;
+  model: string;
+}
+
+export interface CodeSearchMatch {
+  file: string;
+  line: number;
+  column: number;
+  snippet: string;
+}
+
+export interface CodeSearchReport {
+  engine: string;
+  matches: CodeSearchMatch[];
+  truncated: boolean;
+  toolInstalled: boolean;
+  message?: string | null;
+}
+
+export interface OsvVulnerabilityItem {
+  packageName: string;
+  installedVersion: string;
+  fixedVersion: string;
+  vulnId: string;
+  severity: string;
+  summary: string;
+  sourcePath: string;
+}
+
+export interface OsvAuditReport {
+  toolInstalled: boolean;
+  findings: OsvVulnerabilityItem[];
+  message: string;
+  aiUpgradePlan?: string | null;
+  engine?: string | null;
+  model?: string | null;
 }
 
 

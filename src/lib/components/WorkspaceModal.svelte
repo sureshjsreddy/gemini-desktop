@@ -6,7 +6,10 @@
     WorkspaceContextProbe,
     AgyAgentPersona,
     GeminiSandboxReadiness,
+    DraftWorkspaceInstructionsResult,
+    OsvAuditReport,
   } from "$lib/types";
+  import { renderMarkdown } from "$lib/markdown";
   import { modalManager } from "$lib/modal.svelte";
   import {
     X,
@@ -158,6 +161,13 @@
   let sandboxReadiness = $state<GeminiSandboxReadiness | null>(null);
   let isWritingSandboxDockerfile = $state(false);
   let sandboxDockerfileNotice = $state<{ type: "success" | "error"; text: string } | null>(null);
+  let draftFocusHint = $state("");
+  let isDraftingInstructions = $state(false);
+  let isSavingAgentsMd = $state(false);
+  let instructionsFeedback = $state<{ type: "success" | "error"; text: string } | null>(null);
+  let isAuditingDependencies = $state(false);
+  let osvAuditReport = $state<OsvAuditReport | null>(null);
+  let osvAuditError = $state<string | null>(null);
 
   async function loadGeminiSandboxReadiness(wsPath?: string) {
     const clean = (wsPath || "").trim();
@@ -198,6 +208,112 @@
       };
     } finally {
       isWritingSandboxDockerfile = false;
+    }
+  }
+
+  async function handleDraftWorkspaceInstructions() {
+    const cleanPath = (editingWorkspace.path || "").trim();
+    if (!cleanPath || isDraftingInstructions) return;
+    if ((editingWorkspace.system_prompt || "").trim().length > 0) {
+      const confirmed = await dialogManager.confirm(
+        "Replace current Custom System Instructions with an AI-generated workspace draft?",
+        {
+          title: "Replace System Instructions?",
+          confirmText: "Generate & Replace",
+        }
+      );
+      if (!confirmed) return;
+    }
+    isDraftingInstructions = true;
+    instructionsFeedback = null;
+    try {
+      const res = await invoke<DraftWorkspaceInstructionsResult>("draft_workspace_instructions", {
+        workspacePath: cleanPath,
+        focusHint: draftFocusHint.trim() || null,
+      });
+      editingWorkspace.system_prompt = res.content;
+      instructionsFeedback = {
+        type: "success",
+        text: `Drafted via ${res.engine} (${res.model}, source: ${res.source}) in ${(res.durationMs / 1000).toFixed(1)}s. Review and Save Workspace or write to AGENTS.md.`,
+      };
+    } catch (e: any) {
+      instructionsFeedback = {
+        type: "error",
+        text: e?.toString() || "Failed to draft workspace instructions.",
+      };
+    } finally {
+      isDraftingInstructions = false;
+    }
+  }
+
+  async function handleSaveAgentsMd() {
+    const cleanPath = (editingWorkspace.path || "").trim();
+    const content = (editingWorkspace.system_prompt || "").trim();
+    if (!cleanPath || !content || isSavingAgentsMd) return;
+    isSavingAgentsMd = true;
+    instructionsFeedback = null;
+    try {
+      const savedPath = await invoke<string>("write_workspace_agents_md", {
+        workspacePath: cleanPath,
+        content,
+        filename: "AGENTS.md",
+        overwrite: false,
+      });
+      instructionsFeedback = {
+        type: "success",
+        text: `Saved instructions to ${savedPath}`,
+      };
+    } catch (e: any) {
+      const msg = e?.toString() || "Failed to save AGENTS.md";
+      if (msg.toLowerCase().includes("already exists")) {
+        const overwrite = await dialogManager.confirm(
+          "AGENTS.md already exists in this workspace. Overwrite it with the instructions above?",
+          {
+            title: "Overwrite AGENTS.md?",
+            confirmText: "Overwrite",
+          }
+        );
+        if (overwrite) {
+          try {
+            const savedPath = await invoke<string>("write_workspace_agents_md", {
+              workspacePath: cleanPath,
+              content,
+              filename: "AGENTS.md",
+              overwrite: true,
+            });
+            instructionsFeedback = {
+              type: "success",
+              text: `Updated ${savedPath}`,
+            };
+          } catch (err2: any) {
+            instructionsFeedback = {
+              type: "error",
+              text: err2?.toString() || "Failed to overwrite AGENTS.md",
+            };
+          }
+        }
+      } else {
+        instructionsFeedback = { type: "error", text: msg };
+      }
+    } finally {
+      isSavingAgentsMd = false;
+    }
+  }
+
+  async function handleRunOsvAudit(withAiPlan = false) {
+    const cleanPath = (editingWorkspace.path || "").trim();
+    if (!cleanPath || isAuditingDependencies) return;
+    isAuditingDependencies = true;
+    osvAuditError = null;
+    try {
+      osvAuditReport = await invoke<OsvAuditReport>("audit_workspace_dependencies", {
+        workspacePath: cleanPath,
+        withAiPlan,
+      });
+    } catch (e: any) {
+      osvAuditError = e?.toString() || "Dependency vulnerability audit failed.";
+    } finally {
+      isAuditingDependencies = false;
     }
   }
 
@@ -405,6 +521,9 @@
     lastSuggestedName = "";
     lastSyncedWorkspaceId = null;
     skillsSyncResult = null;
+    osvAuditReport = null;
+    osvAuditError = null;
+    instructionsFeedback = null;
     probePathNow(normalized.path);
   }
 
@@ -432,6 +551,9 @@
     lastSuggestedName = suggested;
     lastSyncedWorkspaceId = null;
     skillsSyncResult = null;
+    osvAuditReport = null;
+    osvAuditError = null;
+    instructionsFeedback = null;
     activeTab = "essentials";
     await probePathNow(defaultPath);
     setTimeout(() => {
@@ -452,6 +574,9 @@
     lastSuggestedName = "";
     lastSyncedWorkspaceId = null;
     skillsSyncResult = null;
+    osvAuditReport = null;
+    osvAuditError = null;
+    instructionsFeedback = null;
     activeTab = "essentials";
     probePathNow(cloned.path);
     setTimeout(() => {
@@ -1412,9 +1537,42 @@
               </div>
 
               <div>
-                <label for="ws-prompt" class="block text-primary-theme font-medium mb-1">
-                  Custom System Instructions (Optional)
-                </label>
+                <div class="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+                  <label for="ws-prompt" class="block text-primary-theme font-medium">
+                    Custom System Instructions (Optional)
+                  </label>
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onclick={handleDraftWorkspaceInstructions}
+                      disabled={isDraftingInstructions || !(editingWorkspace.path || "").trim()}
+                      class="flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md bg-accent-theme/12 text-accent-theme hover:bg-accent-theme/20 border border-accent-theme/25 transition-colors cursor-pointer disabled:opacity-45"
+                    >
+                      <Sparkles size={12} class={isDraftingInstructions ? "animate-spin" : ""} />
+                      <span>{isDraftingInstructions ? "Drafting..." : "Draft with AI"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onclick={handleSaveAgentsMd}
+                      disabled={isSavingAgentsMd || !(editingWorkspace.path || "").trim() || !(editingWorkspace.system_prompt || "").trim()}
+                      class="flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md bg-surface-elevated hover:bg-surface-hover text-primary-theme border border-theme-default transition-colors cursor-pointer disabled:opacity-45"
+                    >
+                      <FileText size={12} />
+                      <span>{isSavingAgentsMd ? "Saving..." : "Save to AGENTS.md"}</span>
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  bind:value={draftFocusHint}
+                  placeholder="Optional focus for AI draft (e.g. emphasize Rust error handling & PowerShell safety)"
+                  class="w-full mb-1.5 px-2.5 py-1 text-[11px] bg-app border border-theme-default rounded-md text-primary-theme focus:outline-none focus:border-accent-theme"
+                />
+                {#if instructionsFeedback}
+                  <div class="mb-1.5 px-2.5 py-1.5 rounded-md text-[11px] {instructionsFeedback.type === 'success' ? 'bg-emerald-500/12 text-emerald-400 border border-emerald-500/25' : 'bg-rose-500/12 text-rose-400 border border-rose-500/25'}">
+                    {instructionsFeedback.text}
+                  </div>
+                {/if}
                 <textarea
                   id="ws-prompt"
                   bind:value={editingWorkspace.system_prompt}
@@ -1498,6 +1656,99 @@
                   Switch active CLI engine to <strong>Antigravity CLI (agy)</strong> to sync <code class="font-mono">.gemini/skills/</code> into <code class="font-mono">.agents/skills/</code>.
                 </div>
               {/if}
+
+              <!-- Dependency Vulnerability Audit (OSV-Scanner + Optional 1-Turn Upgrade Plan) -->
+              <div class="p-4 bg-app border border-subtle rounded-xl space-y-2.5">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <div class="flex items-center gap-2">
+                    <Shield size={15} class="text-sky-400" />
+                    <span class="font-semibold text-primary-theme">Dependency Vulnerability Audit (OSV-Scanner)</span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onclick={() => handleRunOsvAudit(false)}
+                      disabled={isAuditingDependencies || !editingWorkspace.path.trim()}
+                      class="px-2.5 py-1.5 text-[11px] rounded-lg bg-surface-elevated hover:bg-surface-hover text-primary-theme border border-theme-default transition-colors cursor-pointer flex items-center gap-1 disabled:opacity-45"
+                    >
+                      <RefreshCw size={11} class={isAuditingDependencies ? "animate-spin" : ""} />
+                      <span>Scan Lockfiles (0 Tokens)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => handleRunOsvAudit(true)}
+                      disabled={isAuditingDependencies || !editingWorkspace.path.trim()}
+                      class="px-2.5 py-1.5 text-[11px] rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium transition-colors cursor-pointer flex items-center gap-1 disabled:opacity-45"
+                    >
+                      <Sparkles size={11} class={isAuditingDependencies ? "animate-spin" : ""} />
+                      <span>Scan + AI Upgrade Plan</span>
+                    </button>
+                  </div>
+                </div>
+                <p class="text-[11px] text-muted-theme leading-relaxed">
+                  Detects known CVEs across lockfiles offline using optional <code class="font-mono">osv-scanner</code>
+                  (<button
+                    type="button"
+                    onclick={() => modalManager.openWithTab("cli-setup", "tools")}
+                    class="text-accent-theme hover:underline cursor-pointer"
+                  >install in CLI Setup -> Power Tools</button>).
+                </p>
+
+                {#if osvAuditError}
+                  <div class="p-2.5 rounded-lg text-[11px] bg-rose-500/12 text-rose-300 border border-rose-500/25">
+                    {osvAuditError}
+                  </div>
+                {/if}
+
+                {#if osvAuditReport}
+                  <div class="p-2.5 rounded-lg text-[11px] border space-y-1.5 {osvAuditReport.findings.length === 0 ? (osvAuditReport.toolInstalled ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300' : 'bg-amber-500/10 border-amber-500/25 text-amber-300') : 'bg-rose-500/10 border-rose-500/25 text-rose-300'}">
+                    <div>{osvAuditReport.message}</div>
+                    {#if !osvAuditReport.toolInstalled}
+                      <button
+                        type="button"
+                        onclick={() => modalManager.openWithTab("cli-setup", "tools")}
+                        class="text-[11px] font-medium text-accent-theme hover:underline cursor-pointer"
+                      >
+                        Open Power Tools Tab →
+                      </button>
+                    {/if}
+                  </div>
+
+                  {#if osvAuditReport.findings.length > 0}
+                    <div class="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {#each osvAuditReport.findings as vuln (`${vuln.vulnId}-${vuln.packageName}`)}
+                        <div class="p-2 rounded-lg bg-surface/60 border border-subtle text-[11px] space-y-0.5">
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="font-mono font-semibold text-primary-theme">
+                              {vuln.packageName}@{vuln.installedVersion}
+                              {#if vuln.fixedVersion}
+                                <span class="text-emerald-400"> -> {vuln.fixedVersion}</span>
+                              {/if}
+                            </span>
+                            <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/25 shrink-0">
+                              {vuln.vulnId} · {vuln.severity}
+                            </span>
+                          </div>
+                          <div class="text-[10px] text-secondary-theme">{vuln.summary}</div>
+                          <div class="text-[9px] font-mono text-muted-theme">{vuln.sourcePath}</div>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+
+                  {#if osvAuditReport.aiUpgradePlan}
+                    <div class="p-3 rounded-lg bg-violet-500/10 border border-violet-500/25 space-y-1">
+                      <div class="text-[11px] font-semibold text-violet-300 flex items-center justify-between">
+                        <span>AI Upgrade Plan</span>
+                        <span class="text-[10px] font-normal text-muted-theme">{osvAuditReport.engine} / {osvAuditReport.model}</span>
+                      </div>
+                      <div class="markdown-body text-[11px] text-primary-theme max-h-48 overflow-y-auto pr-1 leading-relaxed">
+                        {@html renderMarkdown(osvAuditReport.aiUpgradePlan)}
+                      </div>
+                    </div>
+                  {/if}
+                {/if}
+              </div>
 
             {:else}
               <!-- Global App Preferences (Explicitly separated from per-workspace settings) -->
