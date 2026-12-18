@@ -1857,12 +1857,14 @@ mod tests {
 
     #[test]
     fn test_builtin_secret_scanner_flags_keys_and_masks_previews() {
-        let sample = concat!(
-            "const apiKey = 'AIzaSyD1234567890abcdefghijklmnopqrstuv';\n",
-            "const placeholder = '${GEMINI_API_KEY}';\n",
-            "Server=db.local;User Id=sa;Password=SuperSecretPass99!;\n"
+        // Split synthetic test tokens at runtime so static secret scanners do not flag fixtures.
+        let dummy_google_key = ["AIza", "SyD1234567890", "abcdefghijklmnopqrstuv"].concat();
+        let sample = format!(
+            "const apiKey = '{dummy_google_key}';\n\
+             const placeholder = '${{GEMINI_API_KEY}}';\n\
+             Server=db.local;User Id=sa;Password=SuperSecretPass99!;\n"
         );
-        let findings = scan_text_for_builtin_secrets("config.ts", sample, false);
+        let findings = scan_text_for_builtin_secrets("config.ts", &sample, false);
         assert_eq!(findings.len(), 2);
         assert_eq!(findings[0].rule_id, "google-api-key");
         assert!(!findings[0].match_preview.contains("1234567890"));
@@ -1872,12 +1874,13 @@ mod tests {
 
     #[test]
     fn test_parse_gitleaks_json_report_extracts_masked_findings() {
+        let dummy_pat = ["ghp_", "1234567890", "abcdefghijklmnopqrstuvwxyz"].concat();
         let raw = serde_json::json!([
             {
                 "File": ".env.prod",
                 "StartLine": 4,
                 "RuleID": "generic-api-key",
-                "Secret": "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+                "Secret": dummy_pat
             }
         ])
         .to_string();
