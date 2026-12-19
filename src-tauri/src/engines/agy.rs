@@ -89,6 +89,27 @@ impl CliEngineAdapter for AgyEngineAdapter {
                     ],
                 },
                 ModelOptionGroupDto {
+                    group: "Gemini Helium (Frontier)".to_string(),
+                    options: vec![
+                        ModelOptionDto {
+                            value: "gemini-helium-xhigh".to_string(),
+                            label: "gemini-helium-xhigh (Gemini Helium Extra High)".to_string(),
+                        },
+                        ModelOptionDto {
+                            value: "gemini-helium-high".to_string(),
+                            label: "gemini-helium-high (Gemini Helium High)".to_string(),
+                        },
+                        ModelOptionDto {
+                            value: "gemini-helium-medium".to_string(),
+                            label: "gemini-helium-medium (Gemini Helium Medium)".to_string(),
+                        },
+                        ModelOptionDto {
+                            value: "gemini-helium-low".to_string(),
+                            label: "gemini-helium-low (Gemini Helium Low)".to_string(),
+                        },
+                    ],
+                },
+                ModelOptionGroupDto {
                     group: "Gemini 4 Frontier (Hydrogen / Carbon / Neon)".to_string(),
                     options: vec![
                         ModelOptionDto {
@@ -399,6 +420,11 @@ mod tests {
         let desc = adapter.static_descriptor();
         assert!(desc.extra_slash_commands.iter().any(|c| c.id == "plugins"));
         assert!(desc.extra_slash_commands.iter().any(|c| c.id == "usage"));
+        assert!(desc
+            .model_groups
+            .iter()
+            .flat_map(|g| g.options.iter())
+            .any(|o| o.value == "gemini-helium-high"));
 
         let extra = adapter.build_acp_args(
             "gemini-4-carbon",

@@ -1650,8 +1650,15 @@ pub fn classify_agy_test_error(raw: &str) -> String {
         )
     } else if lower.contains("unauthenticated") || lower.contains("401") || lower.contains("not logged in") || lower.contains("oauth") {
         format!("Antigravity CLI authentication required: {}. Click 'Sign In via agy' or configure a Gemini API key.", raw.trim())
-    } else if lower.contains("prepaid") || lower.contains("402") || lower.contains("quota") || lower.contains("billing") {
-        format!("Antigravity quota or prepaid wallet error: {}. Check your license or billing status.", raw.trim())
+    } else if lower.contains("prepaid")
+        || lower.contains("402")
+        || lower.contains("quota")
+        || lower.contains("billing")
+        || lower.contains("ai credits")
+        || lower.contains("run /upgrade")
+        || lower.contains("upgrade to keep going")
+    {
+        format!("Antigravity quota, AI credits, or plan limit error: {}. Check your license, billing status, or run `/upgrade` in agy.", raw.trim())
     } else if lower.contains("403")
         || lower.contains("forbidden")
         || lower.contains("suspended")
@@ -2907,6 +2914,7 @@ mod tests {
         assert!(classify_agy_test_error("HTTP 403 account suspended").contains("HTTP 403"));
         assert!(classify_agy_test_error("HTTP 407 proxy authentication required").contains("HTTP 407"));
         assert!(classify_agy_test_error("--print-timeout exceeded").contains("timed out"));
+        assert!(classify_agy_test_error("Out of AI credits — run /upgrade to unlock").contains("plan limit"));
     }
 
     #[test]

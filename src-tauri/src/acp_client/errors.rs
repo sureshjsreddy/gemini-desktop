@@ -120,13 +120,14 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_url,
             can_select_another_model: false,
         }
-    } else if lower.contains("prepaid")
+    } else if (lower.contains("prepaid") || lower.contains("ai credit") || lower.contains("ai credits"))
         && (lower.contains("empty")
             || lower.contains("insufficient")
             || lower.contains("exhausted")
             || lower.contains("wallet")
             || lower.contains("balance")
             || lower.contains("credit")
+            || lower.contains("out of")
             || lower.contains("402"))
     {
         AcpErrorClassification {
@@ -166,12 +167,29 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_label: None,
             can_select_another_model: true,
         }
-    } else if lower.contains("prepaid") || lower.contains("402") || lower.contains("quota") || lower.contains("billing") {
+    } else if lower.contains("prepaid")
+        || lower.contains("402")
+        || lower.contains("quota")
+        || lower.contains("billing")
+        || lower.contains("run /upgrade")
+        || lower.contains("upgrade to keep going")
+        || lower.contains("plan-locked")
+    {
+        let headline = if lower.contains("third-party quota") {
+            "Third-party model quota reached".to_string()
+        } else if lower.contains("run /upgrade")
+            || lower.contains("upgrade to keep going")
+            || lower.contains("plan-locked")
+        {
+            "Plan or quota limit reached".to_string()
+        } else {
+            "Quota or billing limit reached".to_string()
+        };
         AcpErrorClassification {
             category: "quota".to_string(),
-            headline: "Quota or billing limit reached".to_string(),
+            headline,
             details: format!(
-                "{}. Check your account balance or switch models.",
+                "{}. Check your plan/account balance or switch models.",
                 combined
             ),
             action_label: action_url.as_ref().map(|_| "Learn more".to_string()),

@@ -41,6 +41,7 @@
     sanitizeModelForEngine,
     saveRememberedWorkspaceModel,
   } from "$lib/utils/engineModels";
+  import { formatAttachmentFallbackLabel } from "$lib/utils/mentionFilter";
 
   const LAST_WORKSPACE_KEY = "gemini_desktop_last_workspace_id";
 
@@ -647,7 +648,8 @@
     const item: QueuedPromptItem = {
       id: "q-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
       prompt,
-      displayText: prompt.trim().split("\n")[0],
+      displayText:
+        prompt.trim().split("\n")[0] || formatAttachmentFallbackLabel(attachmentsList),
       attachments: attachmentsList,
       createdAt: Date.now(),
     };
@@ -736,11 +738,17 @@
       targetSession.title === "New Chat"
     ) {
       const cleanPrompt = trimmedPrompt.replace(/\s+/g, " ");
-      const summary = cleanPrompt.substring(0, 32) + (cleanPrompt.length > 32 ? "..." : "");
-      summaryToPersist = summary;
-      sessions = sessions.map((s) =>
-        s.id === targetSessionId ? { ...s, title: summary, updated_at: now } : s
-      );
+      const fallbackTitle =
+        attachmentsList?.find((a) => a.name?.trim())?.name?.trim() ||
+        formatAttachmentFallbackLabel(attachmentsList);
+      const baseTitle = cleanPrompt || fallbackTitle;
+      if (baseTitle) {
+        const summary = baseTitle.substring(0, 32) + (baseTitle.length > 32 ? "..." : "");
+        summaryToPersist = summary;
+        sessions = sessions.map((s) =>
+          s.id === targetSessionId ? { ...s, title: summary, updated_at: now } : s
+        );
+      }
     }
 
     // Intercept slash commands like /compress, /compact, /tools, /plugins, /model over ACP
@@ -754,7 +762,7 @@
     const dualEngineExpanded = resolveDualEngineSlashPromptExpansion(trimmedPrompt, activeEngine);
 
     let promptToSend = prompt;
-    let displayPrompt = prompt;
+    let displayPrompt = prompt || formatAttachmentFallbackLabel(attachmentsList);
 
     if (isCompressionCommand) {
       promptToSend = `Please perform a context compression and milestone summary of our conversation so far:

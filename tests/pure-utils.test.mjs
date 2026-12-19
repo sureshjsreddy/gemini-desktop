@@ -98,6 +98,8 @@ import {
   truncateTerminalContext,
   buildMentionOptions,
   composePromptWithContextChips,
+  formatAttachmentFallbackLabel,
+  parseHighlightSnippet,
 } from "../src/lib/utils/mentionFilter.ts";
 import {
   evaluateAkboGate,
@@ -117,6 +119,9 @@ test("engineModels: cross-engine sanitization & fallback labels", () => {
   assert.equal(sanitizeModelForEngine("claude-sonnet-4-6", "gemini"), "auto");
   assert.equal(sanitizeModelForEngine("gemini-4", "gemini"), "auto");
   assert.equal(sanitizeModelForEngine("gemini-4-argon", "gemini"), "auto");
+  assert.equal(sanitizeModelForEngine("gemini-helium", "gemini"), "auto");
+  assert.equal(sanitizeModelForEngine("gemini-helium-xhigh", "gemini"), "auto");
+  assert.equal(sanitizeModelForEngine("gemini-helium-high", "agy"), "gemini-helium-high");
   assert.equal(getEffectiveModel("gemini-4", "gemini"), "auto (fallback)");
   assert.equal(sanitizeModelForEngine("gemini-3.8-flash", "gemini"), "gemini-3.8-flash");
 
@@ -806,6 +811,7 @@ test("markdownMath handles conversation links, label stripping, shell-safe inlin
   assert.equal(classifyMarkdownLink("conversation://7f8571b5-b38b"), "conversation");
   assert.equal(extractConversationId("conversation://7f8571b5-b38b"), "7f8571b5-b38b");
   assert.equal(classifyMarkdownLink("file:///C:/repo/src/lib.rs"), "file");
+  assert.equal(classifyMarkdownLink("docs/budget.ods"), "file");
   assert.equal(classifyMarkdownLink("https://github.com/google-antigravity"), "web");
 
   // 2. \label{...} stripping inside math segments
@@ -1536,4 +1542,17 @@ test("agentSuggestions: akbo gating, scope resolution, token estimation, and cac
   });
   assert.equal(getCachedWorkspaceSuggestions("c:/repos/erp/")?.digestCharCount, 1200);
   clearCachedWorkspaceSuggestions("C:\\repos\\Erp");
+
+  assert.equal(formatAttachmentFallbackLabel([]), "");
+  assert.equal(formatAttachmentFallbackLabel([{ name: "photo.png", kind: "file" }]), "(attached media)");
+
+  // Safe FTS5 snippet segmentation keeps arbitrary HTML as plain text
+  assert.deepEqual(parseHighlightSnippet("plain text"), [{ text: "plain text", bold: false }]);
+  assert.deepEqual(parseHighlightSnippet("<div>x</div><b>match</b> and <b>two</b>"), [
+    { text: "<div>x</div>", bold: false },
+    { text: "match", bold: true },
+    { text: " and ", bold: false },
+    { text: "two", bold: true },
+  ]);
+  assert.deepEqual(parseHighlightSnippet(""), []);
 });

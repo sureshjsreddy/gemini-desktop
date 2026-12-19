@@ -446,11 +446,14 @@ pub async fn save_global_cli_settings(
         }
     }
 
-    let existing_on_disk = if file_path.exists() {
-        read_or_create_base_json(&file_path).ok()
-    } else {
-        None
-    };
+    let has_raw_override = payload
+        .raw_json
+        .as_deref()
+        .map(crate::commands::strip_utf8_bom)
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+
+    let existing_on_disk = read_existing_settings_for_merge(&file_path, has_raw_override)?;
 
     let mut target_json: serde_json::Value = if let Some(ref raw) = payload.raw_json {
         let trimmed = crate::commands::strip_utf8_bom(raw).trim();
@@ -512,14 +515,8 @@ pub async fn save_global_cli_settings(
     let formatted = serde_json::to_string_pretty(&target_json)
         .map_err(|e| format!("Failed to format settings JSON: {}", e))?;
 
-    std::fs::write(&file_path, &formatted)
+    write_settings_preserving_symlink(&file_path, &formatted)
         .map_err(|e| format!("Failed to write settings file {}: {}", path_str, e))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o600));
-    }
 
     get_global_cli_settings(state).await
 }
@@ -601,6 +598,78 @@ fn read_or_create_base_json(path: &std::path::Path) -> Result<serde_json::Value,
     } else {
         Ok(serde_json::json!({}))
     }
+}
+
+/// Reads an existing `settings.json` before applying structured updates.
+/// When no raw JSON override is supplied, read/parse errors fail instead of
+/// silently returning `None` and overwriting the user's file with defaults.
+pub fn read_existing_settings_for_merge(
+    path: &std::path::Path,
+    has_raw_override: bool,
+) -> Result<Option<serde_json::Value>, String> {
+    if !path.exists() && std::fs::symlink_metadata(path).is_err() {
+        return Ok(None);
+    }
+    match read_or_create_base_json(path) {
+        Ok(val) => Ok(Some(val)),
+        Err(err) => {
+            if has_raw_override {
+                Ok(None)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Writes `settings.json` atomically through any resolved symlink target so
+/// symlinked configs keep their link and existing regular targets are never truncated mid-write.
+pub fn write_settings_preserving_symlink(
+    path: &std::path::Path,
+    content: &str,
+) -> Result<(), String> {
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let resolved = std::fs::canonicalize(path)
+                .map_err(|e| format!("Failed to resolve symlink {}: {}", path.display(), e))?;
+            if !resolved.is_file() {
+                return Err(format!("Settings symlink target is not a regular file: {}", resolved.display()));
+            }
+            resolved
+        }
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(format!("Settings path is not a regular file: {}", path.display()));
+            }
+            path.to_path_buf()
+        }
+        Err(_) => path.to_path_buf(),
+    };
+
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("Invalid settings target directory: {}", target.display()))?;
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("settings.json");
+    let tmp_path = parent.join(format!(".{}.tmp.{}", file_name, uuid::Uuid::new_v4()));
+
+    std::fs::write(&tmp_path, content)
+        .map_err(|e| format!("Failed to write temporary settings file: {}", e))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+    }
+
+    if let Err(err) = std::fs::rename(&tmp_path, &target) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to finalize settings file {}: {}", target.display(), err));
+    }
+
+    Ok(())
 }
 
 fn ensure_object(root: &mut serde_json::Value, key: &str) {
@@ -1560,6 +1629,51 @@ argsPattern = '"command":"(foo)\\1"'
         assert_eq!(insights.theme_json.theme_names, vec!["wallust-dark".to_string()]);
         assert_eq!(insights.policy_files_scanned, 1);
         assert_eq!(insights.policy_warnings.len(), 3);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_settings_merge_guard_refuses_to_overwrite_corrupt_settings() {
+        let tmp = std::env::temp_dir().join(format!("gemini_settings_guard_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let settings_path = tmp.join("settings.json");
+
+        assert!(read_existing_settings_for_merge(&settings_path, false)
+            .unwrap()
+            .is_none());
+
+        std::fs::write(&settings_path, "{ corrupt json").unwrap();
+        assert!(read_existing_settings_for_merge(&settings_path, false).is_err());
+        assert!(read_existing_settings_for_merge(&settings_path, true)
+            .unwrap()
+            .is_none());
+
+        write_settings_preserving_symlink(&settings_path, "{\"agentMode\": \"auto\"}").unwrap();
+        let merged = read_existing_settings_for_merge(&settings_path, false)
+            .unwrap()
+            .expect("expected valid JSON after write");
+        assert_eq!(merged["agentMode"], "auto");
+
+        // Non-regular directory target must be rejected
+        let dir_target = tmp.join("dir_as_settings");
+        std::fs::create_dir_all(&dir_target).unwrap();
+        assert!(write_settings_preserving_symlink(&dir_target, "{}").is_err());
+
+        // Preserve symlink target when symlink creation is supported by OS/privileges
+        let real_target = tmp.join("real_settings.json");
+        std::fs::write(&real_target, "{\"agentMode\": \"default\"}").unwrap();
+        let link_path = tmp.join("linked_settings.json");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&real_target, &link_path).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&real_target, &link_path).is_ok();
+        if linked {
+            write_settings_preserving_symlink(&link_path, "{\"agentMode\": \"plan\"}").unwrap();
+            assert!(std::fs::symlink_metadata(&link_path).unwrap().file_type().is_symlink());
+            let target_content = std::fs::read_to_string(&real_target).unwrap();
+            assert!(target_content.contains("\"plan\""));
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -165,6 +165,7 @@
   let searchResults = $state<TreeNode[]>([]);
   let codeSearchMatches = $state<CodeSearchMatch[]>([]);
   let codeSearchEngine = $state("");
+  let codeSearchTruncated = $state(false);
   let codeSearchToolInstalled = $state(true);
   let codeSearchNotice = $state<string | null>(null);
   let searchInputEl: HTMLInputElement | null = $state(null);
@@ -192,6 +193,7 @@
       if (searchMode === "files") {
         codeSearchMatches = [];
         codeSearchEngine = "";
+        codeSearchTruncated = false;
         const entries = await invoke<WorkspaceFileEntry[]>("search_workspace_files", {
           workspaceId: workspace.id,
           query: q,
@@ -218,8 +220,13 @@
         if (thisReq !== searchReqSeq || !activeSearch) return;
         codeSearchMatches = report.matches || [];
         codeSearchEngine = report.engine || "builtin";
+        codeSearchTruncated = Boolean(report.truncated);
         codeSearchToolInstalled = Boolean(report.toolInstalled);
-        codeSearchNotice = report.message || null;
+        codeSearchNotice =
+          report.message ||
+          (codeSearchTruncated
+            ? `Showing first ${codeSearchMatches.length} matches. Narrow your query to see more.`
+            : null);
       } else {
         searchResults = [];
         const report = await invoke<CodeSearchReport>("run_ast_grep_scan", {
@@ -231,6 +238,7 @@
         if (thisReq !== searchReqSeq || !activeSearch) return;
         codeSearchMatches = report.matches || [];
         codeSearchEngine = report.engine || "ast-grep";
+        codeSearchTruncated = Boolean(report.truncated);
         codeSearchToolInstalled = Boolean(report.toolInstalled);
         codeSearchNotice = report.message || null;
       }
@@ -239,6 +247,7 @@
         console.error("Search failed:", err);
         searchResults = [];
         codeSearchMatches = [];
+        codeSearchTruncated = false;
         codeSearchNotice = typeof err === "string" ? err : err?.toString() || "Search failed.";
       }
     } finally {
@@ -255,6 +264,7 @@
     searchResults = [];
     codeSearchMatches = [];
     codeSearchEngine = "";
+    codeSearchTruncated = false;
     codeSearchToolInstalled = true;
     codeSearchNotice = null;
     isSearching = false;
@@ -1079,6 +1089,15 @@
             <input
               type="text"
               bind:value={astLangFilter}
+              onkeydown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleSearchSubmit();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  clearSearch();
+                }
+              }}
               placeholder="lang (ts, rs...)"
               class="w-20 px-1.5 py-0.5 rounded bg-surface border border-subtle text-[10px] font-mono text-primary-theme focus:outline-none focus:border-accent-theme"
               title="Optional ast-grep language (e.g. rs, ts, py, cs)"
@@ -1156,7 +1175,7 @@
                 {#if searchMode === "files"}
                   {visibleSearchResults.length} match{visibleSearchResults.length === 1 ? "" : "es"}
                 {:else}
-                  {codeSearchMatches.length} hit{codeSearchMatches.length === 1 ? "" : "s"}
+                  {codeSearchMatches.length}{codeSearchTruncated ? "+" : ""} hit{codeSearchMatches.length === 1 ? "" : "s"}
                 {/if}
               </span>
               <button
@@ -1193,6 +1212,11 @@
               <div class="p-6 text-center text-muted-theme text-xs flex flex-col items-center gap-2">
                 <Search size={22} class="opacity-40 text-muted-theme" />
                 <span>No {searchMode === "ast" ? "AST pattern" : "content"} matches for "{activeSearch}"</span>
+                {#if searchMode === "ast" && !codeSearchNotice}
+                  <span class="text-[10px] text-muted-theme/80 leading-relaxed">
+                    Tip: AST matches code syntax (e.g. <code class="font-mono">log_structured</code> or <code class="font-mono">fn_name($$$)</code>). Use <span class="font-medium">Text (rg)</span> for literal text.
+                  </span>
+                {/if}
                 <button
                   type="button"
                   onclick={clearSearch}

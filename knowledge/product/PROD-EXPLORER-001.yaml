@@ -3,7 +3,7 @@ type: product_standard
 title: Workspace Explorer Tree Navigation, Context Attachment & File Filtering
 domain: product
 status: approved
-version: 1.9.0
+version: 1.10.0
 authority:
   level: official
   confidence: high
@@ -29,7 +29,7 @@ do:
   - "Support path-qualified searches (containing `/` or `\\`), keyboard tree navigation, multi-select attach, and passive Git status badges without extra Git subprocesses."
   - "Open files via `open_workspace_file` (`normalize_open_target` for `:line`, `:line:col`, `#Lline`, Windows drive colons, `.gemini/antigravity/brain/...`), launching editors (`code`/`cursor`/`windsurf`) with `CREATE_NO_WINDOW` or falling back to `open::that_detached` + Notepad."
   - "Embed `data-path` on rendered file links and allow `file:`/relative paths in DOMPurify `ALLOWED_MARKDOWN_URI_REGEXP`."
-  - "Support 'Attach + Direct Callers' via `get_akbo_impacted_files` (`akbo context --scope symbol --depth 1 -j` with verified existing-file cap <= 5), plus explicit Enter-submitted Text (`search_workspace_code_content` via `ripgrep` or Rust fallback) and structural AST (`run_ast_grep_scan` via `ast-grep`) search modes."
+  - "Support 'Attach + Direct Callers' via `get_akbo_impacted_files` (`akbo context --scope symbol --depth 1 -j` with verified existing-file cap <= 5), plus explicit Enter-submitted Text (`search_workspace_code_content` via `ripgrep` or Rust fallback) and structural AST (`run_ast_grep_scan` via `ast-grep`) search modes; exclude Markdown globs (`!*.md`, `!*.mdx`, `!*.markdown`, `!*.MD`, `!*.MDX`) via `build_ast_grep_run_args` when `--lang` is omitted (normalizing leading `.` on explicit `--lang`), surface `ERROR node`/warning/truncation notices (`build_ast_grep_notice`), display `N+ hits` truncation indicators, and handle Enter/Escape on the AST language filter."
 
 dont:
   - "Do not preload full multi-thousand file trees, provide an 'Expand All' button, or execute search on every keystroke (`oninput`)."

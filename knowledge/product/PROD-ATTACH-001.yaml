@@ -3,7 +3,7 @@ type: product_standard
 title: Context & File Attachments with Inline Mention Autocomplete
 domain: product
 status: approved
-version: 1.5.0
+version: 1.6.0
 authority:
   level: official
   confidence: high
@@ -32,7 +32,7 @@ rule:
 do:
   - "Crawl directories (`list_workspace_files`, depth 7) and discover workspace/global/plugin markdown rules (`list_context_rules`, capped at 24 KB) off-thread (`spawn_blocking`), filtering dotfiles and build/cache dirs by default and blocking UNC/ADS/reserved DOS paths."
   - "Resolve `@git:diff`, `@git:staged`, and `@git:status` in `resolve_git_context` (`CREATE_NO_WINDOW`), query `@conversation:` via SQLite FTS5 (`search_mention_sessions`, `get_session_context_excerpt`), cap `@terminal` snippets at 8 KB (`terminalContextStore`), and normalize URL chips strictly to `http://`/`https://` without credentials (`normalizeAttachUrl`)."
-  - "Save pasted/dropped images via `save_clipboard_image`, validate PNG/JPEG/GIF/WebP dimensions (32,768px cap), validate MP4/MOV non-zero duration (`check_mp4_mov_non_zero_duration`), fall back oversized non-image/non-audio files (>512 KiB text or >8 MiB binary/video) cleanly to `@path` references (`Ok(None)`), and emit ACP `image` / `audio` / `resource` blocks cleanly."
+  - "Save pasted/dropped images via `save_clipboard_image`, validate PNG/JPEG/GIF/WebP dimensions (32,768px cap), validate MP4/MOV non-zero duration (`check_mp4_mov_non_zero_duration`), support OpenDocument MIME blocks (`.odt`, `.ods`, `.odp`), fall back oversized non-image/non-audio files (>512 KiB text or >8 MiB binary/video) cleanly to `@path` references (`Ok(None)`), omit empty ACP `text` blocks on media-only turns (`build_acp_prompt_blocks`), label empty queued/session-title media-only turns as `'(attached media)'` (`formatAttachmentFallbackLabel`), and emit ACP `image` / `audio` / `resource` blocks cleanly."
   - "Expose Actions (`/plan`, `/browser`, `/templates`, slash commands) and Browser presets (`chrome-devtools-mcp`, Playwright) directly from the Add Context (`+`) hub and `/` popover."
   - "Pre-screen attached text files cleanly on submit/queue via `scan_attachment_secrets` (optional `gitleaks` or built-in regex secret shield) and confirm with the user before transmitting flagged credentials."
 

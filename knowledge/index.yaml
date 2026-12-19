@@ -3,7 +3,7 @@ system_name: GeminiDesktop
 repository_root: "."
 description: "Tauri v2 + SvelteKit 2 desktop client for Gemini CLI and Antigravity CLI (agy). Use `akbo invariants -f <file>` for scoped rules."
 knowledge_units_count: 29
-last_updated: "2026-12-18"
+last_updated: "2026-12-19"
 
 knowledge_units:
   architecture:
@@ -18,7 +18,7 @@ knowledge_units:
     - id: ARCH-ACP-001
       file: "knowledge/architecture/ARCH-ACP-001.yaml"
       title: "Agent Client Protocol (ACP) JSON-RPC Streaming & Tool Intercepts"
-      purpose: "ACP stdio streaming, session/close & per-turn session/fork, live capabilities & /model, eagerMcpServers, autoReview, structured TLS/sandbox errors, fs/symlink/ADS guards (acp_client/, session.rs, acpBridge.ts)"
+      purpose: "ACP stdio streaming, session/close & per-turn session/fork, live capabilities & /model, media-only prompts, eagerMcpServers, autoReview, quota/plan/TLS/sandbox errors, fs/symlink/ADS guards (acp_client/, session.rs, acpBridge.ts)"
     - id: ARCH-PROC-001
       file: "knowledge/architecture/ARCH-PROC-001.yaml"
       title: "Windows Job Objects Process Supervision & Cleanup Standard"
@@ -32,7 +32,7 @@ knowledge_units:
     - id: DEV-SVELTE-001
       file: "knowledge/development/DEV-SVELTE-001.yaml"
       title: "Svelte 5 Runes State Management & Tailwind CSS v4 Component Standard"
-      purpose: "Runes state sync, ModalShell/openWithTab deep-links/DiffViewer, adaptive theme, streaming Markdown/KaTeX/DOMPurify (src/**/*.svelte)"
+      purpose: "Runes state sync, ModalShell/openWithTab deep-links/DiffViewer, adaptive theme, safe FTS5 snippet highlights, streaming Markdown/KaTeX/DOMPurify (src/**/*.svelte)"
     - id: DEV-RUST-001
       file: "knowledge/development/DEV-RUST-001.yaml"
       title: "Rust Backend Command Pattern, Async Tokio & IPC Serialization"
@@ -46,7 +46,7 @@ knowledge_units:
     - id: PROD-MODEL-001
       file: "knowledge/product/PROD-MODEL-001.yaml"
       title: "Dual-Engine Model Routing & Categorization Standard (Gemini CLI & Antigravity)"
-      purpose: "Model catalogs (Gemma 4 + outputTokens), live ACP merge, /model switch, cross-engine fallback, no --model auto on agy (engineModels.ts)"
+      purpose: "Model catalogs (Gemini Helium, Gemma 4 + outputTokens), live ACP merge, /model switch, cross-engine fallback, no --model auto on agy (engineModels.ts)"
     - id: PROD-TOOL-001
       file: "knowledge/product/PROD-TOOL-001.yaml"
       title: "Interactive Tool Permission Approval & Safe System Execution"
@@ -62,11 +62,11 @@ knowledge_units:
     - id: PROD-ATTACH-001
       file: "knowledge/product/PROD-ATTACH-001.yaml"
       title: "Context & File Attachments with Inline Mention Autocomplete"
-      purpose: "Add Context (+) hub, fuzzy @mentions, URLs, /actions, /browser, large-file @path fallback & pre-submit Secret Shield (ChatPromptComposer, power_tools.rs, session.rs)"
+      purpose: "Add Context (+) hub, fuzzy @mentions, URLs, /actions, /browser, OpenDocument & media-only prompts, large-file @path fallback & pre-submit Secret Shield (ChatPromptComposer, power_tools.rs, session.rs)"
     - id: PROD-EXPLORER-001
       file: "knowledge/product/PROD-EXPLORER-001.yaml"
       title: "Workspace Explorer Tree Navigation, Context Attachment & File Filtering"
-      purpose: "Lazy tree, atomic file/ripgrep/ast-grep search, AKBO Attach+Direct Callers, line-goto opener (SolutionExplorer, ExplorerContextMenu, power_tools.rs)"
+      purpose: "Lazy tree, atomic file/ripgrep/ast-grep search (Markdown-excluded default + truncation notices), AKBO Attach+Direct Callers, line-goto opener (SolutionExplorer, ExplorerContextMenu, power_tools.rs)"
     - id: PROD-TERM-001
       file: "knowledge/product/PROD-TERM-001.yaml"
       title: "Integrated Terminal Drawer, PowerShell Workspace Execution & Session Sync"
@@ -98,7 +98,7 @@ knowledge_units:
     - id: PROD-SETTINGS-001
       file: "knowledge/product/PROD-SETTINGS-001.yaml"
       title: "Dual-Engine Global CLI Settings GUI & Configuration Standard"
-      purpose: "Per-engine settings.json key/secret preservation ([REDACTED]), agy trajectories & Gemini Runtime/Usage heatmap, theme.json & RE2 policy linter (CliSettingsModal, settings.rs)"
+      purpose: "Per-engine settings.json key/secret preservation ([REDACTED]), corrupt-read guard & atomic symlink writes, agy trajectories & Gemini Runtime/Usage heatmap, theme.json & RE2 policy linter (CliSettingsModal, settings.rs)"
     - id: PROD-COMPACT-001
       file: "knowledge/product/PROD-COMPACT-001.yaml"
       title: "Session Context Compaction & 1M Ceiling Continuation Recovery Standard"

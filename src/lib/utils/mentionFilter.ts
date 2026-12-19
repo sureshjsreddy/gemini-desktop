@@ -478,3 +478,38 @@ export function composePromptWithContextChips(
     fileAttachments,
   };
 }
+
+/**
+ * Returns a human-readable fallback label when an attachment/media-only turn is submitted
+ * or queued without accompanying text (aligned with `agy 1.6.1`).
+ */
+export function formatAttachmentFallbackLabel(
+  attachments?: Array<{ name?: string; kind?: string }>,
+): string {
+  if (!attachments || attachments.length === 0) return "";
+  return "(attached media)";
+}
+
+/**
+ * Splits SQLite FTS5 `<b>...</b>` highlight snippets into safe plain-text and bold
+ * segments so callers never need `{@html}` (preventing XSS from message HTML).
+ */
+export function parseHighlightSnippet(raw: string): Array<{ text: string; bold: boolean }> {
+  const parts: Array<{ text: string; bold: boolean }> = [];
+  const regex = /<b>([\s\S]*?)<\/b>/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(raw)) !== null) {
+    if (match.index > lastIdx) {
+      parts.push({ text: raw.slice(lastIdx, match.index), bold: false });
+    }
+    if (match[1]) {
+      parts.push({ text: match[1], bold: true });
+    }
+    lastIdx = regex.lastIndex;
+  }
+  if (lastIdx < raw.length) {
+    parts.push({ text: raw.slice(lastIdx), bold: false });
+  }
+  return parts;
+}

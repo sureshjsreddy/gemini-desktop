@@ -1589,6 +1589,66 @@ pub async fn search_workspace_code_content(
     .map_err(|e| format!("Code search failed: {}", e))?
 }
 
+const AST_GREP_DEFAULT_EXCLUDED_GLOBS: &[&str] =
+    &["!*.md", "!*.mdx", "!*.markdown", "!*.MD", "!*.MDX"];
+
+/// Builds the `ast-grep run` CLI argument list.
+/// When no explicit `--lang` is provided, excludes Markdown files because
+/// tree-sitter Markdown parses underscores inside code patterns (e.g. `foo_bar`)
+/// as standalone `_` emphasis tokens, flooding results with `.md` hits.
+pub fn build_ast_grep_run_args(pattern: &str, lang: Option<&str>) -> Vec<String> {
+    let mut args = vec!["run".to_string(), "--pattern".to_string(), pattern.to_string()];
+    let normalized_lang = lang
+        .map(|s| s.trim().trim_start_matches('.'))
+        .filter(|s| !s.is_empty());
+    if let Some(l) = normalized_lang {
+        args.push("--lang".to_string());
+        args.push(l.to_string());
+    } else {
+        for glob in AST_GREP_DEFAULT_EXCLUDED_GLOBS {
+            args.push("--globs".to_string());
+            args.push((*glob).to_string());
+        }
+    }
+    args.push("--json".to_string());
+    args.push(".".to_string());
+    args
+}
+
+/// Formats actionable UI guidance from `ast-grep` stderr warnings or truncation.
+pub fn build_ast_grep_notice(
+    stderr: &str,
+    matches_len: usize,
+    truncated: bool,
+    cap: usize,
+) -> Option<String> {
+    if matches_len == 0 {
+        let clean_err = strip_ansi_and_control_chars(stderr);
+        if clean_err.to_ascii_lowercase().contains("error node") {
+            return Some(
+                "Pattern could not be parsed cleanly as valid AST syntax. Try a complete expression/identifier (e.g. `log_structured` or `def log_structured($$$): $$$`), or switch to Text (rg) for literal fragments."
+                    .to_string(),
+            );
+        }
+        if let Some(warn_line) = clean_err.lines().map(str::trim).find(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.starts_with("warning:") || lower.starts_with("error:")
+        }) {
+            return Some(truncate_utf8_with_ellipsis(warn_line, 240));
+        }
+        return None;
+    }
+
+    if truncated {
+        return Some(format!(
+            "Showing first {} AST matches (results truncated). Narrow your pattern or set a language filter (e.g. py, ts, rs).",
+            cap
+        ));
+    }
+
+    None
+}
+
 #[tauri::command]
 pub async fn run_ast_grep_scan(
     state: State<'_, AppState>,
@@ -1619,13 +1679,7 @@ pub async fn run_ast_grep_scan(
             });
         };
 
-        let mut args = vec!["run".to_string(), "--pattern".to_string(), clean_pat];
-        if let Some(l) = lang.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            args.push("--lang".to_string());
-            args.push(l.to_string());
-        }
-        args.push("--json".to_string());
-        args.push(".".to_string());
+        let args = build_ast_grep_run_args(&clean_pat, lang.as_deref());
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
 
         let mut cmd = ProcessSupervisor::build_cli_command(&ast_bin, &arg_refs);
@@ -1650,12 +1704,13 @@ pub async fn run_ast_grep_scan(
         }
 
         let (matches, truncated) = parse_ast_grep_json_report(&exec.stdout, &ws_root, cap);
+        let message = build_ast_grep_notice(&exec.stderr, matches.len(), truncated, cap);
         Ok(CodeSearchReport {
             engine: "ast-grep".to_string(),
             matches,
             truncated,
             tool_installed: true,
-            message: None,
+            message,
         })
     })
     .await
@@ -1944,6 +1999,48 @@ mod tests {
         assert_eq!(vulns[0].fixed_version, "4.17.21");
         assert_eq!(vulns[0].severity, "HIGH");
         assert_eq!(vulns[0].source_path, "package-lock.json");
+    }
+
+    #[test]
+    fn test_ast_grep_args_and_notice_helpers() {
+        let default_args = build_ast_grep_run_args("def log_structured", None);
+        assert!(default_args.windows(2).any(|w| w == ["--globs", "!*.md"]));
+        assert!(default_args.windows(2).any(|w| w == ["--globs", "!*.mdx"]));
+        assert!(default_args.windows(2).any(|w| w == ["--globs", "!*.MD"]));
+        assert!(!default_args.iter().any(|a| a == "--lang"));
+
+        let blank_lang_args = build_ast_grep_run_args("def log_structured", Some("   "));
+        assert_eq!(blank_lang_args, default_args);
+
+        let dotted_lang_args = build_ast_grep_run_args("def log_structured", Some(" .py "));
+        assert!(dotted_lang_args.windows(2).any(|w| w == ["--lang", "py"]));
+        assert!(!dotted_lang_args.iter().any(|a| a == "--globs"));
+
+        let explicit_md_args = build_ast_grep_run_args("# $H", Some("markdown"));
+        assert!(explicit_md_args
+            .windows(2)
+            .any(|w| w == ["--lang", "markdown"]));
+        assert!(!explicit_md_args.iter().any(|a| a == "--globs"));
+
+        let err_notice = build_ast_grep_notice(
+            "Warning: Pattern contains an ERROR node and may cause unexpected results.",
+            0,
+            false,
+            80,
+        );
+        assert!(err_notice
+            .as_deref()
+            .is_some_and(|m| m.contains("valid AST syntax")));
+
+        let warn_notice = build_ast_grep_notice("Warning: skipped unreadable file", 0, false, 80);
+        assert_eq!(warn_notice.as_deref(), Some("Warning: skipped unreadable file"));
+
+        let trunc_notice = build_ast_grep_notice("", 80, true, 80);
+        assert!(trunc_notice
+            .as_deref()
+            .is_some_and(|m| m.contains("Showing first 80 AST matches")));
+
+        assert_eq!(build_ast_grep_notice("", 5, false, 80), None);
     }
 
     #[test]

@@ -257,6 +257,8 @@ impl CliEngineAdapter for GeminiEngineAdapter {
         let lower = trimmed.to_lowercase();
         let is_agy_specific = lower.starts_with("claude-")
             || lower.starts_with("gpt-oss-")
+            || lower == "gemini-helium"
+            || lower.starts_with("gemini-helium-")
             || lower == "gemini-4"
             || lower.starts_with("gemini-4-")
             || lower == "orchestrator"
@@ -313,6 +315,8 @@ mod tests {
         assert_eq!(adapter.map_acp_mode("auto"), Some("autoEdit"));
         assert_eq!(adapter.map_acp_mode("yolo"), Some("yolo"));
         assert_eq!(adapter.sanitize_model("gemini-4"), "auto");
+        assert_eq!(adapter.sanitize_model("gemini-helium"), "auto");
+        assert_eq!(adapter.sanitize_model("gemini-helium-xhigh"), "auto");
         assert_eq!(adapter.sanitize_model("gemini-3.8-flash"), "gemini-3.8-flash");
         assert_eq!(adapter.sanitize_model("gemma-4-31b-it"), "gemma-4-31b-it");
 

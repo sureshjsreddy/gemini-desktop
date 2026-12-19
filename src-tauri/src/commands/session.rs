@@ -439,6 +439,9 @@ fn build_attachment_acp_block_checked(
         "xls" => Some("application/vnd.ms-excel"),
         "docx" => Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
         "pptx" => Some("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        "odt" => Some("application/vnd.oasis.opendocument.text"),
+        "ods" => Some("application/vnd.oasis.opendocument.spreadsheet"),
+        "odp" => Some("application/vnd.oasis.opendocument.presentation"),
         _ => None,
     };
 
@@ -596,6 +599,23 @@ fn build_attachment_acp_block_with_mime(
     }
 
     Ok(None)
+}
+
+/// Builds ACP `session/prompt` content blocks, omitting an empty leading `text`
+/// block when media/resource attachments are supplied without accompanying prose.
+pub fn build_acp_prompt_blocks(
+    final_prompt: &str,
+    attachment_blocks: Vec<serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    let mut prompt_blocks = Vec::with_capacity(attachment_blocks.len() + 1);
+    if !final_prompt.trim().is_empty() || attachment_blocks.is_empty() {
+        prompt_blocks.push(serde_json::json!({
+            "type": "text",
+            "text": final_prompt
+        }));
+    }
+    prompt_blocks.extend(attachment_blocks);
+    prompt_blocks
 }
 
 /// Builds a compact, bounded prior-turn context recap when ACP `session/resume` fails
@@ -1131,18 +1151,15 @@ pub async fn send_prompt(
     } else {
         base_prompt
     };
-    let mut prompt_blocks = vec![serde_json::json!({
-        "type": "text",
-        "text": final_prompt
-    })];
-
+    let mut attachment_blocks = Vec::new();
     if let Some(att_list) = attachments.as_ref() {
         for att in att_list {
             if let Some(block) = build_attachment_acp_block_checked(att, &caps)? {
-                prompt_blocks.push(block);
+                attachment_blocks.push(block);
             }
         }
     }
+    let prompt_blocks = build_acp_prompt_blocks(&final_prompt, attachment_blocks);
 
     let prompt_params = serde_json::json!({
         "sessionId": acp_session_id,
@@ -1880,6 +1897,7 @@ mod tests {
         assert_eq!(sanitize_model_for_engine("agy", "claude-opus-4-6-thinking"), "claude-opus-4-6-thinking");
         assert_eq!(sanitize_model_for_engine("agy", "gpt-oss-120b-medium"), "gpt-oss-120b-medium");
         assert_eq!(sanitize_model_for_engine("agy", "gemini-4-argon"), "gemini-4-argon");
+        assert_eq!(sanitize_model_for_engine("agy", "gemini-helium-high"), "gemini-helium-high");
         assert_eq!(sanitize_model_for_engine("agy", "auto"), "auto");
         assert_eq!(sanitize_model_for_engine("agy", ""), "auto");
 
@@ -1888,6 +1906,8 @@ mod tests {
         assert_eq!(sanitize_model_for_engine("gemini", "claude-sonnet-4-6"), "auto");
         assert_eq!(sanitize_model_for_engine("gemini", "gpt-oss-120b-medium"), "auto");
         assert_eq!(sanitize_model_for_engine("gemini", "gemini-4-argon"), "auto");
+        assert_eq!(sanitize_model_for_engine("gemini", "gemini-helium"), "auto");
+        assert_eq!(sanitize_model_for_engine("gemini", "gemini-helium-xhigh"), "auto");
 
         // Native gemini models preserved
         assert_eq!(sanitize_model_for_engine("gemini", "gemini-2.5-pro"), "gemini-2.5-pro");
@@ -2278,6 +2298,32 @@ mod tests {
             &caps,
         ).unwrap();
         assert!(big_mp4_block.is_none());
+
+        // OpenDocument support (agy 1.6.1 multimodal read_file alignment)
+        for (fname, expected_mime) in [
+            ("notes.odt", "application/vnd.oasis.opendocument.text"),
+            ("budget.ods", "application/vnd.oasis.opendocument.spreadsheet"),
+            ("deck.odp", "application/vnd.oasis.opendocument.presentation"),
+        ] {
+            let od_path = tmp_dir.join(fname);
+            std::fs::write(&od_path, b"PK\x03\x04od-stub").unwrap();
+            let od_block = build_attachment_acp_block_checked(
+                &PromptAttachment { path: od_path.to_string_lossy().to_string(), mime_type: None, name: Some(fname.to_string()) },
+                &caps,
+            ).unwrap().expect("expected OpenDocument resource block");
+            assert_eq!(od_block["resource"]["mimeType"], expected_mime);
+        }
+
+        // Media-only ACP prompt omits blank text block while text+media and text-only preserve expected shape
+        let media_only = build_acp_prompt_blocks("   ", vec![audio_block.clone()]);
+        assert_eq!(media_only.len(), 1);
+        assert_eq!(media_only[0]["type"], "audio");
+        let text_and_media = build_acp_prompt_blocks("Transcribe this", vec![audio_block]);
+        assert_eq!(text_and_media.len(), 2);
+        assert_eq!(text_and_media[0]["type"], "text");
+        let empty_without_media = build_acp_prompt_blocks("", Vec::new());
+        assert_eq!(empty_without_media.len(), 1);
+        assert_eq!(empty_without_media[0]["type"], "text");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

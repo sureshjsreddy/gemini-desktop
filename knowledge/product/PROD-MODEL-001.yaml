@@ -3,7 +3,7 @@ type: product_standard
 title: Dual-Engine Model Routing & Categorization Standard (Gemini CLI & Antigravity)
 domain: product
 status: approved
-version: 1.9.0
+version: 1.10.0
 authority:
   level: official
   confidence: high
@@ -24,7 +24,7 @@ rule:
   "Model presets branch dynamically by `active_cli_engine` (`gemini` vs `agy`). Selections propagate via CLI args, `GEMINI_MODEL`, and ACP `session/set_model`, with automatic cross-engine fallback to `'auto'`."
 
 do:
-  - "Branch catalogs by engine: Gemini (`auto`, `auto-gemini-2.5`, Gemini 3/3.5/3.8, Gemini 2.5 + sunset notices, `Gemma 4` (`gemma-4-31b-it`), manual input) vs Antigravity (`orchestrator`, Gemini 4 Frontier incl. `gemini-4-argon`, `gemini-3.8-flash-*`, Claude, `gpt-oss-120b-medium`, manual input)."
+  - "Branch catalogs by engine: Gemini (`auto`, `auto-gemini-2.5`, Gemini 3/3.5/3.8, Gemini 2.5 + sunset notices, `Gemma 4` (`gemma-4-31b-it`), manual input) vs Antigravity (`orchestrator`, `Gemini Helium` (`gemini-helium-*`), Gemini 4 Frontier incl. `gemini-4-argon`, `gemini-3.8-flash-*`, Claude, `gpt-oss-120b-medium`, manual input)."
   - "Run `discover_gemini_models` (`agy models` vs `gemini models --output-format json` / unified `--list-models` fallback) and merge live ACP `acp-session-capabilities` model updates (`formatContextLimitLabel(inputTokens, outputTokens)` rendering context & output caps cleanly)."
   - "Sanitize incompatible saved models via `sanitize_model_for_engine` (`engineModels.ts` + `CliEngineAdapter::sanitize_model`), falling back to `'auto'` (`auto (fallback)`) while preserving per-(workspace, engine) models, and parse `/model <name>` / `/model set <name>` commands (`parseSlashModelCommand`) for mid-session switching."
   - "Send `session/set_model` over ACP prior to prompt dispatch or via `set_active_session_model` (`should_forward_session_model_to_acp`) unless sanitized model is `'auto'`."

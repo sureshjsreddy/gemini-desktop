@@ -2,6 +2,7 @@
   import type { SearchResult } from "$lib/types";
   import { Search, X, MessageSquare } from "lucide-svelte";
   import ModalShell from "$lib/components/ModalShell.svelte";
+  import { parseHighlightSnippet } from "$lib/utils/mentionFilter";
 
   let {
     isOpen = false,
@@ -48,10 +49,6 @@
   backdropClass="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-start justify-center pt-24 p-4"
   panelClass="w-full max-w-xl bg-surface border border-theme-default rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[70vh]"
 >
-      role="dialog"
-      aria-modal="true"
-      tabindex="-1"
-    >
       <!-- Search Input Header -->
       <div class="p-3 border-b border-subtle flex items-center gap-2.5 bg-surface-elevated/40">
         <Search size={16} class="text-accent-theme shrink-0" />
@@ -63,7 +60,7 @@
           placeholder="Search all conversations via SQLite FTS5... (Esc to close)"
           class="flex-1 bg-transparent text-primary-theme text-xs focus:outline-none placeholder:text-muted-theme"
         />
-        <button onclick={onClose} class="p-1 text-secondary-theme hover:text-primary-theme rounded">
+        <button type="button" onclick={onClose} class="p-1 text-secondary-theme hover:text-primary-theme rounded" aria-label="Close search">
           <X size={16} />
         </button>
       </div>
@@ -81,6 +78,7 @@
         {:else}
           {#each results as res}
             <button
+              type="button"
               onclick={() => {
                 onSelectResult(res);
                 onClose();
@@ -95,7 +93,13 @@
                 <span class="text-muted-theme uppercase">{res.role}</span>
               </div>
               <div class="text-xs text-secondary-theme line-clamp-2 select-none">
-                {@html res.snippet}
+                {#each parseHighlightSnippet(res.snippet || "") as seg}
+                  {#if seg.bold}
+                    <b class="text-primary-theme font-semibold">{seg.text}</b>
+                  {:else}
+                    {seg.text}
+                  {/if}
+                {/each}
               </div>
             </button>
           {/each}

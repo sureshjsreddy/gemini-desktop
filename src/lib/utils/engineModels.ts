@@ -30,6 +30,8 @@ export function sanitizeModelForEngine(model: string | undefined, engine: string
     const isAgySpecific =
       lower.startsWith("claude-") ||
       lower.startsWith("gpt-oss-") ||
+      lower === "gemini-helium" ||
+      lower.startsWith("gemini-helium-") ||
       lower === "gemini-4" ||
       lower.startsWith("gemini-4-") ||
       lower === "orchestrator" ||

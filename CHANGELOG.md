@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.22.0] - 2026-12-19
+
+### Added
+- **`Gemini Helium` Model Catalog & Live ACP Cache Refresh (`engines/agy.rs`, `engines/gemini.rs`, `engineModels.ts`, `WorkspaceModal.svelte`, `PROD-MODEL-001.yaml`)**:
+  - Added the **Gemini Helium (Frontier)** model group (`gemini-helium-xhigh`, `gemini-helium-high`, `gemini-helium-medium`, `gemini-helium-low`) to `AgyEngineAdapter::static_descriptor`.
+  - Added explicit `gemini-helium` / `gemini-helium-*` cross-engine fallback guards in `GeminiEngineAdapter::sanitize_model` and `sanitizeModelForEngine` so Helium IDs safely revert to `auto` when switching to `gemini`.
+  - Updated `WorkspaceModal.svelte` to reload cached live/ACP discovered models (`gemini_desktop_discovered_models_<engine>`) whenever the modal opens and refreshed the custom model placeholder.
+- **Media-Only Prompts & OpenDocument Attachments (`commands/session.rs`, `mentionFilter.ts`, `markdownMath.ts`, `+page.svelte`)**:
+  - Added OpenDocument MIME mappings (`.odt`, `.ods`, `.odp`) in `build_attachment_acp_block_with_mime` and added `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, and `.odp` to `FILE_EXT_PATTERN` so document links render as clickable file chips.
+  - Added `build_acp_prompt_blocks` to omit empty leading `text` blocks on media-only ACP `session/prompt` payloads (`agy 1.6.1` alignment).
+  - Added `formatAttachmentFallbackLabel` (`"(attached media)"`) in `mentionFilter.ts` so queued rows, user turns, and auto-generated titles for new conversations never appear blank on media-only submissions.
+- **Expanded Quota, AI Credits & Plan-Locked Error Classification (`acp_client/errors.rs`, `commands/setup.rs`)**:
+  - Classified `"Out of AI credits"` (`prepaid_empty`), `"third-party quota reached"` (`Third-party model quota reached`), and `"plan-locked"` / `"run /upgrade"` / `"Upgrade to keep going"` (`Plan or quota limit reached`) with model-switch guidance across both `classify_acp_error` and `classify_agy_test_error`.
+
+### Fixed & Hardened
+- **`ast-grep` Structural Search Filtering, Warnings & Truncation UX (`commands/power_tools.rs`, `SolutionExplorer.svelte`)**:
+  - Added `build_ast_grep_run_args` to exclude Markdown prose globs (`!*.md`, `!*.mdx`, `!*.markdown`, `!*.MD`, `!*.MDX`) when `--lang` is omitted—preventing tree-sitter Markdown from matching `_` tokens inside code patterns across `CHANGELOG.md` / `*.md`—while normalizing leading `.` on explicit `--lang` filters (e.g. `.py` → `py`) and preserving explicit Markdown searches.
+  - Added `build_ast_grep_notice` to surface `ERROR node`, `Warning:`/`error:` stderr guidance, and truncation warnings.
+  - Added `codeSearchTruncated` tracking (`N+ hits` badge + truncation banner for Text and AST modes), `Enter`/`Escape` keyboard handlers on the `astLangFilter` input, and an inline AST syntax tip on empty results.
+- **Settings File Corruption Guard & Atomic Symlink-Preserving Writes (`commands/settings.rs`)**:
+  - Added `read_existing_settings_for_merge` so structured settings saves return an error instead of falling back to `{}` and overwriting unreadable or corrupt `settings.json` files (`agy 1.6.1` alignment).
+  - Added `write_settings_preserving_symlink` to reject non-regular targets and write atomically through resolved symlinks via temp file + rename (POSIX `0o600`), preserving symlinked configs (`agy 1.5.32` alignment).
+- **Search History Popup Raw HTML Leak & XSS Fix (`SearchModal.svelte`, `mentionFilter.ts`)**:
+  - Removed stray `role="dialog" aria-modal="true" tabindex="-1" >` attributes left inside `<ModalShell>` that rendered as raw text in the Search History popup header.
+  - Extracted `parseHighlightSnippet` and replaced `{@html res.snippet}` with safe bold/plain text segments so FTS5 `<b>...</b>` matches highlight cleanly without injecting raw HTML from conversation content.
+
+### Changed & Verified
+- **Version Alignment**: Bumped `gemini-desktop` to `0.22.0` across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`; updated `README.md` with v0.22.0 capabilities.
+- **Test Coverage**: Added unit tests for `gemini-helium` sanitization/presets, `formatAttachmentFallbackLabel`, `parseHighlightSnippet` (incl. raw HTML safety), `.ods` link classification (`tests/pure-utils.test.mjs`), `test_ast_grep_args_and_notice_helpers` (`power_tools.rs`), `test_settings_merge_guard_refuses_to_overwrite_corrupt_settings` (`settings.rs`), OpenDocument `.odt`/`.ods`/`.odp` + `build_acp_prompt_blocks` (`session.rs`), and AI credits / `third-party quota` / `plan-locked` classification (`acp_client/tests.rs`, `setup.rs`).
+- **Verification**: Verified `npm test` (21/21 passing), `npm run check` (0 errors, 0 warnings), `cargo test --lib` (228/228 passing), and `akbo validate . -j` (29/29 valid units, 0 errors/warnings).
+- **Knowledge Base**: Updated `ARCH-ACP-001` (`v1.24.0`), `DEV-SVELTE-001` (`v1.22.0`), `DEV-TEST-001` (`v1.23.0`), `PROD-MODEL-001` (`v1.10.0`), `PROD-EXPLORER-001` (`v1.10.0`), `PROD-SETTINGS-001` (`v1.8.0`), `PROD-ATTACH-001` (`v1.6.0`), `PROD-SETUP-001` (`v1.12.0`), and `knowledge/index.yaml` (`last_updated: "2026-12-19"`).
+
+---
+
 ## [0.21.0] - 2026-12-18
 
 ### Added

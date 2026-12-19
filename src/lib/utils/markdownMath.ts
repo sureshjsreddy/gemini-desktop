@@ -7,7 +7,7 @@ export const ALLOWED_MARKDOWN_URI_REGEXP =
   /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|file|conversation):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$)|[a-zA-Z0-9_\-\.\/\\:]+)/i;
 
 const FILE_EXT_PATTERN =
-  /\.(md|markdown|txt|rs|ts|tsx|js|jsx|svelte|json|yaml|yml|toml|py|go|html|css|scss|less|sh|bat|cmd|log|diff|patch|c|cpp|h|hpp|java|kt|cs|rb|php|sql|vue|xml|env|csv|ini|conf|proto)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/i;
+  /\.(md|markdown|txt|rs|ts|tsx|js|jsx|svelte|json|yaml|yml|toml|py|go|html|css|scss|less|sh|bat|cmd|log|diff|patch|c|cpp|h|hpp|java|kt|cs|rb|php|sql|vue|xml|env|csv|ini|conf|proto|pdf|docx|xlsx|pptx|odt|ods|odp)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/i;
 
 export type MarkdownLinkKind = "web" | "conversation" | "file" | "other";
 

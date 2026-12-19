@@ -425,6 +425,9 @@
       skillsSyncResult = null;
       workspaceSearch = "";
       activeTab = "essentials";
+      liveDiscoveredModels = loadCachedDiscoveredModels(activeEngine);
+      discoveredEngine = liveDiscoveredModels.length > 0 ? activeEngine : null;
+      lastSyncedWorkspaceId = null;
       const target =
         (activeWorkspace && workspaces.find((w) => w.id === activeWorkspace.id)) ||
         activeWorkspace ||
@@ -1310,7 +1313,7 @@
                       type="text"
                       value={customModelInput}
                       oninput={onCustomModelInput}
-                      placeholder={activeEngine === "agy" ? "e.g. gemini-4-argon, gemini-3.8-flash-high, or custom model" : "e.g. gemini-3.8-flash, gemini-3.5-flash-lite, or custom model"}
+                      placeholder={activeEngine === "agy" ? "e.g. gemini-helium-high, gemini-4-hydrogen-high, or custom model" : "e.g. gemini-3.8-flash, gemini-3.5-flash-lite, or custom model"}
                       class="w-full px-2.5 py-1.5 bg-surface border border-theme-default rounded text-primary-theme font-mono text-xs focus:outline-none focus:border-accent-theme"
                     />
                     <span class="text-[10px] text-muted-theme mt-1 block">

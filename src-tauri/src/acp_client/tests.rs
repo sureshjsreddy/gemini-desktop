@@ -533,6 +533,21 @@ fn test_parse_agent_capabilities_and_error_formatting() {
     let auth_err = serde_json::json!({ "code": -32000, "message": "401 UNAUTHENTICATED" });
     assert!(format_acp_error_message(&auth_err).contains("Authentication required"));
 
+    let credits_err = serde_json::json!({ "code": -32000, "message": "Out of AI credits" });
+    assert_eq!(classify_acp_error(&credits_err).category, "prepaid_empty");
+
+    let third_party_quota = serde_json::json!({ "code": -32000, "message": "third-party quota reached" });
+    let tp_cls = classify_acp_error(&third_party_quota);
+    assert_eq!(tp_cls.category, "quota");
+    assert_eq!(tp_cls.headline, "Third-party model quota reached");
+    assert!(tp_cls.can_select_another_model);
+
+    let plan_err = serde_json::json!({ "code": -32000, "message": "Model is plan-locked. Run /upgrade to unlock." });
+    let plan_cls = classify_acp_error(&plan_err);
+    assert_eq!(plan_cls.category, "quota");
+    assert_eq!(plan_cls.headline, "Plan or quota limit reached");
+    assert!(plan_cls.can_select_another_model);
+
     let custom_resp = build_permission_response_with_answer(
         true,
         None,
