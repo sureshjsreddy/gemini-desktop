@@ -54,6 +54,7 @@ import "katex/dist/katex.min.css";
 import {
   ALLOWED_MARKDOWN_URI_REGEXP,
   classifyMarkdownLink,
+  preprocessAgentEmbedTags,
   transformMathSegments,
 } from "$lib/utils/markdownMath";
 import { findSafeStreamingSplitIndex } from "$lib/utils/streamingMarkdown";
@@ -171,6 +172,8 @@ let lastStreamPrefixHtml = "";
 function normalizeMarkdownInput(content: string): string {
   // Strip any internal CLI control tags like [MODE_UPDATE] autoEdit
   let sanitized = content.replace(/\[MODE_UPDATE\]\s*[a-zA-Z0-9_]*/g, "").trim();
+  // Convert <agent-embed> widgets into safe clickable Markdown links (`agy 1.6.2+`)
+  sanitized = preprocessAgentEmbedTags(sanitized);
   // Autolink standalone file references like "📄 filename.ext:line" if not already wrapped in markdown link
   sanitized = sanitized.replace(/(^|[\s\n])📄\s+([a-zA-Z0-9_\-\.\/\\]+\.[a-zA-Z0-9_]+(?::\d+(?::\d+)?)?)(?!\))/g, "$1[$2]($2)");
   return sanitized;

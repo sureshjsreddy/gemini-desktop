@@ -187,3 +187,37 @@ export function evaluateEscEscRewind(params: EscEscCheckParams): EscEscCheckResu
 
   return { nextLastEscTimeMs: params.nowMs, shouldOpenRewind: false };
 }
+
+/**
+ * Converts local `<agent-embed ...>` widget tags emitted by `agy 1.6.2+` into safe Markdown links
+ * (never inline raw HTML) so DOMPurify doesn't drop them silently.
+ */
+export function preprocessAgentEmbedTags(input: string): string {
+  if (!input || !input.toLowerCase().includes("<agent-embed")) return input;
+  const codeSegments: string[] = [];
+  let text = input.replace(/(```[\s\S]*?```|`[^`\n]+`)/g, (match) => {
+    const token = `@@GD_EMBED_CODE_${codeSegments.length}@@`;
+    codeSegments.push(match);
+    return token;
+  });
+
+  text = text.replace(
+    /<agent-embed\b([^>]*?)(?:\/>|>([\s\S]*?)<\/agent-embed>)/gi,
+    (_full, attrs: string) => {
+      const srcMatch =
+        attrs.match(/\b(?:src|path|file|href)\s*=\s*"([^"]+)"/i) ||
+        attrs.match(/\b(?:src|path|file|href)\s*=\s*'([^']+)'/i);
+      const titleMatch =
+        attrs.match(/\btitle\s*=\s*"([^"]+)"/i) ||
+        attrs.match(/\btitle\s*=\s*'([^']+)'/i);
+      const rawTarget = (srcMatch?.[1] || "").trim();
+      if (!rawTarget) return "";
+      const safeTarget = rawTarget.replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29"));
+      const baseName = rawTarget.split(/[\\/]/).pop() || rawTarget;
+      const label = (titleMatch?.[1] || baseName).trim();
+      return `[${label}](${safeTarget})`;
+    },
+  );
+
+  return text.replace(/@@GD_EMBED_CODE_(\d+)@@/g, (_, i) => codeSegments[Number(i)] ?? "");
+}

@@ -94,6 +94,7 @@ export interface ToolPermissionPayload {
   mcp_server?: string;
   questions?: AskQuestionItem[];
   auto_review?: AutoReviewMetadata | boolean | null;
+  requesting_subagent?: string;
 }
 
 export interface CliModelInfo {
@@ -186,6 +187,8 @@ export type AcpErrorCategory =
   | "proxy_auth"
   | "auth_required"
   | "network_tls"
+  | "model_unavailable"
+  | "timeout"
   | "sandbox_npm_missing"
   | "reasoning_output_limit"
   | "generic";
@@ -218,6 +221,7 @@ export interface AcpErrorNotice {
   actionUrl?: string;
   actionLabel?: string;
   canSelectAnotherModel: boolean;
+  retryable?: boolean;
 }
 
 export interface SessionStreamState {
@@ -553,6 +557,7 @@ export interface GlobalCliSettings {
   orchestrator?: Record<string, any> | null;
   usageIndicators?: string[] | null;
   permissions?: AgyPermissionsConfig | null;
+  useG1Credits?: boolean;
   agyAutoCompactOverride?: string;
   agyDisableEmbeddedRipgrep?: boolean;
 }
@@ -569,6 +574,7 @@ export interface SaveGlobalCliSettingsPayload {
   orchestrator?: Record<string, any> | null;
   usageIndicators?: string[] | null;
   permissions?: AgyPermissionsConfig | null;
+  useG1Credits?: boolean;
   agyAutoCompactOverride?: string;
   agyDisableEmbeddedRipgrep?: boolean;
 }
@@ -695,6 +701,12 @@ export interface PathAddResult {
   alreadyInPath: boolean;
 }
 
+export interface AgyPluginHookEntry {
+  event: string;
+  command: string;
+  hookName?: string;
+}
+
 export interface AgyPluginInfo {
   name: string;
   enabled: boolean;
@@ -707,6 +719,8 @@ export interface AgyPluginInfo {
   rules?: string[];
   mcpServers?: string[];
   logo?: string;
+  hooks?: AgyPluginHookEntry[];
+  needsReview?: boolean;
 }
 
 export interface AgyPluginOpResult {
@@ -859,6 +873,7 @@ export interface AgyAgentPersona {
   mainAgent?: boolean | null;
   commandExecutionPolicy?: string | null;
   body?: string | null;
+  extraFrontmatter?: string | null;
 }
 
 export interface GeminiSandboxReadiness {

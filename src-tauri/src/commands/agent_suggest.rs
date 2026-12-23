@@ -467,6 +467,7 @@ mod tests {
             main_agent: Some(false),
             command_execution_policy: None,
             body: None,
+            extra_frontmatter: None,
         }];
 
         let long_inv = "invariant line\n".repeat(400);

@@ -3,7 +3,7 @@ type: product_standard
 title: Dual-Engine Model Context Protocol (MCP) Server Configuration & Tool Ingestion
 domain: product
 status: approved
-version: 1.10.0
+version: 1.11.0
 authority:
   level: official
   confidence: high
@@ -22,7 +22,7 @@ rule:
 
 do:
   - "Resolve paths via `resolve_mcp_config_file`: Gemini (`~/.gemini/settings.json`, `<ws>/.gemini/settings.json`); `agy` (`~/.gemini/config/mcp_config.json`, `<ws>/.agents/mcp_config.json`)."
-  - "Preserve unrelated JSON keys and custom HTTP `headers` on save (`save_mcp_config_internal` applying POSIX `0o600` file permissions), support Gemini MCP schema fields (`httpUrl`, `trust`, `timeout`, `includeTools`, `excludeTools`) in `McpServerConfig` and `McpModal.svelte`, support `disabled: true` toggling, and offer Gemini->`agy` import (`import_mcp_from_gemini`, `detect_importable_gemini_mcp`)."
+  - "Preserve unrelated JSON keys and custom HTTP `headers` on save (`save_mcp_config_internal` reusing `read_existing_jsonc_for_merge` and `write_file_preserving_symlink` with retry + POSIX `0o600` permissions so corrupt/unreadable configs fail instead of overwriting with `{}`), parse `mcp_config.json`/`config.json` via `parse_jsonc_value` + `read_file_with_retry`, confine plugin `mcp.json`/`mcp_config.json` reads inside the plugin root (`is_path_confined_to_root`), support Gemini MCP schema fields (`httpUrl`, `trust`, `timeout`, `includeTools`, `excludeTools`) in `McpServerConfig` and `McpModal.svelte`, support `disabled: true` toggling, and offer Gemini->`agy` import (`import_mcp_from_gemini`, `detect_importable_gemini_mcp`)."
   - "Aggregate enabled plugin, global, and workspace servers in `get_active_mcp_bundle_for_session` / `get_active_mcp_servers_for_session`; normalize `httpUrl` alongside `url`/`serverUrl`, convert `env`/`headers` maps to `[{name, value}]` arrays, always emit `args` + `env` on stdio servers, omit non-standard `eager` fields from ACP `mcpServers` entries and pass `eagerMcpServers` via `build_agy_acp_session_meta` (`_meta.antigravity.eagerMcpServers` across `session/new`, `session/resume`, and `session/fork`), resolve missing `agy-node` -> `node`, and emit only namespaced `<plugin>_<server>` IDs (avoiding `agy` 5s preload timeouts)."
   - "Reset ACP session (`restart_gemini_session`) whenever MCP/plugin configs change, expose `diagnose_mcp_runtime` for BAIC/preload log diagnostics plus Gemini `diagnose_gemini_mcp_entries` checks (non-local `http://` HTTPS warnings, missing host binary, `npx` without `.gemini/sandbox.Dockerfile`, and `mcp.allowed`/`excluded` policy blocks), and provide 1-click presets in `mcpPresets.ts` for `chrome-devtools` (`chrome-devtools-mcp@latest`), `playwright` (`@playwright/mcp@latest`), and `akbo` (`akbo-cli@3.7.0`)."
 

@@ -681,7 +681,8 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                                 let raw_out = extract_tool_call_output_text(&val);
                                 // Deterministic context reduction: prune output stored in tool telemetry to 4KB max
                                 let pruned_out = raw_out.as_ref().map(|s| prune_terminal_output(s, 4096).0);
-                                (err_msg, pruned_out, None)
+                                // Forward updated params on tool_call_update when present (e.g. PreToolUse hook rewrites in agy 1.6.2+)
+                                (err_msg, pruned_out, params.filter(|p| !p.is_null()))
                             };
 
                             if acp_session.is_track_file_changes_enabled() {
@@ -958,6 +959,7 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                         .map(|s| s.to_string());
 
                     let auto_review = extract_auto_review_meta(&val);
+                    let requesting_subagent = extract_requesting_subagent(&val);
 
                     let mcp_server = val.pointer("/params/toolCall/server")
                         .or_else(|| val.pointer("/params/toolCall/serverName"))
@@ -1077,6 +1079,7 @@ pub fn handle_acp_line(line: &str, app_handle: &AppHandle, acp_session: &Arc<Acp
                         mcp_server,
                         questions,
                         auto_review,
+                        requesting_subagent,
                     });
                 }
                 _ => {

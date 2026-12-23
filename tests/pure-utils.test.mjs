@@ -9,6 +9,7 @@ import {
   supportsAcpUsageCommand,
   resolveDirectSubmitSlashCommand,
   resolveDualEngineSlashPromptExpansion,
+  shouldAutoTitleFromPrompt,
 } from "../src/lib/utils/engineModels.ts";
 import { parseDebugError } from "../src/lib/utils/debugParser.ts";
 import { isHiddenOrIgnored, isNodeVisible } from "../src/lib/utils/fileFilters.ts";
@@ -73,6 +74,7 @@ import {
   ALLOWED_MARKDOWN_URI_REGEXP,
   classifyMarkdownLink,
   extractConversationId,
+  preprocessAgentEmbedTags,
   stripLatexLabels,
   transformMathSegments,
   evaluateEscEscRewind,
@@ -1555,4 +1557,71 @@ test("agentSuggestions: akbo gating, scope resolution, token estimation, and cac
     { text: "two", bold: true },
   ]);
   assert.deepEqual(parseHighlightSnippet(""), []);
+});
+
+test("agy 1.6.1-1.6.3 alignment helpers: error classes, inline env guard, titles, and agent-embed", () => {
+  // Error classifications: model_unavailable, timeout, Go/Schannel TLS, org policy / billing region
+  const unavail = parseAcpErrorNotice({ message: "Requested model is unavailable for your license" });
+  assert.equal(unavail.category, "model_unavailable");
+  assert.equal(unavail.canSelectAnotherModel, true);
+  assert.equal(unavail.retryable, false);
+
+  const timedOut = parseAcpErrorNotice({ message: "context deadline exceeded while contacting endpoint" });
+  assert.equal(timedOut.category, "timeout");
+  assert.equal(timedOut.retryable, true);
+
+  const goTls = parseAcpErrorNotice({ message: "x509: certificate signed by unknown authority" });
+  assert.equal(goTls.category, "network_tls");
+  assert.equal(goTls.retryable, false);
+
+  const orgPolicy = parseAcpErrorNotice({ message: "Google Cloud organization policy blocks this model" });
+  assert.equal(orgPolicy.category, "forbidden_tos");
+  assert.equal(orgPolicy.canSelectAnotherModel, true);
+
+  // Inline env var persistent grant restriction (agy 1.6.1)
+  assert.equal(
+    restrictsPersistentPermissionGrant({
+      tool_name: "run_command",
+      kind: "execute",
+      parameters: { CommandLine: "HGMERGE=evil hg merge" },
+    }),
+    true,
+  );
+  assert.equal(
+    restrictsPersistentPermissionGrant({
+      tool_name: "run_command",
+      kind: "execute",
+      parameters: { CommandLine: "PYTHONBREAKPOINT=pdb.set_trace pytest" },
+    }),
+    true,
+  );
+  assert.equal(
+    restrictsPersistentPermissionGrant({
+      tool_name: "run_command",
+      kind: "execute",
+      parameters: { CommandLine: "git status" },
+    }),
+    false,
+  );
+
+  // Greeting-skipping auto-title (agy 1.6.3)
+  assert.equal(shouldAutoTitleFromPrompt("hi", false), false);
+  assert.equal(shouldAutoTitleFromPrompt("Hello!", false), false);
+  assert.equal(shouldAutoTitleFromPrompt("thanks", false), false);
+  assert.equal(shouldAutoTitleFromPrompt("Refactor", false), false);
+  assert.equal(shouldAutoTitleFromPrompt("src/main.rs", false), true);
+  assert.equal(shouldAutoTitleFromPrompt("Fix auth token expiry", false), true);
+  assert.equal(shouldAutoTitleFromPrompt("", true), true);
+
+  // <agent-embed> safe Markdown link conversion (agy 1.6.2) + balanced-paren file links (agy 1.6.1)
+  assert.equal(
+    preprocessAgentEmbedTags('See <agent-embed src="C:/tmp/report (1).html" title="Report" />'),
+    "See [Report](C:/tmp/report %281%29.html)",
+  );
+  assert.equal(
+    preprocessAgentEmbedTags('`<agent-embed src="ignore.html" />`'),
+    '`<agent-embed src="ignore.html" />`',
+  );
+  assert.equal(classifyMarkdownLink("file:///C:/app/(dashboard)/page.tsx"), "file");
+  assert.equal(classifyMarkdownLink("file:///C:/docs/notes (1).md"), "file");
 });

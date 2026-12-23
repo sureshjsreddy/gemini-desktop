@@ -29,10 +29,10 @@ pub fn get_mcp_config_internal(workspace_path: Option<&str>, engine: Option<&str
         });
     }
 
-    let content = std::fs::read_to_string(&file_path)
+    let content = crate::commands::read_file_with_retry(&file_path)
         .map_err(|e| format!("Failed to read MCP configuration file {}: {}", path_str, e))?;
 
-    let parsed: serde_json::Value = serde_json::from_str(crate::commands::strip_utf8_bom(&content))
+    let parsed: serde_json::Value = crate::commands::parse_jsonc_value(&content)
         .map_err(|e| format!("Failed to parse MCP configuration JSON in {}: {}", path_str, e))?;
 
     let mcp_servers = if let Some(servers) = parsed.get("mcpServers") {
@@ -64,14 +64,8 @@ pub fn save_mcp_config_internal(
             .map_err(|e| format!("Failed to create settings directory {:?}: {}", parent, e))?;
     }
 
-    let mut root_json: serde_json::Value = if file_path.exists() {
-        let content = std::fs::read_to_string(&file_path)
-            .unwrap_or_else(|_| "{}".to_string());
-        serde_json::from_str(crate::commands::strip_utf8_bom(&content))
-            .unwrap_or_else(|_| serde_json::json!({}))
-    } else {
-        serde_json::json!({})
-    };
+    let mut root_json = crate::commands::read_existing_jsonc_for_merge(&file_path, false)?
+        .unwrap_or_else(|| serde_json::json!({}));
 
     if !root_json.is_object() {
         root_json = serde_json::json!({});
@@ -82,14 +76,8 @@ pub fn save_mcp_config_internal(
     let pretty_str = serde_json::to_string_pretty(&root_json)
         .map_err(|e| format!("Failed to serialize settings JSON: {}", e))?;
 
-    std::fs::write(&file_path, pretty_str)
+    crate::commands::write_file_preserving_symlink(&file_path, &pretty_str)
         .map_err(|e| format!("Failed to write settings file {}: {}", path_str, e))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o600));
-    }
 
     Ok(McpConfigResponse {
         file_path: path_str,
@@ -434,8 +422,8 @@ pub fn get_active_mcp_bundle_for_session(
             let mut enabled_plugins_map: HashMap<String, bool> = HashMap::new();
             let config_file = config_dir.join("config.json");
             if config_file.is_file() {
-                if let Ok(content) = std::fs::read_to_string(&config_file) {
-                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(crate::commands::strip_utf8_bom(&content)) {
+                if let Ok(content) = crate::commands::read_file_with_retry(&config_file) {
+                    if let Ok(parsed) = crate::commands::parse_jsonc_value(&content) {
                         if let Some(plugins_obj) = parsed.get("plugins").and_then(|p| p.as_object()) {
                             for (p_name, p_val) in plugins_obj {
                                 let is_enabled = p_val.get("enabled")
@@ -485,8 +473,12 @@ pub fn get_active_mcp_bundle_for_session(
                             }
                         };
 
-                        if let Ok(content) = std::fs::read_to_string(&plugin_mcp_file) {
-                            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(crate::commands::strip_utf8_bom(&content)) {
+                        if !crate::commands::plugins::is_path_confined_to_root(&plugin_mcp_file, &plugin_dir) {
+                            continue;
+                        }
+
+                        if let Ok(content) = crate::commands::read_file_with_retry(&plugin_mcp_file) {
+                            if let Ok(parsed) = crate::commands::parse_jsonc_value(&content) {
                                 if let Some(servers) = parsed.get("mcpServers").and_then(|s| s.as_object()) {
                                     let plugin_dir_str = plugin_dir.to_string_lossy().to_string();
                                     for (raw_s_name, s_cfg) in servers {
@@ -736,8 +728,8 @@ pub fn diagnose_gemini_mcp_entries(servers: &[serde_json::Value], workspace_path
         if !path.is_file() {
             return;
         }
-        if let Ok(raw) = std::fs::read_to_string(path) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(crate::commands::strip_utf8_bom(&raw)) {
+        if let Ok(raw) = crate::commands::read_file_with_retry(path) {
+            if let Ok(val) = crate::commands::parse_jsonc_value(&raw) {
                 if let Some(arr) = val.pointer("/mcp/allowed").and_then(|v| v.as_array()) {
                     *allowed = Some(
                         arr.iter()
@@ -1224,6 +1216,29 @@ W1125 09:37:06.200000 12 mcp_manager.go:100] mcp disabled by BAIC admin controls
         assert!(diags.iter().any(|w| w.contains("plain_remote") && w.contains("https://")));
         assert!(!diags.iter().any(|w| w.contains("local_ok")));
         assert!(diags.iter().any(|w| w.contains("missing_bin") && w.contains("not found")));
+
+        let _ = std::fs::remove_dir_all(&temp_ws);
+    }
+
+    #[test]
+    fn test_mcp_jsonc_read_and_corrupt_write_guard() {
+        let temp_ws = std::env::temp_dir().join(format!("gemini_mcp_jsonc_{}", uuid::Uuid::new_v4()));
+        let agy_dir = temp_ws.join(".agents");
+        std::fs::create_dir_all(&agy_dir).unwrap();
+        let mcp_path = agy_dir.join("mcp_config.json");
+        std::fs::write(
+            &mcp_path,
+            "// comment\n{\n  \"mcpServers\": {\n    \"demo\": { \"command\": \"node\", },\n  },\n}\n",
+        )
+        .unwrap();
+
+        let ws_str = temp_ws.to_string_lossy().to_string();
+        let loaded = get_mcp_config_internal(Some(&ws_str), Some("agy")).unwrap();
+        assert_eq!(loaded.mcp_servers["demo"]["command"], "node");
+
+        std::fs::write(&mcp_path, "{ broken json").unwrap();
+        assert!(save_mcp_config_internal(Some(&ws_str), Some("agy"), serde_json::json!({})).is_err());
+        assert_eq!(std::fs::read_to_string(&mcp_path).unwrap(), "{ broken json");
 
         let _ = std::fs::remove_dir_all(&temp_ws);
     }

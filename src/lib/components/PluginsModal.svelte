@@ -338,12 +338,34 @@
     return plugin.name;
   }
 
+  let expandedHooksPluginKey = $state<string | null>(null);
+
   async function handleTogglePlugin(plugin: AgyPluginInfo) {
+    const targetState = !plugin.enabled;
+    if (targetState && (plugin.needsReview || (plugin.hooks && plugin.hooks.length > 0))) {
+      const hookPreview =
+        plugin.hooks && plugin.hooks.length > 0
+          ? plugin.hooks
+              .slice(0, 8)
+              .map((h) => `• [${h.event}] ${h.command}`)
+              .join("\n") + (plugin.hooks.length > 8 ? `\n...and ${plugin.hooks.length - 8} more` : "")
+          : "(Plugin is flagged 'needs review' by Antigravity CLI)";
+      const confirmed = await dialogManager.confirm(
+        `Review hooks before enabling "${plugin.displayName || plugin.name}":\n\n${hookPreview}\n\nThese commands execute locally during CLI sessions. Enable this plugin?`,
+        {
+          title: plugin.needsReview ? "Plugin Review Required" : "Review Plugin Hooks",
+          confirmText: "Enable Plugin",
+        }
+      );
+      if (!confirmed) return;
+    }
+
     isSubmitting = true;
     statusMessage = null;
-    const targetState = !plugin.enabled;
     const targetName = resolvePluginTargetName(plugin);
     try {
+      // Stop any active agy acp session before mutating plugins to avoid Windows MCP folder locks (agy 1.6.3)
+      await invoke("restart_gemini_session").catch(() => {});
       const res = await invoke<AgyPluginOpResult>("toggle_agy_plugin", {
         name: targetName,
         enabled: targetState,
@@ -351,7 +373,9 @@
       if (res.success) {
         statusMessage = { text: res.message, type: "success" };
         plugin.enabled = targetState;
-        await invoke("restart_gemini_session").catch(() => {});
+        if (targetState) {
+          plugin.needsReview = false;
+        }
       } else {
         statusMessage = { text: res.message, type: "error" };
       }
@@ -373,12 +397,13 @@
     statusMessage = null;
     const targetName = resolvePluginTargetName(plugin);
     try {
+      // Release running plugin MCP server file handles before uninstalling on Windows (agy 1.6.3)
+      await invoke("restart_gemini_session").catch(() => {});
       const res = await invoke<AgyPluginOpResult>("uninstall_agy_plugin", {
         name: targetName,
       });
       if (res.success) {
         statusMessage = { text: res.message, type: "success" };
-        await invoke("restart_gemini_session").catch(() => {});
         await loadPlugins();
       } else {
         statusMessage = { text: res.message, type: "error" };
@@ -395,13 +420,14 @@
     isSubmitting = true;
     statusMessage = { text: `Installing plugin "${target}"...`, type: "info" };
     try {
+      // Release running plugin MCP server file handles before install/upgrade on Windows (agy 1.6.3)
+      await invoke("restart_gemini_session").catch(() => {});
       const res = await invoke<AgyPluginOpResult>("install_agy_plugin", {
         target: target.trim(),
       });
       if (res.success) {
         statusMessage = { text: res.message, type: "success" };
         customInstallTarget = "";
-        await invoke("restart_gemini_session").catch(() => {});
         await loadPlugins();
         await loadAkboEnvironmentStatus();
         activeTab = "installed";
@@ -496,12 +522,12 @@
       type: "info",
     };
     try {
+      await invoke("restart_gemini_session").catch(() => {});
       const res = await invoke<AgyPluginOpResult>("import_claude_plugins_via_agy", {
         force: useForce,
       });
       statusMessage = { text: res.message, type: res.success ? "success" : "error" };
       if (res.success) {
-        await invoke("restart_gemini_session").catch(() => {});
         await loadPlugins();
       }
     } catch (e: any) {
@@ -852,15 +878,11 @@
                   >
                     <div class="flex items-start justify-between gap-3">
                       <div class="flex items-start gap-3 min-w-0">
-                        <div class="w-10 h-10 rounded-xl bg-surface-elevated border border-subtle flex items-center justify-center text-accent-theme font-bold font-mono text-sm shrink-0 shadow-2xs">
-                          {#if plugin.logo}
-                            <img src={plugin.logo} alt={plugin.name} class="w-6 h-6 object-contain" />
-                          {:else}
-                            {plugin.name.slice(0, 2).toUpperCase()}
-                          {/if}
+                        <div class="w-10 h-10 rounded-xl bg-surface-elevated border border-subtle flex items-center justify-center text-accent-theme font-bold font-mono text-sm shrink-0 shadow-2xs" title="Remote plugin logos are blocked by policy">
+                          {plugin.name.slice(0, 2).toUpperCase()}
                         </div>
                         <div class="min-w-0">
-                          <div class="flex items-center gap-2">
+                          <div class="flex items-center gap-2 flex-wrap">
                             <span class="font-semibold text-xs text-primary-theme truncate">
                               {plugin.displayName || plugin.name}
                             </span>
@@ -875,6 +897,11 @@
                             {#if plugin.source}
                               <span class="text-[9px] uppercase tracking-wider font-semibold px-1.5 py-0.2 rounded bg-accent-theme/10 text-accent-theme border border-accent-theme/20">
                                 {plugin.source}
+                              </span>
+                            {/if}
+                            {#if plugin.needsReview}
+                              <span class="text-[9px] uppercase tracking-wider font-semibold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                                needs review
                               </span>
                             {/if}
                           </div>
@@ -942,6 +969,18 @@
                             <Shield size={11} class="text-sky-400" />
                             <span>Rules</span>
                           </span>
+                        {/if}
+                        {#if plugin.hooks && plugin.hooks.length > 0}
+                          {@const pluginKey = `${plugin.name}@${plugin.source || ''}`}
+                          <button
+                            type="button"
+                            onclick={() => (expandedHooksPluginKey = expandedHooksPluginKey === pluginKey ? null : pluginKey)}
+                            class="flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 cursor-pointer transition-colors"
+                            title="Inspect read-only plugin hooks and commands"
+                          >
+                            <AlertCircle size={11} />
+                            <span>{plugin.hooks.length} {plugin.hooks.length === 1 ? 'Hook' : 'Hooks'} (read-only)</span>
+                          </button>
                         {/if}
                         {#if plugin.name === "akbo" && akboCliStatus}
                           <Tooltip
@@ -1048,6 +1087,23 @@
                         {/if}
                       </div>
                     </div>
+
+                    {#if plugin.hooks && plugin.hooks.length > 0 && expandedHooksPluginKey === `${plugin.name}@${plugin.source || ''}`}
+                      <div class="p-3 rounded-lg bg-app border border-amber-500/25 space-y-1.5 text-[11px]">
+                        <div class="flex items-center justify-between">
+                          <span class="font-semibold text-amber-300">Read-Only Hook Commands (hooks.json)</span>
+                          <span class="text-[10px] text-muted-theme">Executed on local events</span>
+                        </div>
+                        <div class="space-y-1 max-h-40 overflow-y-auto font-mono">
+                          {#each plugin.hooks as hook}
+                            <div class="px-2 py-1 rounded bg-surface border border-subtle text-[10px] text-secondary-theme flex items-start gap-2">
+                              <span class="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 shrink-0">{hook.event}</span>
+                              <span class="break-all select-all text-primary-theme">{hook.command}</span>
+                            </div>
+                          {/each}
+                        </div>
+                      </div>
+                    {/if}
 
                     {#if plugin.name === "akbo" && isPoolConfigOpen}
                       <div class="mt-2 p-3.5 rounded-xl bg-surface-elevated/70 border border-subtle space-y-3">
@@ -1265,7 +1321,7 @@
                 <input
                   type="text"
                   bind:value={customInstallTarget}
-                  placeholder="Install plugin by ID or GitHub repo (e.g. 'linear' or 'user/plugin-name')..."
+                  placeholder="Plugin name (no @marketplace needed), user/repo, or https://github.com/owner/repo..."
                   class="flex-1 px-3 py-2 rounded-lg bg-surface border border-theme-default text-xs text-primary-theme placeholder:text-muted-theme focus:outline-hidden focus:border-accent-theme/60 transition-colors"
                 />
                 <button

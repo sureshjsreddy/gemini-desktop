@@ -30,19 +30,30 @@
   } = $props();
 
   let customAnswer = $state("");
+  let rejectNote = $state("");
+  let showRejectAmend = $state(false);
   let preview = $derived(extractPermissionPreviewData(toolPermission.content, toolPermission.parameters));
   let escalationTrigger = $derived(extractAutoReviewEscalationTrigger(toolPermission.auto_review));
 
   $effect(() => {
-    // Reset free-form input when advancing to a different permission prompt
+    // Reset free-form input and reject amendment state when advancing to a different permission prompt
     void toolPermission.request_id;
     customAnswer = "";
+    rejectNote = "";
+    showRejectAmend = false;
   });
 
   let isAskQuestion = $derived(
     (toolPermission.tool_name || "").toLowerCase().includes("askquestion") ||
     (toolPermission.tool_name || "").toLowerCase().includes("ask_question") ||
     (Array.isArray(toolPermission.questions) && toolPermission.questions.length > 0)
+  );
+  let isEditApproval = $derived(
+    !isAskQuestion && (
+      toolPermission.kind === "edit" ||
+      preview.diffs.length > 0 ||
+      /(?:write|edit|create|replace|patch)/i.test(toolPermission.tool_name || "")
+    )
   );
   let hasSensitiveTarget = $derived(
     collectPermissionPaths(toolPermission).some((p) => isSensitivePermissionPath(p))
@@ -86,6 +97,11 @@
             <span class="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-purple-500/15 text-purple-400 border border-purple-500/30 flex items-center gap-1">
               <Server size={11} class="shrink-0" />
               <span>MCP: {toolPermission.mcp_server}</span>
+            </span>
+          {/if}
+          {#if toolPermission.requesting_subagent}
+            <span class="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30">
+              Subagent: {toolPermission.requesting_subagent}
             </span>
           {/if}
           {#if escalationTrigger}
@@ -256,8 +272,61 @@
     </div>
   {/if}
 
+  {#if isEditApproval && showRejectAmend}
+    <div class="mt-3 space-y-1.5">
+      <div class="flex items-center justify-between text-[10px] text-secondary-theme">
+        <span class="font-semibold">Reject with amendment note</span>
+        <button
+          type="button"
+          onclick={() => {
+            showRejectAmend = false;
+            rejectNote = "";
+          }}
+          class="text-muted-theme hover:text-primary-theme cursor-pointer"
+        >
+          Cancel
+        </button>
+      </div>
+      <div class="flex items-end gap-2">
+        <textarea
+          bind:value={rejectNote}
+          rows={Math.min(5, Math.max(1, rejectNote.split("\n").length))}
+          placeholder="Tell the agent how to amend this edit (Enter rejects with note, Shift+Enter for newline)..."
+          onkeydown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && rejectNote.trim()) {
+              e.preventDefault();
+              const rejectOpt = toolPermission.options?.find((o) => o.kind?.startsWith("reject"));
+              onRespond(toolPermission.request_id, rejectOpt?.option_id, false, rejectNote.trim());
+            }
+          }}
+          class="flex-1 px-3 py-1.5 rounded-lg bg-app border border-rose-500/40 text-xs text-primary-theme focus:outline-none focus:border-rose-400 resize-none max-h-28 overflow-y-auto"
+        ></textarea>
+        <button
+          type="button"
+          disabled={!rejectNote.trim()}
+          onclick={() => {
+            const rejectOpt = toolPermission.options?.find((o) => o.kind?.startsWith("reject"));
+            onRespond(toolPermission.request_id, rejectOpt?.option_id, false, rejectNote.trim());
+          }}
+          class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-40 shrink-0"
+        >
+          Reject &amp; Send
+        </button>
+      </div>
+    </div>
+  {/if}
+
   <!-- Dynamic Options Buttons -->
   <div class="flex items-center justify-end flex-wrap gap-2 mt-3.5">
+    {#if isEditApproval && !showRejectAmend}
+      <button
+        type="button"
+        onclick={() => (showRejectAmend = true)}
+        class="mr-auto px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-surface hover:bg-surface-hover text-secondary-theme hover:text-rose-400 border border-subtle transition-colors cursor-pointer"
+      >
+        Amend &amp; Reject...
+      </button>
+    {/if}
     {#if toolPermission.options && toolPermission.options.length > 0}
       <div class="flex items-center flex-wrap gap-2 justify-end">
         {#each toolPermission.options as opt}
@@ -266,7 +335,7 @@
               toolPermission.request_id,
               opt.option_id,
               opt.kind?.startsWith("allow") ?? true,
-              customAnswer.trim() || undefined
+              (opt.kind?.startsWith("reject") ? rejectNote.trim() : customAnswer.trim()) || undefined
             )}
             class="px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer {
               opt.kind?.startsWith('allow') || opt.name.toLowerCase().includes('allow')

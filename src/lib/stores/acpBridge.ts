@@ -172,7 +172,8 @@ export function createAcpEventBridge(deps: AcpBridgeDeps): {
             const current = state.streamingText;
             if (!current || cleanDelta.startsWith(current)) {
               state.streamingText = cleanDelta;
-            } else if (!current.endsWith(cleanDelta)) {
+            } else if (!(is_done && current.endsWith(cleanDelta))) {
+              // Append incremental chunks unconditionally while ignoring duplicate final echoes on turn end.
               state.streamingText += cleanDelta;
             }
           }
@@ -286,7 +287,7 @@ export function createAcpEventBridge(deps: AcpBridgeDeps): {
             summary: payload.summary || prev.summary,
             error: payload.error || prev.error,
             raw_output: payload.raw_output || prev.raw_output,
-            parameters: payload.parameters || prev.parameters,
+            parameters: payload.parameters ?? prev.parameters,
             duration_ms: duration ?? prev.duration_ms,
             auto_review: payload.auto_review ?? prev.auto_review,
           };

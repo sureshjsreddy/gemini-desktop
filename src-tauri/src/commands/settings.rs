@@ -83,6 +83,8 @@ pub struct GlobalCliSettings {
     #[serde(default)]
     pub permissions: Option<PermissionsConfig>,
     #[serde(default)]
+    pub use_g1_credits: Option<bool>,
+    #[serde(default)]
     pub agy_auto_compact_override: Option<String>,
     #[serde(default)]
     pub agy_disable_embedded_ripgrep: Option<bool>,
@@ -108,6 +110,8 @@ pub struct SaveGlobalCliSettingsPayload {
     pub usage_indicators: Option<Vec<String>>,
     #[serde(default)]
     pub permissions: Option<PermissionsConfig>,
+    #[serde(default)]
+    pub use_g1_credits: Option<bool>,
     #[serde(default)]
     pub agy_auto_compact_override: Option<String>,
     #[serde(default)]
@@ -156,6 +160,7 @@ pub async fn get_global_cli_settings(
             orchestrator: None,
             usage_indicators: if engine == "agy" { Some(Vec::new()) } else { None },
             permissions: Some(PermissionsConfig::default()),
+            use_g1_credits: if engine == "agy" { Some(false) } else { None },
             agy_auto_compact_override,
             agy_disable_embedded_ripgrep,
         });
@@ -163,13 +168,13 @@ pub async fn get_global_cli_settings(
 
     let path_str_clone = path_str.clone();
     let content = tokio::task::spawn_blocking(move || {
-        std::fs::read_to_string(&file_path)
+        crate::commands::read_file_with_retry(&file_path)
             .map_err(|e| format!("Failed to read settings file {}: {}", path_str_clone, e))
     })
     .await
     .map_err(|e| format!("Settings read task failed: {}", e))??;
 
-    let parsed: serde_json::Value = serde_json::from_str(crate::commands::strip_utf8_bom(&content))
+    let parsed: serde_json::Value = crate::commands::parse_jsonc_value(&content)
         .unwrap_or_else(|_| serde_json::json!({}));
 
     // Extract chatCompression
@@ -231,6 +236,7 @@ pub async fn get_global_cli_settings(
     let orchestrator = parsed.get("orchestrator").cloned();
     let usage_indicators = parse_usage_indicators(&parsed);
     let permissions = parse_permissions_config(&parsed);
+    let use_g1_credits = parsed.get("useG1Credits").and_then(|v| v.as_bool());
 
     let redacted = redact_sensitive_cli_settings_for_display(&parsed);
     let raw_json_for_display = if redacted != parsed {
@@ -252,6 +258,7 @@ pub async fn get_global_cli_settings(
         orchestrator,
         usage_indicators,
         permissions,
+        use_g1_credits,
         agy_auto_compact_override,
         agy_disable_embedded_ripgrep,
     })
@@ -334,6 +341,12 @@ pub fn apply_agy_structured_settings(
             } else {
                 obj.insert("usageIndicators".to_string(), serde_json::Value::Array(clean));
             }
+        }
+    }
+
+    if let Some(use_credits) = payload.use_g1_credits {
+        if let Some(obj) = target_json.as_object_mut() {
+            obj.insert("useG1Credits".to_string(), serde_json::Value::Bool(use_credits));
         }
     }
 
@@ -458,7 +471,7 @@ pub async fn save_global_cli_settings(
     let mut target_json: serde_json::Value = if let Some(ref raw) = payload.raw_json {
         let trimmed = crate::commands::strip_utf8_bom(raw).trim();
         if !trimmed.is_empty() {
-            serde_json::from_str(trimmed)
+            crate::commands::parse_jsonc_value(trimmed)
                 .map_err(|e| format!("Invalid JSON syntax in raw settings: {}", e))?
         } else {
             existing_on_disk.clone().unwrap_or_else(|| serde_json::json!({}))
@@ -589,17 +602,6 @@ pub async fn get_cli_engines_status(state: State<'_, AppState>) -> Result<CliEng
     })
 }
 
-fn read_or_create_base_json(path: &std::path::Path) -> Result<serde_json::Value, String> {
-    if path.exists() {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("Failed to read existing settings: {}", e))?;
-        serde_json::from_str(crate::commands::strip_utf8_bom(&content))
-            .map_err(|e| format!("Failed to parse existing settings JSON: {}", e))
-    } else {
-        Ok(serde_json::json!({}))
-    }
-}
-
 /// Reads an existing `settings.json` before applying structured updates.
 /// When no raw JSON override is supplied, read/parse errors fail instead of
 /// silently returning `None` and overwriting the user's file with defaults.
@@ -607,19 +609,7 @@ pub fn read_existing_settings_for_merge(
     path: &std::path::Path,
     has_raw_override: bool,
 ) -> Result<Option<serde_json::Value>, String> {
-    if !path.exists() && std::fs::symlink_metadata(path).is_err() {
-        return Ok(None);
-    }
-    match read_or_create_base_json(path) {
-        Ok(val) => Ok(Some(val)),
-        Err(err) => {
-            if has_raw_override {
-                Ok(None)
-            } else {
-                Err(err)
-            }
-        }
-    }
+    crate::commands::read_existing_jsonc_for_merge(path, has_raw_override)
 }
 
 /// Writes `settings.json` atomically through any resolved symlink target so
@@ -628,48 +618,7 @@ pub fn write_settings_preserving_symlink(
     path: &std::path::Path,
     content: &str,
 ) -> Result<(), String> {
-    let target = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            let resolved = std::fs::canonicalize(path)
-                .map_err(|e| format!("Failed to resolve symlink {}: {}", path.display(), e))?;
-            if !resolved.is_file() {
-                return Err(format!("Settings symlink target is not a regular file: {}", resolved.display()));
-            }
-            resolved
-        }
-        Ok(meta) => {
-            if !meta.is_file() {
-                return Err(format!("Settings path is not a regular file: {}", path.display()));
-            }
-            path.to_path_buf()
-        }
-        Err(_) => path.to_path_buf(),
-    };
-
-    let parent = target
-        .parent()
-        .ok_or_else(|| format!("Invalid settings target directory: {}", target.display()))?;
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("settings.json");
-    let tmp_path = parent.join(format!(".{}.tmp.{}", file_name, uuid::Uuid::new_v4()));
-
-    std::fs::write(&tmp_path, content)
-        .map_err(|e| format!("Failed to write temporary settings file: {}", e))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
-    }
-
-    if let Err(err) = std::fs::rename(&tmp_path, &target) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("Failed to finalize settings file {}: {}", target.display(), err));
-    }
-
-    Ok(())
+    crate::commands::write_file_preserving_symlink(path, content)
 }
 
 fn ensure_object(root: &mut serde_json::Value, key: &str) {
@@ -1484,6 +1433,7 @@ Showing 2 of 82 conversations (use --limit 0 to show all).";
             orchestrator: None,
             usage_indicators: None,
             permissions: None,
+            use_g1_credits: None,
             agy_auto_compact_override: None,
             agy_disable_embedded_ripgrep: None,
         };
@@ -1505,6 +1455,7 @@ Showing 2 of 82 conversations (use --limit 0 to show all).";
             orchestrator: None,
             usage_indicators: None,
             permissions: None,
+            use_g1_credits: None,
             agy_auto_compact_override: None,
             agy_disable_embedded_ripgrep: None,
         };
@@ -1558,10 +1509,12 @@ Showing 2 of 82 conversations (use --limit 0 to show all).";
                 deny: vec!["run_command(rm -rf *)".to_string()],
                 ask: vec!["write_file(.env*)".to_string()],
             }),
+            use_g1_credits: Some(false),
             agy_auto_compact_override: None,
             agy_disable_embedded_ripgrep: None,
         };
         apply_agy_structured_settings(&mut settings, &payload);
+        assert_eq!(settings["useG1Credits"], false);
         assert_eq!(
             parse_usage_indicators(&settings).unwrap(),
             vec!["context".to_string(), "quota".to_string(), "reset".to_string()]

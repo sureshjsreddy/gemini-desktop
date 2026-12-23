@@ -13,6 +13,8 @@ pub struct AcpErrorClassification {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_label: Option<String>,
     pub can_select_another_model: bool,
+    #[serde(default)]
+    pub retryable: bool,
 }
 
 fn extract_safe_https_url(text: &str, err_val: Option<&Value>) -> Option<String> {
@@ -76,6 +78,7 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_url,
             action_label: None,
             can_select_another_model: false,
+            retryable: false,
         }
     } else if lower.contains("invalid google_cloud_location")
         || (lower.contains("google_cloud_location")
@@ -91,6 +94,7 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_url,
             action_label: None,
             can_select_another_model: false,
+            retryable: false,
         }
     } else if lower.contains("unauthenticated") || lower.contains("401") || lower.contains("invalid api key") {
         AcpErrorClassification {
@@ -103,6 +107,23 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_url,
             action_label: None,
             can_select_another_model: false,
+            retryable: false,
+        }
+    } else if lower.contains("organization policy")
+        || lower.contains("org policy")
+        || (lower.contains("paid billing account") && lower.contains("region"))
+    {
+        AcpErrorClassification {
+            category: "forbidden_tos".to_string(),
+            headline: "Model blocked by organization policy or billing region".to_string(),
+            details: format!(
+                "{}. Verify your Google Cloud organization policy, paid billing account in a supported region, or switch models.",
+                combined
+            ),
+            action_label: action_url.as_ref().map(|_| "Learn more".to_string()),
+            action_url,
+            can_select_another_model: true,
+            retryable: false,
         }
     } else if lower.contains("403")
         || lower.contains("forbidden")
@@ -119,6 +140,7 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_label: action_url.as_ref().map(|_| "Open Appeal / Account Link".to_string()),
             action_url,
             can_select_another_model: false,
+            retryable: false,
         }
     } else if (lower.contains("prepaid") || lower.contains("ai credit") || lower.contains("ai credits"))
         && (lower.contains("empty")
@@ -137,6 +159,7 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_label: action_url.as_ref().map(|_| "Learn more".to_string()),
             action_url,
             can_select_another_model: true,
+            retryable: false,
         }
     } else if lower.contains("5-hour")
         || lower.contains("5 hour")
@@ -151,6 +174,7 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_url,
             action_label: None,
             can_select_another_model: true,
+            retryable: false,
         }
     } else if (lower.contains("reasoning") && lower.contains("output"))
         || (lower.contains("thinking") && lower.contains("output token"))
@@ -166,6 +190,7 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_url,
             action_label: None,
             can_select_another_model: true,
+            retryable: false,
         }
     } else if lower.contains("prepaid")
         || lower.contains("402")
@@ -195,6 +220,7 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_label: action_url.as_ref().map(|_| "Learn more".to_string()),
             action_url,
             can_select_another_model: true,
+            retryable: false,
         }
     } else if (lower.contains("https:") || lower.contains("https"))
         && (lower.contains("googlecredentialprovider")
@@ -211,23 +237,70 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_url,
             action_label: None,
             can_select_another_model: false,
+            retryable: false,
         }
     } else if lower.contains("unable_to_verify_leaf_signature")
         || lower.contains("self_signed_cert_in_chain")
         || lower.contains("err_tls_cert_altname_invalid")
+        || lower.contains("x509:")
+        || lower.contains("sec_e_untrusted_root")
+        || lower.contains("certificate verify failed")
+        || lower.contains("tls: failed to verify")
+        || lower.contains("unknown authority")
         || lower.contains("enetunreach")
         || lower.contains("ehostunreach")
     {
         AcpErrorClassification {
             category: "network_tls".to_string(),
-            headline: "TLS certificate or network route error (fast-failed)".to_string(),
+            headline: "TLS certificate or network route error (non-retryable)".to_string(),
             details: format!(
-                "{}. Verify NODE_EXTRA_CA_CERTS, HTTPS_PROXY / ALL_PROXY, or corporate VPN connectivity.",
+                "{}. Verify NODE_EXTRA_CA_CERTS, HTTPS_PROXY / ALL_PROXY, corporate CA trust, or VPN connectivity.",
                 combined
             ),
             action_url,
             action_label: None,
             can_select_another_model: false,
+            retryable: false,
+        }
+    } else if (lower.contains("model")
+        && (lower.contains("unavailable")
+            || lower.contains("not available for your")
+            || lower.contains("not enabled for your")
+            || lower.contains("not found")
+            || lower.contains("deprecated")
+            || lower.contains("retired")))
+        || lower.contains("model_not_found")
+    {
+        AcpErrorClassification {
+            category: "model_unavailable".to_string(),
+            headline: "Model unavailable for your account or license (non-retryable)".to_string(),
+            details: format!(
+                "{}. Select a different model in Workspace settings.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: true,
+            retryable: false,
+        }
+    } else if lower.contains("context deadline exceeded")
+        || lower.contains("request timed out")
+        || lower.contains("i/o timeout")
+        || lower.contains("etimedout")
+        || lower.contains("deadline_exceeded")
+        || lower.contains("print-timeout")
+    {
+        AcpErrorClassification {
+            category: "timeout".to_string(),
+            headline: "Request timed out (retryable)".to_string(),
+            details: format!(
+                "{}. Check network/proxy latency and retry the request.",
+                combined
+            ),
+            action_url,
+            action_label: None,
+            can_select_another_model: true,
+            retryable: true,
         }
     } else if (lower.contains("sandbox")
         && (lower.contains("npx") || lower.contains("npm"))
@@ -244,6 +317,7 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_url,
             action_label: None,
             can_select_another_model: false,
+            retryable: false,
         }
     } else if lower.contains("zero duration")
         || lower.contains("unsupported media")
@@ -260,6 +334,7 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_url,
             action_label: None,
             can_select_another_model: true,
+            retryable: false,
         }
     } else {
         AcpErrorClassification {
@@ -269,6 +344,7 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             action_url,
             action_label: None,
             can_select_another_model: false,
+            retryable: false,
         }
     }
 }

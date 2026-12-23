@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.23.0] - 2026-12-23
+
+### Added
+- **Antigravity CLI (`agy`) `v1.6.1–v1.6.3` Parity & Security Hardening**:
+  - **Plugin Hooks Review & Remote Logo Blocking (`commands/plugins.rs`, `PluginsModal.svelte`)**:
+    - Blocked remote plugin logo rendering in `PluginsModal.svelte` (keeping `tauri.conf.json` CSP `img-src` strict without external `https:`; displaying monogram badges with zero CSP warnings) and added `sanitize_plugin_logo_url` in Rust to drop non-`https://`, credentialed, whitespace, and control-character URLs.
+    - Added read-only `hooks.json` / `hooks/hooks.json` parsing (`AgyPluginHookEntry`, supporting both Antigravity named-group and portable Agent Plugins 1.1.0 formats) with JSONC support and plugin-root confinement (`is_path_confined_to_root`), plus `needs review` badges, an expandable read-only hook command viewer, and a pre-enable review confirmation prompt.
+    - Updated the catalog install bar placeholder to document bare names (no `@<marketplace>` required) and `github.com` URLs.
+  - **CLI Settings Alignment (`commands/settings.rs`, `CliSettingsModal.svelte`)**:
+    - Added `default (request review)` option to `agyAgentMode`, opt-in `useG1Credits` toggle (off by default, with paid-credits notice), and `ask`-overrides-`allow` documentation with live duplicate-pattern conflict warnings.
+  - **Expanded Error Classification & `retryable` Hints (`acp_client/errors.rs`, `acpErrors.ts`, `commands/setup.rs`, `types.ts`)**:
+    - Added `retryable` field plus `model_unavailable` (non-retryable), `timeout` (retryable), Go/Schannel TLS patterns (`x509:`, `SEC_E_UNTRUSTED_ROOT`, `certificate verify failed`, `tls: failed to verify`, `unknown authority`), and GCP organization policy / paid billing region classification across ACP turns and `classify_agy_test_error`.
+  - **Permission Card & Inline Env-Var Guards (`acp_client/policy.rs`, `acp_client/types.rs`, `acp_client/mod.rs`, `permissionDiffs.ts`, `ToolPermissionCard.svelte`, `+page.svelte`)**:
+    - Mirrored `agy 1.6.1`'s dangerous inline env-var override guard (`HGMERGE`, `HG`, `CHGHG`, `P4*`, `DIFF`, `MERGE`, `PWD`, `PYTHONUSERBASE`, `PYTHONEXECUTABLE`, `PYTHONBREAKPOINT`, `RUNFILES_DIR`, `JAVABIN`, `JVM_FLAGS`) across Rust and TypeScript to disallow persistent `"Always allow"` grants.
+    - Extracted and displayed `requesting_subagent` badges on ACP permission cards.
+    - Added a growing (up to 5-row) **Amend & Reject...** textarea on edit approvals, queueing rejected feedback as a follow-up prompt since ACP `cancelled` outcomes drop free-form text.
+  - **Greeting-Skipping Auto-Titles & `<agent-embed>` Links (`engineModels.ts`, `database.rs`, `+page.svelte`, `markdownMath.ts`, `markdown.ts`)**:
+    - Added `shouldAutoTitleFromPrompt` (mirrored in SQLite `DbManager::should_auto_title_from_prompt`) to leave greetings, pleasantries, and single non-code words untitled, and tracked `manuallyRenamedSessionIds` so `acp-session-info-update` never overwrites user renames.
+    - Added `preprocessAgentEmbedTags` to convert `<agent-embed>` tags outside code blocks/spans into safe clickable Markdown links instead of letting DOMPurify drop them silently.
+- **In-Place Custom Agent Editing & Extra YAML Preservation (`commands/workspace.rs`, `commands/agent_suggest.rs`, `AgentsModal.svelte`)**:
+  - Preserved unrecognized top-level YAML frontmatter blocks (`extra_frontmatter`, e.g., `agents:`, `skills:`, `rules:`, `plugins:`, `hooks:`, `mcpServers:`, `excludeDefaultComponents:`, `inheritCustomizations:`, and comments) when editing custom agent Markdown files via `AgentsModal.svelte`.
+  - Added `existing_file_path` support in `save_custom_agent_definition_internal` to update flat `<name>.md` files in place while enforcing scope-root canonicalization and `.md` extension checks, plus custom model/policy option preservation and an `extra yaml` preview banner in `AgentsModal.svelte`.
+
+### Fixed & Hardened
+- **Shared JSONC Parser, Windows Lock Retries & Atomic Safe-Write Paths (`commands/mod.rs`, `commands/mcp.rs`, `commands/setup.rs`, `commands/settings.rs`, `commands/plugins.rs`)**:
+  - Added shared `strip_jsonc`, `parse_jsonc_value`, `read_file_with_retry`, `rename_with_retry`, `read_existing_jsonc_for_merge`, and `write_file_preserving_symlink`.
+  - Closed silent `{}` overwrite paths in `save_mcp_config_internal` and `save_gemini_auth_config`, added plugin-root symlink confinement (`is_path_confined_to_root`) during MCP bundle discovery, and switched config/manifest/hook reads to JSONC + retry.
+- **Windows Plugin Lock Safety & Uninstall Reporting (`PluginsModal.svelte`, `commands/plugins.rs`)**:
+  - Moved `restart_gemini_session` **before** `toggle_agy_plugin`, `install_agy_plugin`, `uninstall_agy_plugin`, and `import_claude_plugins_via_agy` so running plugin MCP servers release Windows directory locks prior to mutation.
+  - Tightened `uninstall_agy_plugin_internal` so failed uninstalls are never masked when no local directory was actually removed.
+- **ACP `tool_call_update` Rewrite Forwarding & Streaming Dedup (`acp_client/mod.rs`, `acpBridge.ts`)**:
+  - Forwarded non-null `params` on `tool_call_update` so `PreToolUse` hook-rewritten arguments reach the UI (`payload.parameters ?? prev.parameters`).
+  - Changed incremental streaming dedup from `!current.endsWith(cleanDelta)` to `!(is_done && current.endsWith(cleanDelta))` so repeated consecutive chunks are never dropped mid-stream.
+
+### Changed & Verified
+- **Version Alignment**: Bumped `gemini-desktop` to `0.23.0` across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`; updated `README.md` with v0.23.0 capabilities.
+- **Test Coverage**: Added tests for JSONC parsing (`commands/mod.rs`), `sanitize_plugin_logo_url` + portable `hooks.json` JSONC + root confinement (`commands/plugins.rs`), MCP JSONC + corrupt-write guard (`commands/mcp.rs`), `useG1Credits` (`commands/settings.rs`), `classify_agy_test_error` (`commands/setup.rs`), `model_unavailable`/`timeout`/Go TLS/org policy + inline env-var guard + `requesting_subagent` (`acp_client/tests.rs`), greeting-skipping DB auto-titles (`database.rs`), flat `.md` in-place editing + `extra_frontmatter` preservation (`commands/workspace.rs`), and frontend error/env-guard/title/`<agent-embed>`/balanced-paren `file://` helpers (`tests/pure-utils.test.mjs`).
+- **Verification**: Verified `npm test` (22/22 passing), `npm run check` (0 errors, 0 warnings), `cargo test --lib` (233/233 passing), `akbo validate . -j` (29/29 valid units, 0 errors/warnings), and `npm run tauri build` (MSI & NSIS bundles generated).
+- **Knowledge Base**: Updated `ARCH-ACP-001` (`v1.25.0`), `DEV-SVELTE-001` (`v1.23.0`), `DEV-TEST-001` (`v1.24.0`), `PROD-MCP-001` (`v1.11.0`), `PROD-PLUGIN-001` (`v1.16.0`), `PROD-SETTINGS-001` (`v1.9.0`), `PROD-SETUP-001` (`v1.13.0`), `PROD-TOOL-001` (`v2.4.0`), `PROD-WS-001` (`v1.16.0`), and `knowledge/index.yaml` (`last_updated: "2026-12-23"`).
+
+---
+
 ## [0.22.0] - 2026-12-19
 
 ### Added

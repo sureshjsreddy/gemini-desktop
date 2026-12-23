@@ -96,6 +96,17 @@
   let agyPermAllowText = $state("");
   let agyPermAskText = $state("");
   let agyPermDenyText = $state("");
+  let useG1Credits = $state(false);
+
+  let permAllowAskConflicts = $derived.by(() => {
+    const parse = (raw: string) =>
+      raw
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0);
+    const askSet = new Set(parse(agyPermAskText));
+    return parse(agyPermAllowText).filter((p) => askSet.has(p));
+  });
 
   $effect(() => {
     if (isOpen) {
@@ -129,6 +140,7 @@
     agyPermAllowText = (res.permissions?.allow || []).join("\n");
     agyPermAskText = (res.permissions?.ask || []).join("\n");
     agyPermDenyText = (res.permissions?.deny || []).join("\n");
+    useG1Credits = res.useG1Credits ?? false;
   }
 
   async function loadSettings() {
@@ -335,6 +347,7 @@
               ask: parseRuleLines(agyPermAskText),
               deny: parseRuleLines(agyPermDenyText),
             },
+            useG1Credits,
             agyAutoCompactOverride: agyAutoCompactOverride.trim(),
             agyDisableEmbeddedRipgrep: agyDisableEmbeddedRipgrep,
           }
@@ -562,6 +575,7 @@
                     class="w-full px-2.5 py-1.5 rounded-lg border border-theme-default bg-surface-elevated text-primary-theme text-xs font-mono focus:outline-none focus:border-accent-theme"
                   >
                     <option value="auto">auto (Sandboxed Auto)</option>
+                    <option value="default">default (request review)</option>
                     <option value="accept-edits">accept-edits (Auto-Edit)</option>
                     <option value="plan">plan (Read-Only Plan)</option>
                     <option value="fast">fast (Streamlined)</option>
@@ -580,6 +594,18 @@
                   />
                 </label>
               </div>
+
+              <label class="flex items-center justify-between p-2.5 rounded-lg border border-subtle bg-surface-elevated cursor-pointer">
+                <div>
+                  <span class="text-xs font-medium text-primary-theme">Use Google AI Credits (<code class="font-mono text-secondary-theme">useG1Credits</code>)</span>
+                  <p class="text-[10px] text-muted-theme">Off by default. Honored by <code class="font-mono">agy acp</code> (1.6.2+) when quota runs out — consumes paid AI credits if enabled.</p>
+                </div>
+                <input
+                  type="checkbox"
+                  bind:checked={useG1Credits}
+                  class="rounded accent-amber-500"
+                />
+              </label>
             </div>
 
             <div class="p-4 rounded-lg border border-subtle bg-surface space-y-3">
@@ -701,8 +727,13 @@
                   Saved Tool Permissions (<code class="font-mono text-secondary-theme">permissions</code>)
                 </span>
                 <p class="text-[11px] text-muted-theme mt-1 leading-relaxed">
-                  One pattern per line (<code class="font-mono">allow</code>, <code class="font-mono">ask</code>, <code class="font-mono">deny</code>) honored by <code class="font-mono">agy acp</code> since 1.5.30.
+                  One pattern per line (<code class="font-mono">allow</code>, <code class="font-mono">ask</code>, <code class="font-mono">deny</code>) honored by <code class="font-mono">agy acp</code>. In 1.6.2+, saved <code class="font-mono">ask</code> rules always override <code class="font-mono">allow</code> for the same target.
                 </p>
+                {#if permAllowAskConflicts.length > 0}
+                  <div class="mt-1.5 px-2.5 py-1.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-300">
+                    Conflict: {permAllowAskConflicts.join(", ")} appears in both <code>allow</code> and <code>ask</code> — <code>ask</code> takes precedence.
+                  </div>
+                {/if}
               </div>
               <div class="grid grid-cols-3 gap-2.5">
                 <div>

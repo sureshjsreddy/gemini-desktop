@@ -2,6 +2,14 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Command;
 
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct AgyPluginHookEntry {
+    pub event: String,
+    pub command: String,
+    #[serde(rename = "hookName", default, skip_serializing_if = "Option::is_none")]
+    pub hook_name: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AgyPluginInfo {
     pub name: String,
@@ -24,6 +32,10 @@ pub struct AgyPluginInfo {
     pub mcp_servers: Option<Vec<String>>,
     #[serde(default)]
     pub logo: Option<String>,
+    #[serde(default)]
+    pub hooks: Option<Vec<AgyPluginHookEntry>>,
+    #[serde(rename = "needsReview", default)]
+    pub needs_review: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -88,6 +100,113 @@ fn sanitize_plugin_name(raw: &str) -> String {
         .to_string()
 }
 
+/// Returns `true` when `candidate` resolves (following symlinks/junctions) inside `root`.
+pub fn is_path_confined_to_root(candidate: &std::path::Path, root: &std::path::Path) -> bool {
+    let (Ok(canon_root), Ok(canon_cand)) = (std::fs::canonicalize(root), std::fs::canonicalize(candidate)) else {
+        return false;
+    };
+    canon_cand.starts_with(&canon_root)
+}
+
+/// Validates a plugin `logo` URL, allowing only `https://` URLs with a valid host,
+/// no embedded credentials, and no whitespace or control characters (`agy 1.6.1`).
+pub fn sanitize_plugin_logo_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("https://") {
+        return None;
+    }
+    let rest = &trimmed["https://".len()..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = if authority.starts_with('[') {
+        authority.split(']').next().unwrap_or("").trim_start_matches('[')
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn push_hook_items_from_array(
+    out: &mut Vec<AgyPluginHookEntry>,
+    event: &str,
+    arr: &[serde_json::Value],
+    hook_name: Option<&str>,
+) {
+    for item in arr {
+        if let Some(cmd) = item.get("command").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            out.push(AgyPluginHookEntry {
+                event: event.to_string(),
+                command: cmd.to_string(),
+                hook_name: hook_name.map(|s| s.to_string()),
+            });
+        } else if let Some(nested) = item.get("hooks").and_then(|v| v.as_array()) {
+            push_hook_items_from_array(out, event, nested, hook_name);
+        }
+    }
+}
+
+/// Parses read-only hook commands from a plugin's `hooks.json` or `hooks/hooks.json`
+/// (supporting both named-group Antigravity and Agent Plugins 1.1.0 portable formats).
+pub fn parse_plugin_hooks_json(plugin_dir: &std::path::Path) -> Vec<AgyPluginHookEntry> {
+    let candidates = [
+        plugin_dir.join("hooks.json"),
+        plugin_dir.join("hooks").join("hooks.json"),
+    ];
+    let mut entries = Vec::new();
+    for path in candidates {
+        if !path.is_file() || !is_path_confined_to_root(&path, plugin_dir) {
+            continue;
+        }
+        let Ok(content) = crate::commands::read_file_with_retry(&path) else {
+            continue;
+        };
+        let Ok(val) = crate::commands::parse_jsonc_value(&content) else {
+            continue;
+        };
+        let Some(root_obj) = val.as_object() else {
+            continue;
+        };
+        // Portable Agent Plugins 1.1.0 wrapper: { "hooks": { "PreToolUse": [ ... ] } }
+        if let Some(hooks_obj) = root_obj.get("hooks").and_then(|v| v.as_object()) {
+            for (event, ev_val) in hooks_obj {
+                if let Some(arr) = ev_val.as_array() {
+                    push_hook_items_from_array(&mut entries, event, arr, None);
+                }
+            }
+            continue;
+        }
+        for (key, group_val) in root_obj {
+            if let Some(arr) = group_val.as_array() {
+                push_hook_items_from_array(&mut entries, key, arr, None);
+            } else if let Some(group_obj) = group_val.as_object() {
+                if group_obj.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+                    continue;
+                }
+                for (event, ev_val) in group_obj {
+                    if let Some(arr) = ev_val.as_array() {
+                        push_hook_items_from_array(&mut entries, event, arr, Some(key.as_str()));
+                    }
+                }
+            }
+        }
+        if !entries.is_empty() {
+            break;
+        }
+    }
+    entries
+}
+
 pub fn list_agy_plugins_internal() -> Result<Vec<AgyPluginInfo>, String> {
     let bin = match crate::process_manager::find_agy_executable() {
         Some(p) => p,
@@ -111,13 +230,15 @@ pub fn list_agy_plugins_internal() -> Result<Vec<AgyPluginInfo>, String> {
     let mut plugins: Vec<AgyPluginInfo> = serde_json::from_str(crate::commands::strip_utf8_bom(json_text.trim()))
         .map_err(|e| format!("Failed to parse agy plugin list JSON: {}", e))?;
 
-    // Enrich each plugin with metadata from its local plugin.json if present
+    // Enrich each plugin with JSONC-safe metadata & read-only hook inspection confined to plugin root
     for plugin in &mut plugins {
+        plugin.logo = plugin.logo.as_deref().and_then(sanitize_plugin_logo_url);
         if let Some(ref path_str) = plugin.path {
-            let manifest_path = PathBuf::from(path_str).join("plugin.json");
-            if manifest_path.exists() {
-                if let Ok(manifest_content) = std::fs::read_to_string(&manifest_path) {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(crate::commands::strip_utf8_bom(&manifest_content)) {
+            let plugin_dir = PathBuf::from(path_str);
+            let manifest_path = plugin_dir.join("plugin.json");
+            if manifest_path.is_file() && is_path_confined_to_root(&manifest_path, &plugin_dir) {
+                if let Ok(manifest_content) = crate::commands::read_file_with_retry(&manifest_path) {
+                    if let Ok(val) = crate::commands::parse_jsonc_value(&manifest_content) {
                         if plugin.display_name.is_none() {
                             plugin.display_name = val.get("displayName")
                                 .and_then(|v| v.as_str())
@@ -136,9 +257,15 @@ pub fn list_agy_plugins_internal() -> Result<Vec<AgyPluginInfo>, String> {
                         if plugin.logo.is_none() {
                             plugin.logo = val.get("logo")
                                 .and_then(|v| v.as_str())
-                                .map(|s| s.to_string());
+                                .and_then(sanitize_plugin_logo_url);
                         }
                     }
+                }
+            }
+            if plugin.hooks.is_none() {
+                let parsed_hooks = parse_plugin_hooks_json(&plugin_dir);
+                if !parsed_hooks.is_empty() {
+                    plugin.hooks = Some(parsed_hooks);
                 }
             }
         }
@@ -720,9 +847,8 @@ pub fn uninstall_agy_plugin_internal(name: &str) -> Result<AgyPluginOpResult, St
         if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
             let plugins_root = PathBuf::from(home).join(".gemini").join("config").join("plugins");
             let p_dir = plugins_root.join(trimmed_name);
-            if p_dir.parent() == Some(plugins_root.as_path()) && p_dir.exists() {
-                let _ = std::fs::remove_dir_all(&p_dir);
-                custom_dir_removed = true;
+            if p_dir.parent() == Some(plugins_root.as_path()) && p_dir.is_dir() {
+                custom_dir_removed = std::fs::remove_dir_all(&p_dir).is_ok();
             }
         }
     }
@@ -740,7 +866,11 @@ pub fn uninstall_agy_plugin_internal(name: &str) -> Result<AgyPluginOpResult, St
         Ok(AgyPluginOpResult {
             success: false,
             message: if stderr.is_empty() {
-                format!("Failed to uninstall plugin '{}'.", name)
+                if stdout.is_empty() {
+                    format!("Failed to uninstall plugin '{}'.", name)
+                } else {
+                    stdout
+                }
             } else {
                 stderr
             },
@@ -2485,6 +2615,52 @@ process.stdin.on('data', (chunk) => {
         assert!(status.standalone_installed);
         assert_eq!(status.standalone_version.as_deref(), Some("3.7.0"));
         assert!(!status.local_installed);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_sanitize_plugin_logo_url_and_hooks_jsonc_parsing() {
+        assert_eq!(
+            sanitize_plugin_logo_url("https://example.com/logo.png").as_deref(),
+            Some("https://example.com/logo.png")
+        );
+        assert_eq!(sanitize_plugin_logo_url("http://example.com/logo.png"), None);
+        assert_eq!(sanitize_plugin_logo_url("file:///C:/logo.png"), None);
+        assert_eq!(sanitize_plugin_logo_url("data:image/png;base64,abc"), None);
+        assert_eq!(sanitize_plugin_logo_url("javascript:alert(1)"), None);
+        assert_eq!(sanitize_plugin_logo_url("/relative/logo.png"), None);
+        assert_eq!(sanitize_plugin_logo_url("https://user:pass@example.com/logo.png"), None);
+        assert_eq!(sanitize_plugin_logo_url("https://example.com/a b.png"), None);
+
+        let tmp = std::env::temp_dir().join(format!("gemini_plugin_hooks_{}", uuid::Uuid::new_v4()));
+        let plugin_dir = tmp.join("demo");
+        std::fs::create_dir_all(plugin_dir.join("hooks")).unwrap();
+        // Agent Plugins 1.1.0 portable hooks.json with JSONC comments and trailing comma
+        std::fs::write(
+            plugin_dir.join("hooks").join("hooks.json"),
+            r#"{
+              // portable hooks
+              "hooks": {
+                "PreToolUse": [
+                  {
+                    "hooks": [
+                      { "command": "node ./check.cjs", },
+                    ],
+                  },
+                ],
+              },
+            }"#,
+        )
+        .unwrap();
+        let hooks = parse_plugin_hooks_json(&plugin_dir);
+        assert_eq!(hooks.len(), 1);
+        assert_eq!(hooks[0].event, "PreToolUse");
+        assert_eq!(hooks[0].command, "node ./check.cjs");
+
+        let outside = tmp.join("outside.json");
+        std::fs::write(&outside, "{}").unwrap();
+        assert!(!is_path_confined_to_root(&outside, &plugin_dir));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

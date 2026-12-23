@@ -1269,3 +1269,61 @@ fn test_subagent_tool_title_and_summary_formatting() {
         "Swarm add: @verifier"
     );
 }
+
+#[test]
+fn test_agy_161_163_errors_inline_env_guard_and_subagent_meta() {
+    let unavail = classify_acp_error(&serde_json::json!({
+        "message": "This model is not available for your license"
+    }));
+    assert_eq!(unavail.category, "model_unavailable");
+    assert!(unavail.can_select_another_model);
+    assert!(!unavail.retryable);
+
+    let org_block = classify_acp_error(&serde_json::json!({
+        "message": "Google Cloud organization policy blocks this model"
+    }));
+    assert_eq!(org_block.category, "forbidden_tos");
+    assert!(org_block.can_select_another_model);
+    assert!(!org_block.retryable);
+
+    let tls = classify_acp_error(&serde_json::json!({
+        "message": "Post https://example.com: x509: certificate signed by unknown authority"
+    }));
+    assert_eq!(tls.category, "network_tls");
+    assert!(!tls.retryable);
+
+    let timeout = classify_acp_error(&serde_json::json!({
+        "message": "context deadline exceeded"
+    }));
+    assert_eq!(timeout.category, "timeout");
+    assert!(timeout.retryable);
+
+    let env_params = serde_json::json!({ "CommandLine": "HGMERGE=evil hg merge" });
+    let env_ctx = AutoEditCheck {
+        tool_name: "run_command",
+        kind: Some("execute"),
+        reason: None,
+        locations: None,
+        parameters: &env_params,
+        content: None,
+        auto_review: None,
+        is_ask_question: false,
+    };
+    assert!(permission_restricts_persistent_grants(&env_ctx));
+
+    let perm_with_subagent = serde_json::json!({
+        "params": {
+            "toolCall": {
+                "_meta": {
+                    "antigravity": {
+                        "subagent": { "type": "research", "role": "Auth Auditor" }
+                    }
+                }
+            }
+        }
+    });
+    assert_eq!(
+        extract_requesting_subagent(&perm_with_subagent).as_deref(),
+        Some("research: Auth Auditor")
+    );
+}

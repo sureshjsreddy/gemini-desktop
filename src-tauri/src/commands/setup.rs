@@ -247,14 +247,8 @@ pub async fn save_gemini_auth_config(
         let _ = std::fs::create_dir_all(&gemini_dir);
         let settings_path = gemini_dir.join("settings.json");
 
-        let mut settings_json: serde_json::Value = if settings_path.is_file() {
-            std::fs::read_to_string(&settings_path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_else(|| serde_json::json!({}))
-        } else {
-            serde_json::json!({})
-        };
+        let mut settings_json = crate::commands::read_existing_jsonc_for_merge(&settings_path, false)?
+            .unwrap_or_else(|| serde_json::json!({}));
 
         let selected_type = if config.auth_mode == "vertex_ai" {
             "vertex-ai"
@@ -274,9 +268,9 @@ pub async fn save_gemini_auth_config(
         }
         settings_json["security"]["auth"]["selectedType"] = serde_json::Value::String(selected_type.to_string());
 
-        if let Ok(formatted) = serde_json::to_string_pretty(&settings_json) {
-            let _ = std::fs::write(&settings_path, formatted);
-        }
+        let formatted = serde_json::to_string_pretty(&settings_json)
+            .map_err(|e| format!("Failed to serialize auth settings JSON: {}", e))?;
+        crate::commands::write_file_preserving_symlink(&settings_path, &formatted)?;
     }
 
     // 3. If workspace path provided, update or write .env.local in the workspace directory
@@ -1650,6 +1644,14 @@ pub fn classify_agy_test_error(raw: &str) -> String {
         )
     } else if lower.contains("unauthenticated") || lower.contains("401") || lower.contains("not logged in") || lower.contains("oauth") {
         format!("Antigravity CLI authentication required: {}. Click 'Sign In via agy' or configure a Gemini API key.", raw.trim())
+    } else if lower.contains("organization policy")
+        || lower.contains("org policy")
+        || (lower.contains("paid billing account") && lower.contains("region"))
+    {
+        format!(
+            "Antigravity model restricted by organization policy or billing region: {}. Verify your Google Cloud organization policy, billing account, or switch models.",
+            raw.trim()
+        )
     } else if lower.contains("prepaid")
         || lower.contains("402")
         || lower.contains("quota")
@@ -1669,13 +1671,26 @@ pub fn classify_agy_test_error(raw: &str) -> String {
             "Antigravity access forbidden or account suspended (HTTP 403): {}. Verify your account standing, license, or IAM permissions.",
             raw.trim()
         )
-    } else if lower.contains("print-timeout") || lower.contains("timed out") || lower.contains("deadline exceeded") {
+    } else if lower.contains("x509:")
+        || lower.contains("sec_e_untrusted_root")
+        || lower.contains("certificate verify failed")
+        || lower.contains("tls: failed to verify")
+        || lower.contains("unable_to_verify_leaf_signature")
+        || lower.contains("self_signed_cert_in_chain")
+    {
         format!(
-            "Antigravity CLI verification timed out: {}. Check network/proxy connectivity or try again.",
+            "TLS certificate verification failed (non-retryable): {}. Check corporate CA trust / proxy certificates.",
             raw.trim()
         )
-    } else if lower.contains("not_found") || (lower.contains("model") && lower.contains("not found")) {
-        format!("Model unavailable or deprecated: {}. Refresh discovered models in Workspace settings.", raw.trim())
+    } else if lower.contains("print-timeout") || lower.contains("timed out") || lower.contains("deadline exceeded") || lower.contains("i/o timeout") {
+        format!(
+            "Antigravity CLI verification timed out (retryable): {}. Check network/proxy connectivity or try again.",
+            raw.trim()
+        )
+    } else if lower.contains("not_found")
+        || (lower.contains("model") && (lower.contains("not found") || lower.contains("unavailable") || lower.contains("not available for your") || lower.contains("not enabled for your")))
+    {
+        format!("Model unavailable for your account or license (non-retryable): {}. Refresh discovered models or switch models in Workspace settings.", raw.trim())
     } else {
         raw.trim().to_string()
     }
@@ -3093,5 +3108,24 @@ mod tests {
         let logged_out = parse_agy_login_status_output("Not signed in.\n", "", false);
         assert!(!logged_out.signed_in);
         assert_eq!(logged_out.summary, "Not signed in.");
+    }
+
+    #[test]
+    fn test_classify_agy_test_error_162_163_branches() {
+        assert!(classify_agy_test_error("Google Cloud organization policy blocks this model")
+            .to_lowercase()
+            .contains("organization policy"));
+        assert!(classify_agy_test_error("Model requires a paid billing account in a supported region")
+            .to_lowercase()
+            .contains("billing region"));
+        assert!(classify_agy_test_error("x509: certificate signed by unknown authority")
+            .to_lowercase()
+            .contains("non-retryable"));
+        assert!(classify_agy_test_error("context deadline exceeded")
+            .to_lowercase()
+            .contains("retryable"));
+        assert!(classify_agy_test_error("Requested model is unavailable for your license")
+            .to_lowercase()
+            .contains("non-retryable"));
     }
 }

@@ -3,7 +3,7 @@ type: product_standard
 title: Antigravity CLI (agy) Plugins & Extensions Management Standard
 domain: product
 status: approved
-version: 1.15.0
+version: 1.16.0
 authority:
   level: official
   confidence: high
@@ -27,6 +27,7 @@ do:
   - "Configure Central Pool via `get_akbo_pool_config`/`save_akbo_pool_config` (`~/.gemini/config/akbo_pool.json`; `stageOnly: true`, `cliOnlyMode: false`; omit `mcp_config.json` when `cliOnlyMode` is `true`)."
   - "Maintain editable AKBO hook/MCP/CLI scripts and markdown resources in `src-tauri/resources/akbo/` included via `include_str!`; use argument-safe `execFileSync` subprocesses and BOM-stripped `akbo_pool.json` reads; keep `akbo` `plugin.json` metadata-only (relying on `agy` auto-discovery of `skills/`, `rules/`, `hooks.json`, `mcp_config.json`); include YAML `description:` frontmatter in generated `rules/AGENTS.md` files; emit `{}` on stdout from `hooks/on-stop.cjs` (skipping fallback dir turns and empty observations); and guard IDE-fallback `mcp.cjs` calls across all tools with explicit `dir` enforcement and `AKBO_CENTRAL_POOL_DIR` routing without workspace `.akb/` writes."
   - "Validate plugin identifiers safely (`is_safe_plugin_target_identifier` supporting optional `<name>@<marketplace>` disambiguation in `toggle_agy_plugin_internal` and `uninstall_agy_plugin_internal`, cleaning local directories only when unqualified), offload plugin/MCP commands and `diagnose_mcp_runtime` to `spawn_blocking`, strip ANSI/control characters via `strip_ansi_and_control_chars` and parse all arrays in `agy plugin validate --json` (`findings`, `issues`, `errors`, `warnings`, `notes`) with `file` paths inside `parse_plugin_validation_output`, expose `--strict` / error / warning / note count badges and duplicate-safe `name@source` keys, expose `--force` overwrite options for Claude/Gemini plugin imports, and show the 64-character `mcp_<plugin>_<server>_` prefix budget in `PluginsModal.svelte`."
+  - "Block remote plugin logos in `PluginsModal.svelte` (keep `tauri.conf.json` `img-src` strict without external `https:`; sanitize `logo` in Rust via `sanitize_plugin_logo_url` to reject non-`https://` / credentialed / whitespace URLs), parse `plugin.json` and `hooks.json`/`hooks/hooks.json` with `parse_jsonc_value` + `read_file_with_retry` confined inside the plugin root (`is_path_confined_to_root`), require a read-only hook-command review confirmation before enabling plugins declaring hooks or `needsReview`, and stop active `agy acp` sessions (`restart_gemini_session`) *before* plugin toggle/install/uninstall/import to avoid Windows MCP folder locks (`agy 1.6.1–1.6.3`)."
   - "Surface staged AKBO Dream memory proposals (`list_akbo_staged_proposals`, `resolve_akbo_staged_proposal` invoking `akbo dream --list-staged`/`--approve`/`--reject` with `AKBO_CENTRAL=1` and `is_safe_akbo_proposal_id` validation) directly inside the AKBO panel in `PluginsModal.svelte`."
 
 dont:

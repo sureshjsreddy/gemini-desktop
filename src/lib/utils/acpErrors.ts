@@ -50,6 +50,7 @@ export function parseAcpErrorNotice(payload: any): AcpErrorNotice {
               : "Learn more"
             : undefined,
       canSelectAnotherModel: Boolean(info.canSelectAnotherModel),
+      retryable: Boolean(info.retryable),
     };
   }
 
@@ -96,6 +97,22 @@ export function parseAcpErrorNotice(payload: any): AcpErrorNotice {
     };
   }
 
+  if (
+    lower.includes("organization policy") ||
+    lower.includes("org policy") ||
+    (lower.includes("paid billing account") && lower.includes("region"))
+  ) {
+    return {
+      category: "forbidden_tos",
+      headline: "Model blocked by organization policy or billing region",
+      details: friendlyMsg,
+      actionUrl,
+      actionLabel: actionUrl ? "Learn more" : undefined,
+      canSelectAnotherModel: true,
+      retryable: false,
+    };
+  }
+
   if (lower.includes("403") || lower.includes("forbidden") || lower.includes("suspended") || lower.includes("terms of service")) {
     return {
       category: "forbidden_tos",
@@ -104,6 +121,7 @@ export function parseAcpErrorNotice(payload: any): AcpErrorNotice {
       actionUrl,
       actionLabel: actionUrl ? "Open Appeal / Account Link" : undefined,
       canSelectAnotherModel: false,
+      retryable: false,
     };
   }
 
@@ -134,17 +152,63 @@ export function parseAcpErrorNotice(payload: any): AcpErrorNotice {
     lower.includes("unable_to_verify_leaf_signature") ||
     lower.includes("self_signed_cert_in_chain") ||
     lower.includes("err_tls_cert_altname_invalid") ||
+    lower.includes("x509:") ||
+    lower.includes("sec_e_untrusted_root") ||
+    lower.includes("certificate verify failed") ||
+    lower.includes("tls: failed to verify") ||
+    lower.includes("unknown authority") ||
     lower.includes("enetunreach") ||
     lower.includes("ehostunreach") ||
     ((lower.includes("must use https") || lower.includes("require https")) && lower.includes("googlecredentialprovider"))
   ) {
     return {
       category: "network_tls",
-      headline: "TLS certificate, HTTPS, or network route error",
+      headline: "TLS certificate, HTTPS, or network route error (non-retryable)",
       details: friendlyMsg,
       actionUrl,
       actionLabel: actionUrl ? "Learn more" : undefined,
       canSelectAnotherModel: false,
+      retryable: false,
+    };
+  }
+
+  if (
+    (lower.includes("model") &&
+      (lower.includes("unavailable") ||
+        lower.includes("not available for your") ||
+        lower.includes("not enabled for your") ||
+        lower.includes("not found") ||
+        lower.includes("deprecated") ||
+        lower.includes("retired"))) ||
+    lower.includes("model_not_found")
+  ) {
+    return {
+      category: "model_unavailable",
+      headline: "Model unavailable for your account or license (non-retryable)",
+      details: friendlyMsg,
+      actionUrl,
+      actionLabel: actionUrl ? "Learn more" : undefined,
+      canSelectAnotherModel: true,
+      retryable: false,
+    };
+  }
+
+  if (
+    lower.includes("context deadline exceeded") ||
+    lower.includes("request timed out") ||
+    lower.includes("i/o timeout") ||
+    lower.includes("etimedout") ||
+    lower.includes("deadline_exceeded") ||
+    lower.includes("print-timeout")
+  ) {
+    return {
+      category: "timeout",
+      headline: "Request timed out (retryable)",
+      details: friendlyMsg,
+      actionUrl,
+      actionLabel: actionUrl ? "Learn more" : undefined,
+      canSelectAnotherModel: true,
+      retryable: true,
     };
   }
 

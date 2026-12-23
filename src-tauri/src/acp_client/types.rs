@@ -59,6 +59,8 @@ pub struct ToolPermissionPayload {
     pub questions: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_review: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requesting_subagent: Option<String>,
 }
 
 /// Auth method advertised by an ACP server during `initialize`.

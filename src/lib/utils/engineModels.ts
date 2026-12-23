@@ -254,3 +254,68 @@ export function resolveDualEngineSlashPromptExpansion(
 
   return null;
 }
+
+const GREETING_TITLE_STOPWORDS = new Set([
+  "hi",
+  "hii",
+  "hello",
+  "hey",
+  "hiya",
+  "howdy",
+  "yo",
+  "sup",
+  "gm",
+  "gn",
+  "good morning",
+  "good afternoon",
+  "good evening",
+  "good night",
+  "thanks",
+  "thank you",
+  "thx",
+  "ty",
+  "ok",
+  "okay",
+  "k",
+  "kk",
+  "sure",
+  "cool",
+  "nice",
+  "great",
+  "awesome",
+  "yes",
+  "yep",
+  "yup",
+  "no",
+  "nope",
+  "bye",
+  "goodbye",
+  "see ya",
+  "test",
+  "testing",
+  "ping",
+]);
+
+/**
+ * Returns `false` for greetings, brief pleasantries, or single non-code words without attachments
+ * so sessions stay untitled until a substantive message arrives (`agy 1.6.3` alignment).
+ */
+export function shouldAutoTitleFromPrompt(rawPrompt: string, hasAttachments: boolean): boolean {
+  if (hasAttachments) return true;
+  const normalized = (rawPrompt || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[!.,?]+$/g, "")
+    .replace(/\s+/g, " ");
+  if (!normalized) return false;
+  if (GREETING_TITLE_STOPWORDS.has(normalized)) return false;
+
+  const words = normalized.split(" ").filter(Boolean);
+  if (words.length === 1) {
+    const token = words[0];
+    // Allow single code/path/symbol tokens (e.g., `useEffect`, `src/main.rs`, `ERR_TIMED_OUT`, `v1.6.3`)
+    const looksLikeCode = /[\/\\._:=()[\]{}<>#@`-]/.test(token) || /\d/.test(token);
+    if (!looksLikeCode) return false;
+  }
+  return true;
+}

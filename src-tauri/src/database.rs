@@ -683,6 +683,39 @@ impl DbManager {
         Ok(list)
     }
 
+    /// Mirrors `shouldAutoTitleFromPrompt` in `engineModels.ts` (`agy 1.6.3`):
+    /// skips greetings, brief pleasantries, and single non-code words so sessions stay untitled.
+    pub fn should_auto_title_from_prompt(raw: &str) -> bool {
+        const STOPWORDS: &[&str] = &[
+            "hi", "hii", "hello", "hey", "hiya", "howdy", "yo", "sup", "gm", "gn",
+            "good morning", "good afternoon", "good evening", "good night",
+            "thanks", "thank you", "thx", "ty", "ok", "okay", "k", "kk",
+            "sure", "cool", "nice", "great", "awesome", "yes", "yep", "yup",
+            "no", "nope", "bye", "goodbye", "see ya", "test", "testing", "ping",
+        ];
+        let normalized = raw
+            .trim()
+            .to_lowercase()
+            .trim_end_matches(['!', '.', ',', '?'])
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if normalized.is_empty() || STOPWORDS.contains(&normalized.as_str()) {
+            return false;
+        }
+        let mut words = normalized.split(' ');
+        if let (Some(first), None) = (words.next(), words.next()) {
+            let looks_like_code = first.chars().any(|c| {
+                matches!(c, '/' | '\\' | '.' | '_' | ':' | '=' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '#' | '@' | '`' | '-')
+                    || c.is_ascii_digit()
+            });
+            if !looks_like_code {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn save_message(&self, msg: Message) -> Result<(), String> {
         let conn = self.lock_conn()?;
         conn.execute(
@@ -691,9 +724,9 @@ impl DbManager {
             params![msg.id, msg.session_id, msg.role, msg.content, msg.tool_calls_json, msg.token_count, msg.acp_message_id, msg.created_at],
         ).map_err(|e| e.to_string())?;
 
-        // Update session's updated_at timestamp (and atomically auto-assign title if still default)
+        // Update session's updated_at timestamp (and atomically auto-assign title if still default & substantive)
         let now = Utc::now().to_rfc3339();
-        if msg.role == "user" {
+        if msg.role == "user" && Self::should_auto_title_from_prompt(&msg.content) {
             let clean: String = msg.content.split_whitespace().collect::<Vec<_>>().join(" ");
             if !clean.is_empty() {
                 let char_count = clean.chars().count();
@@ -1397,6 +1430,21 @@ mod tests {
         let sessions_after = db.list_sessions("ws-personal").unwrap();
         let after = sessions_after.into_iter().find(|s| s.id == session.id).expect("session not found");
         assert_eq!(after.title, "Build a reactive Svelte 5 dashbo...");
+
+        // Greetings and single non-code words leave a new session untitled (agy 1.6.3)
+        let greet_session = db.create_session("ws-personal", "New Conversation").unwrap();
+        db.save_message(Message {
+            id: "msg-greet".to_string(),
+            session_id: greet_session.id.clone(),
+            role: "user".to_string(),
+            content: "Hello!".to_string(),
+            tool_calls_json: None,
+            token_count: 2,
+            acp_message_id: None,
+            created_at: Utc::now().to_rfc3339(),
+        }).unwrap();
+        let greet_after = db.list_sessions("ws-personal").unwrap().into_iter().find(|s| s.id == greet_session.id).unwrap();
+        assert_eq!(greet_after.title, "New Conversation");
     }
 
     #[test]

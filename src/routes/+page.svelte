@@ -40,6 +40,7 @@
     parseSlashModelCommand,
     sanitizeModelForEngine,
     saveRememberedWorkspaceModel,
+    shouldAutoTitleFromPrompt,
   } from "$lib/utils/engineModels";
   import { formatAttachmentFallbackLabel } from "$lib/utils/mentionFilter";
 
@@ -164,6 +165,7 @@
 
   let sessionResetNotices = $state<Record<string, string>>({});
   let sessionErrorNotices = $state<Record<string, AcpErrorNotice>>({});
+  let manuallyRenamedSessionIds = $state<Set<string>>(new Set());
   let rewindTargetMessageId = $state<string | null>(null);
 
   const acpBridge = createAcpEventBridge({
@@ -194,6 +196,7 @@
       sessionResetNotices = { ...sessionResetNotices, [sid]: msg };
     },
     updateSessionTitle: (sid, title) => {
+      if (manuallyRenamedSessionIds.has(sid)) return;
       sessions = sessions.map((s) => (s.id === sid ? { ...s, title } : s));
     },
     onSessionCapabilities: (_payload, acpModels) => {
@@ -514,6 +517,9 @@
     if (!newTitle || !newTitle.trim() || newTitle.trim() === currentSession.title) return;
     const trimmed = newTitle.trim();
     const now = new Date().toISOString();
+    const nextRenamed = new Set(manuallyRenamedSessionIds);
+    nextRenamed.add(session.id);
+    manuallyRenamedSessionIds = nextRenamed;
     sessions = sessions.map((s) =>
       s.id === session.id ? { ...s, title: trimmed, updated_at: now } : s
     );
@@ -737,17 +743,20 @@
       targetSession.title === "New Conversation" ||
       targetSession.title === "New Chat"
     ) {
-      const cleanPrompt = trimmedPrompt.replace(/\s+/g, " ");
-      const fallbackTitle =
-        attachmentsList?.find((a) => a.name?.trim())?.name?.trim() ||
-        formatAttachmentFallbackLabel(attachmentsList);
-      const baseTitle = cleanPrompt || fallbackTitle;
-      if (baseTitle) {
-        const summary = baseTitle.substring(0, 32) + (baseTitle.length > 32 ? "..." : "");
-        summaryToPersist = summary;
-        sessions = sessions.map((s) =>
-          s.id === targetSessionId ? { ...s, title: summary, updated_at: now } : s
-        );
+      const hasAttachments = Boolean(attachmentsList && attachmentsList.length > 0);
+      if (shouldAutoTitleFromPrompt(trimmedPrompt, hasAttachments)) {
+        const cleanPrompt = trimmedPrompt.replace(/\s+/g, " ");
+        const fallbackTitle =
+          attachmentsList?.find((a) => a.name?.trim())?.name?.trim() ||
+          formatAttachmentFallbackLabel(attachmentsList);
+        const baseTitle = cleanPrompt || fallbackTitle;
+        if (baseTitle) {
+          const summary = baseTitle.substring(0, 32) + (baseTitle.length > 32 ? "..." : "");
+          summaryToPersist = summary;
+          sessions = sessions.map((s) =>
+            s.id === targetSessionId ? { ...s, title: summary, updated_at: now } : s
+          );
+        }
       }
     }
 
@@ -1008,6 +1017,10 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
         allowed,
         answer: answer || null,
       });
+      if (!allowed && answer?.trim() && activeSessionId) {
+        // ACP `cancelled` outcomes drop free-form text, so queue the user's amendment note as the follow-up message.
+        handleQueuePrompt(`Rejected edit — please amend:\n${answer.trim()}`);
+      }
     } catch (e) {
       console.error("Failed to send tool response:", e);
     }

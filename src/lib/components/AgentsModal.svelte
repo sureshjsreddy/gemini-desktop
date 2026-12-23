@@ -95,6 +95,21 @@
   let formTools = $state<string[]>(["read_file", "send_message"]);
   let formExtraTools = $state("");
   let formBody = $state("");
+  let editingFilePath = $state<string | null>(null);
+  let editingScope = $state<AgentSaveScope | null>(null);
+  let editingName = $state<string | null>(null);
+  let editingExtraFrontmatter = $state<string | null>(null);
+
+  const STANDARD_MODEL_OPTIONS = ["inherit", "pro", "flash", "flash_lite"];
+  const STANDARD_POLICY_OPTIONS = ["default", "sandbox"];
+  let activeEditingMatchesOriginal = $derived(
+    Boolean(
+      editingFilePath &&
+        editingScope === formScope &&
+        editingName &&
+        editingName.toLowerCase() === formName.trim().toLowerCase(),
+    ),
+  );
 
   let activePersonaName = $derived((activeWorkspace?.agent_name || "").trim());
   let akboGate = $derived(evaluateAkboGate(akboStatus));
@@ -332,6 +347,10 @@
     formTools = draft.tools.filter((t) => COMMON_TOOLS.includes(t));
     formExtraTools = draft.tools.filter((t) => !COMMON_TOOLS.includes(t)).join(", ");
     formBody = draft.body;
+    editingFilePath = null;
+    editingScope = null;
+    editingName = null;
+    editingExtraFrontmatter = null;
     activeTab = "editor";
   }
 
@@ -346,9 +365,17 @@
     formTools = ["read_file", "send_message"];
     formExtraTools = "";
     formBody = "";
+    editingFilePath = null;
+    editingScope = null;
+    editingName = null;
+    editingExtraFrontmatter = null;
   }
 
   function applyPreset(preset: "auditor" | "tester" | "researcher") {
+    editingFilePath = null;
+    editingScope = null;
+    editingName = null;
+    editingExtraFrontmatter = null;
     if (preset === "auditor") {
       formName = "code-auditor";
       formDescription = "Security and static analysis specialist for inspecting diffs and vulnerabilities.";
@@ -387,7 +414,9 @@
   }
 
   function openEditPersona(p: AgyAgentPersona) {
-    formScope = p.scope === "workspace" && activeWorkspace?.path ? "workspace" : "global";
+    const resolvedScope: AgentSaveScope =
+      p.scope === "workspace" && activeWorkspace?.path ? "workspace" : "global";
+    formScope = resolvedScope;
     formName = p.name;
     formDescription = p.description || "";
     formModel = p.model || "inherit";
@@ -398,6 +427,10 @@
     formTools = allTools.filter((t) => COMMON_TOOLS.includes(t));
     formExtraTools = allTools.filter((t) => !COMMON_TOOLS.includes(t)).join(", ");
     formBody = p.body || "";
+    editingFilePath = p.filePath || null;
+    editingScope = resolvedScope;
+    editingName = p.name;
+    editingExtraFrontmatter = p.extraFrontmatter || null;
     activeTab = "editor";
   }
 
@@ -445,6 +478,7 @@
           subagent: formSubagent,
           mainAgent: formMainAgent,
           commandExecutionPolicy: formExecPolicy === "default" ? null : formExecPolicy,
+          existingFilePath: activeEditingMatchesOriginal ? editingFilePath : null,
         },
       });
       statusMessage = {
@@ -751,6 +785,11 @@
                       <span class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1">
                         <Shield size={10} />
                         <span>sandbox</span>
+                      </span>
+                    {/if}
+                    {#if p.extraFrontmatter}
+                      <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/10 text-purple-300 border border-purple-500/25">
+                        extra yaml
                       </span>
                     {/if}
                   </div>
@@ -1124,7 +1163,11 @@
       <div class="space-y-4">
         <div class="flex items-center justify-between flex-wrap gap-2">
           <div class="text-xs text-secondary-theme">
-            Writes YAML frontmatter + prompt Markdown as <code class="font-mono text-primary-theme">{formScope === "workspace" ? ".agents/agents/<name>/agent.md" : "~/.gemini/config/agents/<name>/agent.md"}</code>.
+            {#if activeEditingMatchesOriginal && editingFilePath}
+              Updating existing file <code class="font-mono text-primary-theme">{editingFilePath}</code> in place.
+            {:else}
+              Writes YAML frontmatter + prompt Markdown as <code class="font-mono text-primary-theme">{formScope === "workspace" ? ".agents/agents/<name>/agent.md" : "~/.gemini/config/agents/<name>/agent.md"}</code>.
+            {/if}
           </div>
           <div class="flex items-center gap-1.5 flex-wrap">
             <span class="text-[11px] text-muted-theme">Presets:</span>
@@ -1204,6 +1247,9 @@
               <option value="pro">pro</option>
               <option value="flash">flash</option>
               <option value="flash_lite">flash_lite</option>
+              {#if formModel && !STANDARD_MODEL_OPTIONS.includes(formModel)}
+                <option value={formModel}>{formModel} (custom)</option>
+              {/if}
             </select>
           </div>
 
@@ -1216,6 +1262,9 @@
             >
               <option value="default">default (inherit policy)</option>
               <option value="sandbox">sandbox</option>
+              {#if formExecPolicy && !STANDARD_POLICY_OPTIONS.includes(formExecPolicy)}
+                <option value={formExecPolicy}>{formExecPolicy} (custom)</option>
+              {/if}
             </select>
           </div>
         </div>
@@ -1268,6 +1317,19 @@
             class="w-full p-3 rounded-lg bg-surface border border-theme-default font-mono text-xs text-primary-theme focus:outline-none focus:border-accent-theme leading-relaxed"
           ></textarea>
         </div>
+
+        {#if editingExtraFrontmatter}
+          <div class="p-3 rounded-lg bg-purple-500/5 border border-purple-500/25 space-y-1.5">
+            <div class="text-[11px] font-medium text-purple-300">
+              {#if activeEditingMatchesOriginal}
+                Advanced YAML frontmatter preserved automatically on save:
+              {:else}
+                Note: changing scope or name writes a new file — copy these extra YAML keys if still needed:
+              {/if}
+            </div>
+            <pre class="font-mono text-[11px] text-secondary-theme whitespace-pre-wrap max-h-28 overflow-y-auto">{editingExtraFrontmatter}</pre>
+          </div>
+        {/if}
 
         <div class="flex items-center justify-end gap-2 pt-2">
           <button

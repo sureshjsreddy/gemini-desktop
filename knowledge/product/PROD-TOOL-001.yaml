@@ -3,7 +3,7 @@ type: product_standard
 title: Interactive Tool Permission Approval & Safe System Execution
 domain: product
 status: approved
-version: 2.3.0
+version: 2.4.0
 authority:
   level: official
   confidence: high
@@ -32,7 +32,7 @@ rule:
 do:
   - "Default new workspaces/sessions to `default` (Ask Permission), sync runtime mode via `session/set_mode`, and pass engine CLI mode flags + `--skip-trust`."
   - "Preserve JSON-RPC `request_id` types (`serde_json::Value` / `number | string`) in `ToolPermissionPayload` and `respond_tool_permission` (`agy` sends string IDs; `gemini` sends numbers), extracting MCP `server_name`/`tool_name` metadata via `extract_permission_tool_name`."
-  - "Render hunk-aware `--`/`++` diff previews (`extractPermissionPreviewData`), decoded `file:///` / `file://C:/...` locations (`formatPermissionLocation`), `autoReview` escalation trigger badges (`extractAutoReviewEscalationTrigger`), **Sensitive Target** and **One-time only** badges (`restrictsPersistentPermissionGrant`), actionable error banners (`acpErrors.ts`), live `streamingRetryNotice` banners (`ChatView.svelte`), thinking-only timers (`beginThinkingSegment`/`pauseThinkingSegment`), live step duration & dedicated subagent/swarm cards (`extractSubagentMeta` + `Subagents (N)` filter in `ToolCallNode.svelte` / `ToolCallGroup.svelte`); gate error panels strictly on `step.error && step.status === \"failed\"`."
+  - "Render hunk-aware `--`/`++` diff previews (`extractPermissionPreviewData`), decoded `file:///` / `file://C:/...` locations (`formatPermissionLocation`), `autoReview` escalation trigger badges (`extractAutoReviewEscalationTrigger`), requesting subagent badges (`requesting_subagent`), growing **Amend & Reject...** textarea on edit approvals (queueing rejected feedback as follow-up prompt since ACP `cancelled` outcomes drop free-form text), **Sensitive Target** and **One-time only** badges (`restrictsPersistentPermissionGrant` incl. dangerous inline env-var overrides), actionable error banners (`acpErrors.ts` incl. `retryable`, `model_unavailable`, `timeout`, Go/Schannel TLS, org policy), live `streamingRetryNotice` banners (`ChatView.svelte`), thinking-only timers (`beginThinkingSegment`/`pauseThinkingSegment`), live step duration & dedicated subagent/swarm cards (`extractSubagentMeta` + `Subagents (N)` filter in `ToolCallNode.svelte` / `ToolCallGroup.svelte`); gate error panels strictly on `step.error && step.status === \"failed\"`."
   - "Filter slash commands in `ChatPromptComposer.svelte` / `ChatSlashPopover.svelte` by `active_cli_engine` (`/plugins`, `/agents`, `/quota`, conditional `/usage` via `supportsAcpUsageCommand` for `agy`; `/compress` for `gemini`) and route local modal commands via `getDirectModalSlashActionIds` / `resolveDirectSubmitSlashCommand`."
 
 dont:

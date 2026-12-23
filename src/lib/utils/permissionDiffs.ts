@@ -751,6 +751,39 @@ export function shouldAutoApproveInAutoEdit(payload: {
   );
 }
 
+const DANGEROUS_INLINE_ENV_VARS = new Set([
+  "HGMERGE",
+  "HG",
+  "CHGHG",
+  "P4MERGE",
+  "P4EDITOR",
+  "P4PAGER",
+  "P4CONFIG",
+  "DIFF",
+  "MERGE",
+  "PWD",
+  "PYTHONUSERBASE",
+  "PYTHONEXECUTABLE",
+  "PYTHONBREAKPOINT",
+  "RUNFILES_DIR",
+  "JAVABIN",
+  "JVM_FLAGS",
+]);
+
+function hasDangerousInlineEnvOverride(cmd: string): boolean {
+  for (const token of cmd.split(/\s+/)) {
+    const stripped = token.replace(/^['"(]+/, "");
+    const eqIdx = stripped.indexOf("=");
+    if (eqIdx > 0) {
+      const key = stripped.slice(0, eqIdx).replace(/^\$env:/i, "").toUpperCase();
+      if (DANGEROUS_INLINE_ENV_VARS.has(key)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Returns true when a permission prompt targets sensitive/root/wildcard scopes or is escalated, requiring one-time approval only. */
 export function restrictsPersistentPermissionGrant(payload: {
   tool_name?: string;
@@ -809,7 +842,12 @@ export function restrictsPersistentPermissionGrant(payload: {
     const cmdRaw = rec.CommandLine ?? rec.commandLine ?? rec.command ?? rec.cmd ?? rec.script;
     if (typeof cmdRaw === "string") {
       const cmd = cmdRaw.trim();
-      if (!cmd || ["*", "**", "?"].includes(cmd) || cmd.split(/\s+/).some((t) => ["*", "**", "?"].includes(t))) {
+      if (
+        !cmd ||
+        ["*", "**", "?"].includes(cmd) ||
+        cmd.split(/\s+/).some((t) => ["*", "**", "?"].includes(t)) ||
+        hasDangerousInlineEnvOverride(cmd)
+      ) {
         return true;
       }
     }

@@ -523,8 +523,43 @@ fn has_malformed_or_wildcard_command(parameters: &Value) -> bool {
     tokens.iter().any(|t| matches!(*t, "*" | "**" | "?"))
 }
 
+const DANGEROUS_INLINE_ENV_VARS: &[&str] = &[
+    "HGMERGE",
+    "HG",
+    "CHGHG",
+    "P4MERGE",
+    "P4EDITOR",
+    "P4PAGER",
+    "P4CONFIG",
+    "DIFF",
+    "MERGE",
+    "PWD",
+    "PYTHONUSERBASE",
+    "PYTHONEXECUTABLE",
+    "PYTHONBREAKPOINT",
+    "RUNFILES_DIR",
+    "JAVABIN",
+    "JVM_FLAGS",
+];
+
+fn has_dangerous_inline_env_override(parameters: &Value) -> bool {
+    let Some(cmd_raw) = extract_shell_command_param(parameters) else {
+        return false;
+    };
+    for token in cmd_raw.split_whitespace() {
+        let stripped = token.trim_start_matches(['\'', '"', '(']);
+        if let Some((key, _val)) = stripped.split_once('=') {
+            let clean_key = key.strip_prefix("$env:").unwrap_or(key).to_ascii_uppercase();
+            if DANGEROUS_INLINE_ENV_VARS.contains(&clean_key.as_str()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` when persistent `"Always allow"` grants must be disallowed for this prompt
-/// (escalations, `force_ask`, sensitive/root/wildcard paths, wildcard shell rules, or `AskQuestion`).
+/// (escalations, `force_ask`, sensitive/root/wildcard paths, wildcard shell rules, dangerous inline env overrides, or `AskQuestion`).
 pub fn permission_restricts_persistent_grants(ctx: &AutoEditCheck<'_>) -> bool {
     if ctx.is_ask_question
         || auto_review_requires_escalation(ctx.auto_review)
@@ -543,7 +578,10 @@ pub fn permission_restricts_persistent_grants(ctx: &AutoEditCheck<'_>) -> bool {
         || ["run_command", "execute", "shell", "bash", "powershell", "terminal"]
             .iter()
             .any(|kw| ctx.tool_name.to_lowercase().contains(kw));
-    if is_exec && has_malformed_or_wildcard_command(ctx.parameters) {
+    if is_exec
+        && (has_malformed_or_wildcard_command(ctx.parameters)
+            || has_dangerous_inline_env_override(ctx.parameters))
+    {
         return true;
     }
     false
@@ -665,6 +703,37 @@ pub fn build_permission_response_with_answer(
     }
 }
 
+
+/// Extracts optional requesting subagent label from ACP permission metadata (`agy 1.6.2+`).
+pub fn extract_requesting_subagent(val: &Value) -> Option<String> {
+    for ptr in [
+        "/params/toolCall/_meta/antigravity/subagent",
+        "/params/toolCall/_meta/antigravity/subagentRole",
+        "/params/toolCall/_meta/antigravity/subagentName",
+        "/params/_meta/antigravity/subagent",
+        "/params/_meta/antigravity/subagentRole",
+        "/params/_meta/antigravity/subagentName",
+        "/params/subagent",
+        "/params/requestingSubagent",
+    ] {
+        if let Some(v) = val.pointer(ptr) {
+            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(s.to_string());
+            }
+            if let Some(obj) = v.as_object() {
+                let role = obj.get("role").or_else(|| obj.get("name")).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty());
+                let ty = obj.get("type").or_else(|| obj.get("typeName")).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty());
+                match (ty, role) {
+                    (Some(t), Some(r)) => return Some(format!("{}: {}", t, r)),
+                    (Some(t), None) => return Some(t.to_string()),
+                    (None, Some(r)) => return Some(r.to_string()),
+                    (None, None) => {}
+                }
+            }
+        }
+    }
+    None
+}
 
 /// Resolves the canonical tool name from an ACP `permission/request` payload,
 /// falling back to `_meta['gemini-cli'].mcp.tool_name` when `toolCall.name` is omitted.

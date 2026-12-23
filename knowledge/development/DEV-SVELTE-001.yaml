@@ -3,7 +3,7 @@ type: development_standard
 title: Svelte 5 Runes State Management & Tailwind CSS v4 Component Standard
 domain: development
 status: approved
-version: 1.22.0
+version: 1.23.0
 authority:
   level: official
   confidence: high
@@ -36,7 +36,7 @@ do:
   - "Reuse `<ModalShell>` across top-level modals (including `AgentsModal.svelte` for `/agents` with `modalManager`, `modalManager.openWithTab('cli-setup', 'tools')` deep-linking from `SolutionExplorer`/`WorkspaceModal`, passing `activeWorkspace` to `PluginsModal.svelte`, `TemplatesModal.svelte`, & `CliSettingsModal.svelte`, and lazy dynamic `import()` chunks), route local modal slash commands (`/agents`, `/plugins`, `/templates`, etc.) via `getDirectModalSlashActionIds` / `resolveDirectSubmitSlashCommand`, route `/model <name>` via `parseSlashModelCommand` + `set_active_session_model`, and route dual-engine `/plan`/`/browser` prompts via `resolveDualEngineSlashPromptExpansion` (`engineModels.ts`), share `<DiffViewer>` + `diffViewer.ts` across diff views, and use `dialogManager` (`DialogModal.svelte`) for confirm/alert/prompt flows."
   - "Enforce modal a11y (`role=\"presentation\"` + Escape backdrop; `role=\"dialog\"`, `aria-modal=\"true\"`, `tabindex=\"-1\"`, `stopPropagation` card) and programmatic focus inside `$effect` (no HTML `autofocus`, avoiding `a11y_autofocus`)."
   - "Use `$derived.by` for presets/validation depending on props so initial prop state is not captured once."
-  - "Sanitize markdown with DOMPurify (`ALLOWED_MARKDOWN_URI_REGEXP`, incl. Office/OpenDocument extensions in `FILE_EXT_PATTERN`), render FTS5 search snippets via `parseHighlightSnippet` segments in `SearchModal.svelte` (never `{@html}`), reuse `renderMarkdown` in AI diff review, quick explain, handoff summary, and CVE plan drawers, register only curated `highlight.js/lib/core` languages, strip `\\label{...}` before KaTeX, coalesce streaming renders via `requestAnimationFrame` + `findSafeStreamingSplitIndex` (`renderStreamingMarkdown`, avoiding partial-prefix cache thrashing), handle `conversation://` links cleanly, and bound DOM cost with message windowing."
+  - "Sanitize markdown with DOMPurify (`ALLOWED_MARKDOWN_URI_REGEXP`, incl. Office/OpenDocument extensions in `FILE_EXT_PATTERN`), convert `<agent-embed>` tags outside code spans/fences into safe Markdown links (`preprocessAgentEmbedTags`), render FTS5 search snippets via `parseHighlightSnippet` segments in `SearchModal.svelte` (never `{@html}`), reuse `renderMarkdown` in AI diff review, quick explain, handoff summary, and CVE plan drawers, register only curated `highlight.js/lib/core` languages, strip `\\label{...}` before KaTeX, coalesce streaming renders via `requestAnimationFrame` + `findSafeStreamingSplitIndex` (`renderStreamingMarkdown`, avoiding partial-prefix cache thrashing), handle `conversation://` links cleanly, and bound DOM cost with message windowing."
   - "Guard `Esc Esc` rewind via `evaluateEscEscRewind`, recall prompt history only on empty composer (`resolvePromptHistoryNavigation`), support `'adaptive'` OS light/dark theme (`prefers-color-scheme`) + hover preview (`resolveEffectiveTheme`), and keep z-index layering (`z-0` messages, `z-20` composer, `z-30` header, `z-40` menus, `z-50` tooltips)."
 
 dont:

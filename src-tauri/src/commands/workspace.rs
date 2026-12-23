@@ -328,6 +328,8 @@ pub struct AgyAgentPersona {
     pub command_execution_policy: Option<String>,
     #[serde(default)]
     pub body: Option<String>,
+    #[serde(default)]
+    pub extra_frontmatter: Option<String>,
 }
 
 /// Checks if a local directory path falls inside root drives or EDR-restricted system locations.
@@ -687,6 +689,103 @@ fn parse_yaml_inline_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
+const MANAGED_AGENT_FRONTMATTER_KEYS: &[&str] = &[
+    "name",
+    "description",
+    "tools",
+    "model",
+    "commandExecutionPolicy",
+    "subagent",
+    "mainAgent",
+];
+
+fn extract_top_level_yaml_key(line: &str) -> Option<&str> {
+    if line.starts_with(' ') || line.starts_with('\t') {
+        return None;
+    }
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
+        return None;
+    }
+    let (raw_key, _) = line.split_once(':')?;
+    let key = raw_key.trim();
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    Some(key)
+}
+
+/// Extracts unrecognized top-level YAML frontmatter blocks (such as `agents:`, `skills:`,
+/// `rules:`, `plugins:`, `hooks:`, `mcpServers:`, `excludeDefaultComponents:`,
+/// `inheritCustomizations:`, and standalone comments) verbatim so editing/saving via the UI
+/// never strips advanced fields configured outside Gemini Desktop.
+fn extract_extra_frontmatter_blocks(fm: &str) -> Vec<String> {
+    let normalized = fm.replace("\r\n", "\n").replace('\r', "\n");
+    let mut blocks: Vec<String> = Vec::new();
+    let mut current_lines: Vec<String> = Vec::new();
+    let mut current_is_extra = false;
+
+    let flush_block = |lines: &mut Vec<String>, is_extra: bool, out: &mut Vec<String>| {
+        if is_extra {
+            while lines.last().is_some_and(|l| l.trim().is_empty()) {
+                lines.pop();
+            }
+            if !lines.is_empty() {
+                out.push(lines.join("\n"));
+            }
+        }
+        lines.clear();
+    };
+
+    for line in normalized.lines() {
+        let is_indented = line.starts_with(' ') || line.starts_with('\t');
+        let is_blank = line.trim().is_empty();
+        let is_top_comment = !is_indented && line.trim_start().starts_with('#');
+
+        if let Some(key) = extract_top_level_yaml_key(line) {
+            flush_block(&mut current_lines, current_is_extra, &mut blocks);
+            current_is_extra = !MANAGED_AGENT_FRONTMATTER_KEYS.contains(&key);
+            if current_is_extra {
+                current_lines.push(line.to_string());
+            }
+        } else if is_top_comment {
+            flush_block(&mut current_lines, current_is_extra, &mut blocks);
+            current_is_extra = true;
+            current_lines.push(line.to_string());
+        } else if is_indented || is_blank {
+            if current_is_extra {
+                current_lines.push(line.to_string());
+            }
+        } else {
+            flush_block(&mut current_lines, current_is_extra, &mut blocks);
+            current_is_extra = false;
+        }
+    }
+
+    flush_block(&mut current_lines, current_is_extra, &mut blocks);
+    blocks
+}
+
+fn extract_extra_frontmatter_from_file_content(raw_content: &str) -> Vec<String> {
+    let clean_content = crate::commands::strip_utf8_bom(raw_content);
+    let trimmed = clean_content.trim_start();
+    let Some(after_open) = trimmed.strip_prefix("---") else {
+        return Vec::new();
+    };
+    let after_nl = after_open
+        .strip_prefix("\r\n")
+        .or_else(|| after_open.strip_prefix('\n'))
+        .unwrap_or(after_open);
+    let Some(end_idx) = after_nl.find("\n---").or_else(|| after_nl.find("\r\n---")) else {
+        return Vec::new();
+    };
+    extract_extra_frontmatter_blocks(&after_nl[..end_idx])
+}
+
 fn parse_agent_markdown_metadata(
     path: &Path,
     scope: &str,
@@ -710,6 +809,7 @@ fn parse_agent_markdown_metadata(
     let mut main_agent: Option<bool> = None;
     let mut command_execution_policy: Option<String> = None;
     let mut body: Option<String> = None;
+    let mut extra_frontmatter: Option<String> = None;
 
     let clean_content = crate::commands::strip_utf8_bom(&content);
     let trimmed = clean_content.trim_start();
@@ -717,6 +817,10 @@ fn parse_agent_markdown_metadata(
         let after_nl = after_open.strip_prefix("\r\n").or_else(|| after_open.strip_prefix('\n')).unwrap_or(after_open);
         if let Some(end_idx) = after_nl.find("\n---").or_else(|| after_nl.find("\r\n---")) {
             let fm = &after_nl[..end_idx];
+            let extra_blocks = extract_extra_frontmatter_blocks(fm);
+            if !extra_blocks.is_empty() {
+                extra_frontmatter = Some(extra_blocks.join("\n"));
+            }
             let rest_after_close = &after_nl[end_idx..];
             let body_raw = rest_after_close
                 .trim_start_matches('\r')
@@ -803,6 +907,7 @@ fn parse_agent_markdown_metadata(
         main_agent,
         command_execution_policy,
         body,
+        extra_frontmatter,
     })
 }
 
@@ -863,6 +968,7 @@ pub fn parse_agy_agents_output(stdout: &str) -> Vec<AgyAgentPersona> {
                 main_agent: None,
                 command_execution_policy: None,
                 body: None,
+                extra_frontmatter: None,
             });
         }
     }
@@ -1083,6 +1189,8 @@ pub struct SaveCustomAgentPayload {
     pub subagent: Option<bool>,
     pub main_agent: Option<bool>,
     pub command_execution_policy: Option<String>,
+    #[serde(default)]
+    pub existing_file_path: Option<String>,
 }
 
 pub fn save_custom_agent_definition_internal(
@@ -1103,7 +1211,7 @@ pub fn save_custom_agent_definition_internal(
     }
 
     let scope = payload.scope.trim().to_lowercase();
-    let (base_agents_dir, normalized_scope) = if scope == "workspace" {
+    let (base_agents_dir, allowed_scope_roots, normalized_scope) = if scope == "workspace" {
         let ws_raw = payload
             .workspace_path
             .as_deref()
@@ -1113,7 +1221,13 @@ pub fn save_custom_agent_definition_internal(
         if is_unsafe_windows_unc_or_device_path(ws_raw) || has_unsafe_windows_path_segment(ws_raw) {
             return Err("Blocked unsafe workspace path.".to_string());
         }
-        (PathBuf::from(ws_raw).join(".agents").join("agents"), "workspace")
+        let ws = PathBuf::from(ws_raw);
+        let roots = vec![
+            ws.join(".agents").join("agents"),
+            ws.join(".agent").join("agents"),
+            ws.join(".gemini").join("agents"),
+        ];
+        (ws.join(".agents").join("agents"), roots, "workspace")
     } else if scope == "global" {
         let home = if let Some(h) = home_dir_override {
             h.to_path_buf()
@@ -1123,15 +1237,59 @@ pub fn save_custom_agent_definition_internal(
                 .map_err(|_| "Could not determine user home directory.".to_string())?;
             PathBuf::from(h)
         };
-        (home.join(".gemini").join("config").join("agents"), "global")
+        let roots = vec![
+            home.join(".gemini").join("config").join("agents"),
+            home.join(".gemini").join("antigravity-cli").join("agents"),
+            home.join(".gemini").join("agents"),
+        ];
+        (home.join(".gemini").join("config").join("agents"), roots, "global")
     } else {
         return Err(format!("Unsupported agent scope '{}'. Use 'workspace' or 'global'.", payload.scope));
     };
 
-    let target_dir = base_agents_dir.join(clean_name);
-    std::fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("Failed to create agent directory: {}", e))?;
-    let target_file = target_dir.join("agent.md");
+    let target_file = if let Some(existing_raw) = payload
+        .existing_file_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if is_unsafe_windows_unc_or_device_path(existing_raw)
+            || has_unsafe_windows_path_segment(existing_raw)
+        {
+            return Err("Blocked unsafe existing agent file path.".to_string());
+        }
+        let canon_existing = std::fs::canonicalize(existing_raw)
+            .map_err(|e| format!("Existing agent file not found: {}", e))?;
+        let is_inside_scope_root = allowed_scope_roots.iter().any(|root| {
+            std::fs::canonicalize(root)
+                .map(|canon_root| canon_existing.starts_with(&canon_root))
+                .unwrap_or(false)
+        });
+        if !is_inside_scope_root {
+            return Err("Refused to overwrite agent file outside the selected scope directory.".to_string());
+        }
+        if canon_existing
+            .extension()
+            .and_then(|e| e.to_str())
+            .map_or(true, |e| !e.eq_ignore_ascii_case("md"))
+        {
+            return Err("Only markdown (.md) agent definition files can be updated.".to_string());
+        }
+        canon_existing
+    } else {
+        let target_dir = base_agents_dir.join(clean_name);
+        std::fs::create_dir_all(&target_dir)
+            .map_err(|e| format!("Failed to create agent directory: {}", e))?;
+        target_dir.join("agent.md")
+    };
+
+    let preserved_extra_blocks = if target_file.is_file() {
+        std::fs::read_to_string(&target_file)
+            .map(|existing_raw| extract_extra_frontmatter_from_file_content(&existing_raw))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
     let mut fm_lines = vec![
         "---".to_string(),
@@ -1158,6 +1316,9 @@ pub fn save_custom_agent_definition_internal(
     }
     fm_lines.push(format!("subagent: {}", payload.subagent.unwrap_or(true)));
     fm_lines.push(format!("mainAgent: {}", payload.main_agent.unwrap_or(true)));
+    for extra in &preserved_extra_blocks {
+        fm_lines.push(extra.clone());
+    }
     fm_lines.push("---".to_string());
 
     let markdown = format!("{}\n\n{}\n", fm_lines.join("\n"), clean_body);
@@ -3473,6 +3634,7 @@ mod tests {
                 subagent: Some(true),
                 main_agent: Some(false),
                 command_execution_policy: Some("sandbox".to_string()),
+                existing_file_path: None,
             },
             Some(&fake_home),
         )
@@ -3496,11 +3658,77 @@ mod tests {
                 subagent: Some(true),
                 main_agent: Some(true),
                 command_execution_policy: None,
+                existing_file_path: None,
             },
             Some(&fake_home),
         )
         .unwrap();
         assert_eq!(saved_global.scope.as_deref(), Some("global"));
+
+        // Verify flat <name>.md edits happen in place and preserve unrecognized YAML frontmatter
+        let flat_global_dir = fake_home.join(".gemini").join("config").join("agents");
+        let flat_planner_path = flat_global_dir.join("planner.md");
+        std::fs::write(
+            &flat_planner_path,
+            "---\nname: planner\ndescription: \"Lead planner\"\ntools:\n  - read_file\n  - invoke_subagent\n  - send_message\nmodel: gemini-helium-xhigh\ncommandExecutionPolicy: auto\nsubagent: false\nmainAgent: true\nagents:\n  - executor.md\n  - verifier.md\nskills:\n  - skills/plan-check\nexcludeDefaultComponents: true\n# custom note\ninheritCustomizations: true\n---\n\n# Role\nOriginal planner.\n",
+        )
+        .unwrap();
+        let parsed_planner = parse_agent_markdown_metadata(&flat_planner_path, "global", None).unwrap();
+        assert!(parsed_planner.extra_frontmatter.as_deref().unwrap_or("").contains("agents:\n  - executor.md\n  - verifier.md"));
+        assert_eq!(parsed_planner.model.as_deref(), Some("gemini-helium-xhigh"));
+        assert_eq!(parsed_planner.command_execution_policy.as_deref(), Some("auto"));
+
+        let resaved_planner = save_custom_agent_definition_internal(
+            SaveCustomAgentPayload {
+                scope: "global".to_string(),
+                workspace_path: None,
+                name: "planner".to_string(),
+                description: "Lead planner updated".to_string(),
+                body: "# Role\nUpdated planner.".to_string(),
+                tools: vec!["read_file".to_string(), "invoke_subagent".to_string(), "send_message".to_string()],
+                model: Some("gemini-helium-xhigh".to_string()),
+                subagent: Some(false),
+                main_agent: Some(true),
+                command_execution_policy: Some("auto".to_string()),
+                existing_file_path: Some(flat_planner_path.to_string_lossy().to_string()),
+            },
+            Some(&fake_home),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::canonicalize(resaved_planner.file_path.as_deref().unwrap()).unwrap(),
+            std::fs::canonicalize(&flat_planner_path).unwrap()
+        );
+        assert!(!flat_global_dir.join("planner").join("agent.md").exists());
+        let resaved_raw = std::fs::read_to_string(&flat_planner_path).unwrap();
+        assert!(resaved_raw.contains("agents:\n  - executor.md\n  - verifier.md"));
+        assert!(resaved_raw.contains("skills:\n  - skills/plan-check"));
+        assert!(resaved_raw.contains("excludeDefaultComponents: true"));
+        assert!(resaved_raw.contains("inheritCustomizations: true"));
+        assert!(resaved_raw.contains("# custom note"));
+        assert!(resaved_raw.contains("model: gemini-helium-xhigh"));
+        assert!(resaved_raw.contains("commandExecutionPolicy: auto"));
+        assert!(resaved_raw.contains("Updated planner."));
+
+        // Reject existing_file_path pointing outside the requested scope directory
+        assert!(save_custom_agent_definition_internal(
+            SaveCustomAgentPayload {
+                scope: "workspace".to_string(),
+                workspace_path: Some(temp_ws.to_string_lossy().to_string()),
+                name: "planner".to_string(),
+                description: "Should fail scope check".to_string(),
+                body: "nope".to_string(),
+                tools: vec!["read_file".to_string()],
+                model: None,
+                subagent: Some(true),
+                main_agent: Some(true),
+                command_execution_policy: None,
+                existing_file_path: Some(flat_planner_path.to_string_lossy().to_string()),
+            },
+            Some(&fake_home),
+        )
+        .is_err());
+        let _ = std::fs::remove_file(&flat_planner_path);
 
         let collected_all = collect_local_agent_personas(Some(&temp_ws), Some(&fake_home));
         assert_eq!(collected_all.len(), 3);
