@@ -36,6 +36,7 @@
   import { createAcpEventBridge } from "$lib/stores/acpBridge";
   import { getAppVersion, APP_VERSION_FALLBACK } from "$lib/version";
   import {
+    hasAlternateModelFamily,
     resolveDualEngineSlashPromptExpansion,
     parseSlashModelCommand,
     sanitizeModelForEngine,
@@ -1208,6 +1209,10 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
         sessionErrorNotices = next;
       }}
       onSelectAnotherModel={() => modalManager.open("workspace")}
+      hasAlternateModelFamily={hasAlternateModelFamily(
+        engineStore.activeDescriptor.modelGroups,
+        activeWorkspace?.model
+      )}
       onOpenUsage={() => modalManager.openWithTab("cli-setup", "diagnostics")}
       onOpenConversationRef={async (convId: string) => {
         if (!convId) return false;

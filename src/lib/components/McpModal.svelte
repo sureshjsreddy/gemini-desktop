@@ -2,7 +2,12 @@
   import { invoke } from "@tauri-apps/api/core";
   import type { Workspace, McpServerConfig, McpConfigResponse } from "$lib/types";
   import { dialogManager } from "$lib/dialog.svelte";
-  import { buildMcpPresets, type McpPreset } from "$lib/utils/mcpPresets";
+  import {
+    buildMcpPresets,
+    validateMcpHttpUrl,
+    findInvalidMcpHeaders,
+    type McpPreset,
+  } from "$lib/utils/mcpPresets";
   import {
     X,
     Plus,
@@ -74,13 +79,12 @@
   let formExcludeToolsText = $state("");
   let formUsesHttpUrlKey = $state(false);
 
-  let isNonLocalHttpWarning = $derived.by(() => {
-    if (formTransport !== "http") return false;
-    const raw = formUrl.trim().toLowerCase();
-    if (!raw.startsWith("http://")) return false;
-    const host = raw.slice(7).split("/")[0].replace(/^\[|\]$/g, "").split(":")[0];
-    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1";
-  });
+  let urlValidation = $derived.by(() =>
+    formTransport === "http" ? validateMcpHttpUrl(formUrl) : { isValid: true, warnings: [] }
+  );
+  let headerValidationWarnings = $derived.by(() =>
+    formTransport === "http" ? findInvalidMcpHeaders(formHeadersList) : []
+  );
 
   // Raw JSON editor state
   let rawJsonText = $state("");
@@ -311,8 +315,9 @@
 
     let newConfig: McpServerConfig;
     if (formTransport === "http") {
-      if (!formUrl.trim()) {
-        statusMessage = { text: "HTTP/SSE Server URL cannot be empty", type: "error" };
+      const check = validateMcpHttpUrl(formUrl);
+      if (!check.isValid) {
+        statusMessage = { text: check.error || "Invalid HTTP/SSE Server URL.", type: "error" };
         return;
       }
       const hdrObj: Record<string, string> = {};
@@ -795,10 +800,16 @@
                     class="w-full px-3 py-2 bg-app border border-theme-default rounded-lg text-primary-theme font-mono focus:outline-none focus:border-accent-theme"
                   />
                   <span class="text-[10px] text-muted-theme mt-1 block">Remote Streamable HTTP (<code class="font-mono">httpUrl</code>) or SSE endpoint URL.</span>
-                  {#if isNonLocalHttpWarning}
-                    <div class="mt-1.5 px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/25 text-[10px] text-amber-200">
-                      <strong>HTTPS Warning (Gemini CLI v0.74+):</strong> Non-local <code class="font-mono">http://</code> endpoints are blocked by Google credential providers (#30711/#30836). Prefer <code class="font-mono">https://</code>.
+                  {#if formUrl.trim() && !urlValidation.isValid && urlValidation.error}
+                    <div class="mt-1.5 px-2.5 py-1.5 rounded bg-rose-500/10 border border-rose-500/30 text-[10px] text-rose-300">
+                      <strong>Invalid URL:</strong> {urlValidation.error}
                     </div>
+                  {:else if urlValidation.warnings.length > 0}
+                    {#each urlValidation.warnings as warn}
+                      <div class="mt-1.5 px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/25 text-[10px] text-amber-200">
+                        <strong>HTTPS Warning:</strong> {warn}
+                      </div>
+                    {/each}
                   {/if}
                 </div>
 
@@ -846,6 +857,18 @@
                       {/each}
                     </div>
                   {/if}
+                  {#if headerValidationWarnings.length > 0}
+                    <div class="mt-1.5 space-y-1">
+                      {#each headerValidationWarnings as hWarn}
+                        <div class="px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/25 text-[10px] text-amber-200">
+                          {hWarn}
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+                  <p class="text-[10px] text-muted-theme mt-1">
+                    In <code class="font-mono">agy 1.6.4+</code>, explicit <code class="font-mono">X-Goog-User-Project</code> headers override ADC quota project IDs, and custom headers are only sent on same-origin OAuth requests.
+                  </p>
                 </div>
               </div>
             {:else}

@@ -548,6 +548,12 @@ fn test_parse_agent_capabilities_and_error_formatting() {
     assert_eq!(plan_cls.headline, "Plan or quota limit reached");
     assert!(plan_cls.can_select_another_model);
 
+    let repeated_quota = serde_json::json!({ "code": -32000, "message": "Enterprise Quota quota reached" });
+    let rq_cls = classify_acp_error(&repeated_quota);
+    assert_eq!(rq_cls.category, "quota");
+    assert!(!rq_cls.details.to_lowercase().contains("quota quota"));
+    assert_eq!(dedupe_adjacent_quota_word("Team Quota quota exceeded"), "Team Quota exceeded");
+
     let custom_resp = build_permission_response_with_answer(
         true,
         None,

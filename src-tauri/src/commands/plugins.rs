@@ -990,6 +990,18 @@ pub fn create_custom_plugin_internal(req: &CreateCustomPluginRequest) -> Result<
 
 // Tauri IPC Command wrappers
 
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgyPluginComponentCounts {
+    pub agents: u64,
+    pub hooks: u64,
+    pub mcp_servers: u64,
+    pub rules: u64,
+    pub sidecars: u64,
+    pub skills: u64,
+    pub themes: u64,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct AgyPluginValidationResult {
@@ -1003,6 +1015,10 @@ pub struct AgyPluginValidationResult {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub notes: Vec<String>,
+    #[serde(default)]
+    pub agent_plugins_spec: Option<bool>,
+    #[serde(default)]
+    pub components: Option<AgyPluginComponentCounts>,
     pub raw_output: String,
 }
 
@@ -1083,6 +1099,10 @@ pub fn parse_plugin_validation_output(
             .get("valid")
             .or_else(|| json_val.get("success"))
             .and_then(|v| v.as_bool());
+        let agent_plugins_spec = json_val.get("agentPluginsSpec").and_then(|v| v.as_bool());
+        let components = json_val
+            .get("components")
+            .and_then(|v| serde_json::from_value::<AgyPluginComponentCounts>(v.clone()).ok());
         let valid = explicit_valid
             .unwrap_or(exit_success && errors.is_empty() && (!strict || warnings.is_empty()));
         return AgyPluginValidationResult {
@@ -1093,6 +1113,8 @@ pub fn parse_plugin_validation_output(
             errors,
             warnings,
             notes,
+            agent_plugins_spec,
+            components,
             raw_output: trimmed_out.to_string(),
         };
     }
@@ -1121,6 +1143,8 @@ pub fn parse_plugin_validation_output(
         errors,
         warnings: Vec::new(),
         notes: Vec::new(),
+        agent_plugins_spec: None,
+        components: None,
         raw_output: combined,
     }
 }
@@ -2663,5 +2687,47 @@ process.stdin.on('data', (chunk) => {
         assert!(!is_path_confined_to_root(&outside, &plugin_dir));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_parse_plugin_validation_output_components_and_themes() {
+        let json_out = r#"{
+            "dir": "C:/plugins/my-theme",
+            "manifest": "plugin.json",
+            "name": "my-theme",
+            "agentPluginsSpec": true,
+            "components": {
+                "agents": 1,
+                "hooks": 1,
+                "mcpServers": 2,
+                "rules": 1,
+                "sidecars": 0,
+                "skills": 3,
+                "themes": 2
+            },
+            "findings": [
+                {
+                    "severity": "error",
+                    "file": "auth.json",
+                    "message": "unknown field \"extra\""
+                },
+                {
+                    "severity": "warning",
+                    "file": "themes/dark.json",
+                    "message": "invalid color token"
+                }
+            ]
+        }"#;
+        let parsed = parse_plugin_validation_output("my-theme", false, false, json_out, "");
+        assert!(!parsed.success);
+        assert_eq!(parsed.agent_plugins_spec, Some(true));
+        let comps = parsed.components.expect("expected components");
+        assert_eq!(comps.skills, 3);
+        assert_eq!(comps.themes, 2);
+        assert_eq!(comps.mcp_servers, 2);
+        assert_eq!(parsed.errors.len(), 1);
+        assert!(parsed.errors[0].contains("auth.json"));
+        assert_eq!(parsed.warnings.len(), 1);
+        assert!(parsed.warnings[0].contains("themes/dark.json"));
     }
 }

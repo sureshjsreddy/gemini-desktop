@@ -558,6 +558,8 @@ export interface GlobalCliSettings {
   usageIndicators?: string[] | null;
   permissions?: AgyPermissionsConfig | null;
   useG1Credits?: boolean;
+  showHeadlessSessions?: boolean;
+  terminalTitle?: boolean | Record<string, any> | string | null;
   agyAutoCompactOverride?: string;
   agyDisableEmbeddedRipgrep?: boolean;
 }
@@ -575,8 +577,20 @@ export interface SaveGlobalCliSettingsPayload {
   usageIndicators?: string[] | null;
   permissions?: AgyPermissionsConfig | null;
   useG1Credits?: boolean;
+  showHeadlessSessions?: boolean;
+  terminalTitle?: boolean | Record<string, any> | string | null;
   agyAutoCompactOverride?: string;
   agyDisableEmbeddedRipgrep?: boolean;
+}
+
+export interface AgyPluginComponentCounts {
+  agents: number;
+  hooks: number;
+  mcpServers: number;
+  rules: number;
+  sidecars: number;
+  skills: number;
+  themes: number;
 }
 
 export interface AgyPluginValidationResult {
@@ -587,6 +601,8 @@ export interface AgyPluginValidationResult {
   errors?: string[];
   warnings?: string[];
   notes?: string[];
+  agentPluginsSpec?: boolean | null;
+  components?: AgyPluginComponentCounts | null;
   rawOutput: string;
 }
 

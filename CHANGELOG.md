@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.24.0] - 2026-12-24
+
+### Added
+- **Antigravity CLI (`agy`) `v1.6.4` Parity & Validation Hardening**:
+  - **Global CLI Settings (`commands/settings.rs`, `CliSettingsModal.svelte`, `types.ts`)**:
+    - Added `showHeadlessSessions` (`on` by default) and opt-in `terminalTitle` (`off` by default) toggles in `CliSettingsModal.svelte` backed by `GlobalCliSettings` / `SaveGlobalCliSettingsPayload` and `apply_agy_structured_settings`. Non-boolean custom `terminalTitle` values are preserved untouched with a read-only Raw JSON / `/config` notice.
+  - **Plugin Validation Component Counts & Themes (`commands/plugins.rs`, `PluginsModal.svelte`, `types.ts`)**:
+    - Added `AgyPluginComponentCounts` (`agents`, `hooks`, `mcpServers`, `rules`, `sidecars`, `skills`, `themes`) and `agentPluginsSpec` parsing in `parse_plugin_validation_output`.
+    - Rendered component count pills and `Agent Plugins spec` badges in the `PluginsModal.svelte` validation banner and updated the Validate tooltip to cover `auth.json` and themes.
+  - **Canonical MCP HTTP URL & Framing-Header Validation (`mcpPresets.ts`, `commands/mcp.rs`, `McpModal.svelte`)**:
+    - Added `validateMcpHttpUrl` / `validate_mcp_http_url` rejecting whitespace/control characters, non-HTTP(S) schemes, embedded credentials (without echoing raw URLs), empty trailing ports, invalid ports, and non-ASCII hostnames, and warning on non-local `http://` for both Gemini CLI v0.74+ and `agy 1.6.4+` OAuth HTTPS downgrade protection.
+    - Added `findInvalidMcpHeaders` / `diagnose_agy_mcp_entries` flagging HTTP framing/hop-by-hop headers, invalid header names, control characters, and values exceeding 8192 bytes while permitting explicit `X-Goog-User-Project` headers; wired live errors/warnings and save-time gating into `McpModal.svelte` alongside same-origin OAuth header guidance.
+  - **`ask_question` Queue Deduplication & Quota Recovery Polish (`permissionDiffs.ts`, `acpBridge.ts`, `acp_client/errors.rs`, `acpErrors.ts`, `engineModels.ts`, `ChatView.svelte`, `+page.svelte`, `AgentsModal.svelte`)**:
+    - Added `enqueueToolPermission` to deduplicate identical `request_id` entries and clear superseded queued prompts sharing `session_id` + `tool_call_id` when an `ask_question` arrives.
+    - Added `dedupe_adjacent_quota_word` / `dedupeAdjacentQuotaWord` and `format_quota_headline` to avoid repeated `"quota quota"` text.
+    - Added `getModelFamilyKey` / `hasAlternateModelFamily` and gated the `"Select another model"` button in `ChatView.svelte` so it hides when no alternate selectable model family is available.
+    - Documented `agy 1.6.4+`'s 5-level default local subagent nesting cap in `AgentsModal.svelte`.
+
+### Fixed
+- **`orchestrator` Schema Key Mismatch & Silent Overwrite (`commands/settings.rs`, `CliSettingsModal.svelte`)**:
+  - Switched `CliSettingsModal.svelte` reads/writes from `orchestrator.plannerModel` / `orchestrator.executorModel` to `orchestrator.planner` / `orchestrator.executor` (with legacy fallback display and migration cleanup on save).
+  - Added `merge_agy_orchestrator_settings` so structured saves merge onto the existing `orchestrator` object—preserving unrecognized keys such as `plannerEffort` / `executorEffort` written by `agy`'s `/model` picker—and delete keys explicitly sent as `null`.
+
+### Changed & Verified
+- **Version Alignment**: Bumped `gemini-desktop` to `0.24.0` across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`; updated `README.md` with v0.24.0 capabilities.
+- **Test Coverage**: Added Rust unit tests for `merge_agy_orchestrator_settings`, `showHeadlessSessions`, `terminalTitle` set/clear (`commands/settings.rs`), `components` / `themes` / `agentPluginsSpec` + `auth.json` validation (`commands/plugins.rs`), `validate_mcp_http_url` & `diagnose_agy_mcp_entries` (`commands/mcp.rs`), and `dedupe_adjacent_quota_word` (`acp_client/tests.rs`), plus frontend tests for URL/port/header guards, `enqueueToolPermission`, `dedupeAdjacentQuotaWord`, `getModelFamilyKey`, and `hasAlternateModelFamily` (`tests/pure-utils.test.mjs`).
+- **Verification**: Verified `npm test` (23/23 passing), `npm run check` (0 errors, 0 warnings), `cargo test --lib` (236/236 passing), and `akbo validate . -j`.
+- **Knowledge Base**: Updated `ARCH-ACP-001` (`v1.26.0`), `DEV-TEST-001` (`v1.25.0`), `PROD-MCP-001` (`v1.12.0`), `PROD-MODEL-001` (`v1.11.0`), `PROD-PLUGIN-001` (`v1.17.0`), `PROD-SETTINGS-001` (`v1.10.0`), `PROD-TOOL-001` (`v2.5.0`), `PROD-WS-001` (`v1.17.0`), and `knowledge/index.yaml` (`last_updated: "2026-12-24"`).
+
+---
+
 ## [0.23.0] - 2026-12-23
 
 ### Added

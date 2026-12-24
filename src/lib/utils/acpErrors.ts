@@ -6,6 +6,10 @@ export function isSafeHttpsUrl(raw: unknown): raw is string {
   return trimmed.startsWith("https://") && trimmed.length > "https://".length;
 }
 
+export function dedupeAdjacentQuotaWord(text: string): string {
+  return text.replace(/\b(quota)\s+quota\b/gi, "$1");
+}
+
 export function extractSafeHttpsUrlFromText(text: string): string | undefined {
   for (const token of text.split(/\s+/)) {
     const cleaned = token.replace(/^[<(\["'`]+|[>)\]"'`,.;]+$/g, "");
@@ -38,8 +42,8 @@ export function parseAcpErrorNotice(payload: any): AcpErrorNotice {
       : extractSafeHttpsUrlFromText(`${headline} ${details} ${friendlyMsg}`);
     return {
       category,
-      headline,
-      details,
+      headline: dedupeAdjacentQuotaWord(headline),
+      details: dedupeAdjacentQuotaWord(details),
       actionUrl: rawUrl,
       actionLabel:
         typeof info.actionLabel === "string" && info.actionLabel.trim()
@@ -83,14 +87,15 @@ export function parseAcpErrorNotice(payload: any): AcpErrorNotice {
     lower.includes("quota") ||
     lower.includes("402")
   ) {
+    const isRolling = lower.includes("5-hour") || lower.includes("5 hour") || lower.includes("usage limit");
     return {
-      category: lower.includes("5-hour") || lower.includes("5 hour") || lower.includes("usage limit")
-        ? "rolling_quota"
-        : "quota",
-      headline: lower.includes("5-hour") || lower.includes("5 hour") || lower.includes("usage limit")
+      category: isRolling ? "rolling_quota" : "quota",
+      headline: isRolling
         ? "5-hour usage limit reached"
-        : "Quota or billing limit reached",
-      details: friendlyMsg,
+        : lower.includes("third-party quota")
+          ? "Third-party model quota reached"
+          : "Quota or billing limit reached",
+      details: dedupeAdjacentQuotaWord(friendlyMsg),
       actionUrl,
       actionLabel: actionUrl ? "Learn more" : undefined,
       canSelectAnotherModel: true,

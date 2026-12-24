@@ -319,3 +319,52 @@ export function shouldAutoTitleFromPrompt(rawPrompt: string, hasAttachments: boo
   }
   return true;
 }
+
+/**
+ * Extracts the coarse model family identifier (e.g. `gemini-helium-xhigh` -> `gemini-helium`,
+ * `claude-sonnet-4-6` -> `claude-sonnet`, `gpt-oss-120b-medium` -> `gpt-oss`).
+ */
+export function getModelFamilyKey(modelId: string | undefined | null): string {
+  const raw = (modelId || "").trim().toLowerCase();
+  if (!raw || raw === "auto") return "auto";
+  if (raw === "orchestrator" || raw.startsWith("orchestrator-")) return "orchestrator";
+  const withoutEffort = raw.replace(/-(?:none|low|medium|high|xhigh|max)$/, "");
+  if (withoutEffort.startsWith("claude-sonnet")) return "claude-sonnet";
+  if (withoutEffort.startsWith("claude-opus")) return "claude-opus";
+  if (withoutEffort.startsWith("claude-haiku")) return "claude-haiku";
+  if (withoutEffort.startsWith("gpt-oss")) return "gpt-oss";
+  if (withoutEffort.startsWith("gemini-helium")) return "gemini-helium";
+  const gMatch = withoutEffort.match(/^(gemini-[0-9]+(?:\.[0-9]+)?-[a-z]+)/);
+  if (gMatch) return gMatch[1];
+  return withoutEffort;
+}
+
+/**
+ * Returns `true` when at least one alternate selectable model family exists beyond `currentModel`,
+ * mirroring `agy 1.6.4` hiding "Switch model" in quota recovery menus when none is available.
+ * Returns `true` if `modelGroups` is empty (catalog not loaded yet).
+ */
+export function hasAlternateModelFamily(
+  modelGroups: Array<{ options?: Array<{ value?: string }> }> | undefined | null,
+  currentModel: string | undefined | null,
+): boolean {
+  if (!Array.isArray(modelGroups) || modelGroups.length === 0) return true;
+  const families = new Set<string>();
+  for (const g of modelGroups) {
+    for (const opt of g.options || []) {
+      const fam = getModelFamilyKey(opt.value);
+      if (fam && fam !== "auto") {
+        families.add(fam);
+      }
+    }
+  }
+  if (families.size === 0) return true;
+  const currentFamily = getModelFamilyKey(currentModel);
+  if (!currentFamily || currentFamily === "auto") {
+    return families.size > 1;
+  }
+  for (const fam of families) {
+    if (fam !== currentFamily) return true;
+  }
+  return false;
+}

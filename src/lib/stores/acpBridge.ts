@@ -18,7 +18,7 @@ import type {
 import { parseAcpErrorNotice } from "$lib/utils/acpErrors";
 import { mergeContextUsage, mergeTurnUsage } from "$lib/utils/contextUsage";
 import { notifyBackgroundTaskComplete } from "$lib/utils/notifications";
-import { shouldAutoApproveInAutoEdit } from "$lib/utils/permissionDiffs";
+import { enqueueToolPermission, shouldAutoApproveInAutoEdit } from "$lib/utils/permissionDiffs";
 import {
   beginThinkingSegment,
   normalizeAcpPlanEntries,
@@ -240,7 +240,7 @@ export function createAcpEventBridge(deps: AcpBridgeDeps): {
           const state = ensureStreamState(streamStates, sessionId, { toolPermissionQueue: [] });
           const existingQueue =
             state.toolPermissionQueue || (state.toolPermission ? [state.toolPermission] : []);
-          const nextQueue = [...existingQueue, payload];
+          const nextQueue = enqueueToolPermission(existingQueue, payload, isAskQuestion);
           state.toolPermissionQueue = nextQueue;
           state.toolPermission = nextQueue[0];
           deps.syncStreamStates();

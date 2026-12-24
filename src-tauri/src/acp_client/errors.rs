@@ -200,23 +200,15 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
         || lower.contains("upgrade to keep going")
         || lower.contains("plan-locked")
     {
-        let headline = if lower.contains("third-party quota") {
-            "Third-party model quota reached".to_string()
-        } else if lower.contains("run /upgrade")
-            || lower.contains("upgrade to keep going")
-            || lower.contains("plan-locked")
-        {
-            "Plan or quota limit reached".to_string()
-        } else {
-            "Quota or billing limit reached".to_string()
-        };
+        let headline = format_quota_headline(&lower);
+        let details = format!(
+            "{}. Check your plan/account balance or switch models.",
+            dedupe_adjacent_quota_word(&combined)
+        );
         AcpErrorClassification {
             category: "quota".to_string(),
             headline,
-            details: format!(
-                "{}. Check your plan/account balance or switch models.",
-                combined
-            ),
+            details,
             action_label: action_url.as_ref().map(|_| "Learn more".to_string()),
             action_url,
             can_select_another_model: true,
@@ -346,6 +338,35 @@ pub fn classify_acp_error(err_val: &Value) -> AcpErrorClassification {
             can_select_another_model: false,
             retryable: false,
         }
+    }
+}
+
+/// Collapses repeated adjacent `quota` words (e.g. `"Pro Quota quota reached"` -> `"Pro Quota reached"`)
+/// matching `agy 1.6.4` when a plan name already ends with "quota".
+pub fn dedupe_adjacent_quota_word(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut prev_was_quota = false;
+    for token in text.split_whitespace() {
+        let bare = token.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
+        if bare == "quota" && prev_was_quota {
+            continue;
+        }
+        prev_was_quota = bare == "quota";
+        out.push(token);
+    }
+    out.join(" ")
+}
+
+fn format_quota_headline(lower: &str) -> String {
+    if lower.contains("third-party quota") {
+        "Third-party model quota reached".to_string()
+    } else if lower.contains("run /upgrade")
+        || lower.contains("upgrade to keep going")
+        || lower.contains("plan-locked")
+    {
+        "Plan or quota limit reached".to_string()
+    } else {
+        "Quota or billing limit reached".to_string()
     }
 }
 

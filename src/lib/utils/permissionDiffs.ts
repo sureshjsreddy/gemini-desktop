@@ -854,3 +854,32 @@ export function restrictsPersistentPermissionGrant(payload: {
   }
   return false;
 }
+
+/**
+ * Enqueues an incoming ACP tool permission request while preventing duplicate `request_id` entries
+ * and clearing earlier pending permission prompts for the same `tool_call_id` once an `ask_question`
+ * prompt arrives (`agy 1.6.4` behavior).
+ */
+export function enqueueToolPermission<
+  T extends { session_id?: string; request_id?: number | string; tool_call_id?: string | null },
+>(queue: T[], incoming: T, isAskQuestion: boolean): T[] {
+  const incomingSession = incoming.session_id ?? "";
+  const incomingToolCallId = typeof incoming.tool_call_id === "string" ? incoming.tool_call_id.trim() : "";
+  const filtered = queue.filter((item) => {
+    const sameSession = (item.session_id ?? "") === incomingSession;
+    if (sameSession && item.request_id !== undefined && item.request_id === incoming.request_id) {
+      return false;
+    }
+    if (
+      isAskQuestion &&
+      sameSession &&
+      incomingToolCallId &&
+      typeof item.tool_call_id === "string" &&
+      item.tool_call_id.trim() === incomingToolCallId
+    ) {
+      return false;
+    }
+    return true;
+  });
+  return [...filtered, incoming];
+}

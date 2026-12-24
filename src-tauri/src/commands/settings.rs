@@ -85,11 +85,14 @@ pub struct GlobalCliSettings {
     #[serde(default)]
     pub use_g1_credits: Option<bool>,
     #[serde(default)]
+    pub show_headless_sessions: Option<bool>,
+    #[serde(default)]
+    pub terminal_title: Option<serde_json::Value>,
+    #[serde(default)]
     pub agy_auto_compact_override: Option<String>,
     #[serde(default)]
     pub agy_disable_embedded_ripgrep: Option<bool>,
 }
-
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveGlobalCliSettingsPayload {
@@ -112,6 +115,10 @@ pub struct SaveGlobalCliSettingsPayload {
     pub permissions: Option<PermissionsConfig>,
     #[serde(default)]
     pub use_g1_credits: Option<bool>,
+    #[serde(default)]
+    pub show_headless_sessions: Option<bool>,
+    #[serde(default)]
+    pub terminal_title: Option<serde_json::Value>,
     #[serde(default)]
     pub agy_auto_compact_override: Option<String>,
     #[serde(default)]
@@ -161,6 +168,8 @@ pub async fn get_global_cli_settings(
             usage_indicators: if engine == "agy" { Some(Vec::new()) } else { None },
             permissions: Some(PermissionsConfig::default()),
             use_g1_credits: if engine == "agy" { Some(false) } else { None },
+            show_headless_sessions: if engine == "agy" { Some(true) } else { None },
+            terminal_title: if engine == "agy" { Some(serde_json::Value::Bool(false)) } else { None },
             agy_auto_compact_override,
             agy_disable_embedded_ripgrep,
         });
@@ -237,6 +246,8 @@ pub async fn get_global_cli_settings(
     let usage_indicators = parse_usage_indicators(&parsed);
     let permissions = parse_permissions_config(&parsed);
     let use_g1_credits = parsed.get("useG1Credits").and_then(|v| v.as_bool());
+    let show_headless_sessions = parsed.get("showHeadlessSessions").and_then(|v| v.as_bool());
+    let terminal_title = parsed.get("terminalTitle").cloned();
 
     let redacted = redact_sensitive_cli_settings_for_display(&parsed);
     let raw_json_for_display = if redacted != parsed {
@@ -259,6 +270,8 @@ pub async fn get_global_cli_settings(
         usage_indicators,
         permissions,
         use_g1_credits,
+        show_headless_sessions,
+        terminal_title,
         agy_auto_compact_override,
         agy_disable_embedded_ripgrep,
     })
@@ -350,6 +363,22 @@ pub fn apply_agy_structured_settings(
         }
     }
 
+    if let Some(show_headless) = payload.show_headless_sessions {
+        if let Some(obj) = target_json.as_object_mut() {
+            obj.insert("showHeadlessSessions".to_string(), serde_json::Value::Bool(show_headless));
+        }
+    }
+
+    if let Some(ref title_val) = payload.terminal_title {
+        if let Some(obj) = target_json.as_object_mut() {
+            if title_val.is_null() {
+                obj.remove("terminalTitle");
+            } else {
+                obj.insert("terminalTitle".to_string(), title_val.clone());
+            }
+        }
+    }
+
     if let Some(ref perms) = payload.permissions {
         let mut perm_obj = serde_json::Map::new();
         for (key, list) in [("allow", &perms.allow), ("deny", &perms.deny), ("ask", &perms.ask)] {
@@ -370,6 +399,37 @@ pub fn apply_agy_structured_settings(
                 obj.insert("permissions".to_string(), serde_json::Value::Object(perm_obj));
             }
         }
+    }
+}
+
+/// Merges structured `orchestrator` updates onto an existing `orchestrator` JSON object
+/// while preserving unrecognized keys written by `agy` (e.g. per-role effort fields).
+/// Incoming `null` field values remove those keys; an empty resulting object removes `orchestrator`.
+pub fn merge_agy_orchestrator_settings(
+    existing: Option<&serde_json::Value>,
+    incoming: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    if incoming.is_null() {
+        return None;
+    }
+    let Some(incoming_obj) = incoming.as_object() else {
+        return Some(incoming.clone());
+    };
+    let mut merged = existing
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    for (k, v) in incoming_obj {
+        if v.is_null() {
+            merged.remove(k);
+        } else {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    if merged.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(merged))
     }
 }
 
@@ -506,10 +566,13 @@ pub async fn save_global_cli_settings(
         }
         if let Some(orch) = payload.orchestrator {
             if let Some(obj) = target_json.as_object_mut() {
-                if orch.is_null() {
-                    obj.remove("orchestrator");
-                } else {
-                    obj.insert("orchestrator".to_string(), orch);
+                match merge_agy_orchestrator_settings(obj.get("orchestrator"), &orch) {
+                    Some(merged) => {
+                        obj.insert("orchestrator".to_string(), merged);
+                    }
+                    None => {
+                        obj.remove("orchestrator");
+                    }
                 }
             }
         }
@@ -1350,12 +1413,44 @@ mod tests {
 
     #[test]
     fn test_global_settings_bom_and_agy_keys_parsing() {
-        let bom_raw = "\u{FEFF}{\"agentMode\":\"auto\",\"showThinking\":true,\"orchestrator\":{\"plannerModel\":\"orchestrator\",\"effort\":\"high\"}}";
+        let bom_raw = "\u{FEFF}{\"agentMode\":\"auto\",\"showThinking\":true,\"showHeadlessSessions\":false,\"terminalTitle\":true,\"orchestrator\":{\"planner\":\"gemini-4-hydrogen-high\",\"executor\":\"gemini-4-carbon\",\"effort\":\"high\"}}";
         let stripped = crate::commands::strip_utf8_bom(bom_raw);
         let parsed: serde_json::Value = serde_json::from_str(stripped).unwrap();
         assert_eq!(parsed["agentMode"], "auto");
         assert_eq!(parsed["showThinking"], true);
+        assert_eq!(parsed["showHeadlessSessions"], false);
+        assert_eq!(parsed["terminalTitle"], true);
+        assert_eq!(parsed["orchestrator"]["planner"], "gemini-4-hydrogen-high");
+        assert_eq!(parsed["orchestrator"]["executor"], "gemini-4-carbon");
         assert_eq!(parsed["orchestrator"]["effort"], "high");
+    }
+
+    #[test]
+    fn test_merge_agy_orchestrator_preserves_unknown_keys_and_migrates_legacy() {
+        let existing = serde_json::json!({
+            "plannerModel": "gemini-4-hydrogen-high",
+            "plannerEffort": "high",
+            "executorEffort": "medium"
+        });
+        let incoming = serde_json::json!({
+            "planner": "gemini-4-hydrogen-high",
+            "plannerModel": null,
+            "executor": "gemini-4-carbon",
+            "effort": null
+        });
+        let merged = merge_agy_orchestrator_settings(Some(&existing), &incoming).unwrap();
+        assert_eq!(merged["planner"], "gemini-4-hydrogen-high");
+        assert_eq!(merged["executor"], "gemini-4-carbon");
+        assert_eq!(merged["plannerEffort"], "high");
+        assert_eq!(merged["executorEffort"], "medium");
+        assert!(merged.get("plannerModel").is_none());
+        assert!(merged.get("effort").is_none());
+
+        let cleared = merge_agy_orchestrator_settings(
+            Some(&serde_json::json!({ "planner": "gemini-4-carbon" })),
+            &serde_json::json!({ "planner": null }),
+        );
+        assert!(cleared.is_none());
     }
 
     #[test]
@@ -1434,6 +1529,8 @@ Showing 2 of 82 conversations (use --limit 0 to show all).";
             usage_indicators: None,
             permissions: None,
             use_g1_credits: None,
+            show_headless_sessions: None,
+            terminal_title: None,
             agy_auto_compact_override: None,
             agy_disable_embedded_ripgrep: None,
         };
@@ -1456,6 +1553,8 @@ Showing 2 of 82 conversations (use --limit 0 to show all).";
             usage_indicators: None,
             permissions: None,
             use_g1_credits: None,
+            show_headless_sessions: None,
+            terminal_title: None,
             agy_auto_compact_override: None,
             agy_disable_embedded_ripgrep: None,
         };
@@ -1510,11 +1609,23 @@ Showing 2 of 82 conversations (use --limit 0 to show all).";
                 ask: vec!["write_file(.env*)".to_string()],
             }),
             use_g1_credits: Some(false),
+            show_headless_sessions: Some(false),
+            terminal_title: Some(serde_json::Value::Bool(true)),
             agy_auto_compact_override: None,
             agy_disable_embedded_ripgrep: None,
         };
         apply_agy_structured_settings(&mut settings, &payload);
         assert_eq!(settings["useG1Credits"], false);
+        assert_eq!(settings["showHeadlessSessions"], false);
+        assert_eq!(settings["terminalTitle"], true);
+
+        // Clearing terminalTitle via null removes the key cleanly
+        let clear_title_payload = SaveGlobalCliSettingsPayload {
+            terminal_title: Some(serde_json::Value::Null),
+            ..payload
+        };
+        apply_agy_structured_settings(&mut settings, &clear_title_payload);
+        assert!(settings.get("terminalTitle").is_none());
         assert_eq!(
             parse_usage_indicators(&settings).unwrap(),
             vec!["context".to_string(), "quota".to_string(), "reset".to_string()]

@@ -686,6 +686,11 @@ pub fn diagnose_mcp_runtime_internal(workspace_path: Option<&str>, engine: &str)
                 }
             }
         }
+        for w in diagnose_agy_mcp_entries(&servers) {
+            if !server_errors.contains(&w) {
+                server_errors.push(w);
+            }
+        }
     } else {
         server_errors = diagnose_gemini_mcp_entries(&servers, workspace_path);
     }
@@ -699,6 +704,130 @@ pub fn diagnose_mcp_runtime_internal(workspace_path: Option<&str>, engine: &str)
         server_errors,
         latest_log_path,
     }
+}
+
+const MCP_FORBIDDEN_FRAMING_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "te",
+    "trailer",
+    "upgrade",
+    "proxy-connection",
+];
+
+/// Validates a canonical MCP HTTP/HTTPS server URL without echoing the raw URL in errors
+/// (`agy 1.6.4` rejects embedded credentials, empty trailing ports, and non-ASCII hostnames).
+pub fn validate_mcp_http_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL is empty".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("URL contains whitespace or control characters (rejected by agy 1.6.4+)".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let scheme_len = if lower.starts_with("https://") {
+        "https://".len()
+    } else if lower.starts_with("http://") {
+        "http://".len()
+    } else {
+        return Err("URL must use http:// or https:// (rejected by agy 1.6.4+)".to_string());
+    };
+    let rest = &trimmed[scheme_len..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("URL is missing a hostname (rejected by agy 1.6.4+)".to_string());
+    }
+    if authority.contains('@') {
+        return Err("URL must not contain embedded credentials (rejected by agy 1.6.4+)".to_string());
+    }
+    let (host, port_opt) = if authority.starts_with('[') {
+        let Some(close_idx) = authority.find(']') else {
+            return Err("URL contains an invalid IPv6 host literal (rejected by agy 1.6.4+)".to_string());
+        };
+        let h = &authority[1..close_idx];
+        let tail = &authority[close_idx + 1..];
+        if let Some(p) = tail.strip_prefix(':') {
+            (h, Some(p))
+        } else if tail.is_empty() {
+            (h, None)
+        } else {
+            return Err("URL contains an invalid authority segment (rejected by agy 1.6.4+)".to_string());
+        }
+    } else if let Some(colon_idx) = authority.rfind(':') {
+        (&authority[..colon_idx], Some(&authority[colon_idx + 1..]))
+    } else {
+        (authority, None)
+    };
+    if host.is_empty() {
+        return Err("URL is missing a hostname (rejected by agy 1.6.4+)".to_string());
+    }
+    if !host.is_ascii() {
+        return Err("URL hostname must be ASCII / punycode (rejected by agy 1.6.4+)".to_string());
+    }
+    if let Some(port) = port_opt {
+        if port.is_empty() {
+            return Err("URL has an empty trailing port (rejected by agy 1.6.4+)".to_string());
+        }
+        let parsed_port = port.parse::<u16>().ok().filter(|&p| p >= 1);
+        if parsed_port.is_none() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("URL port must be an integer between 1 and 65535".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Runs static compatibility/security checks on active `agy` MCP server entries (`agy 1.6.4+`).
+/// Never echoes raw URLs in error messages so credentials cannot leak into diagnostic logs.
+pub fn diagnose_agy_mcp_entries(servers: &[serde_json::Value]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for srv in servers {
+        let name = srv.get("name").and_then(|v| v.as_str()).unwrap_or("unknown");
+        if let Some(url) = srv.get("url").and_then(|v| v.as_str()) {
+            if let Err(reason) = validate_mcp_http_url(url) {
+                warnings.push(format!("MCP '{}': {}.", name, reason));
+            } else if is_non_local_cleartext_http(url) {
+                warnings.push(format!(
+                    "MCP '{}': non-local http:// URL cannot upgrade/downgrade safely under OAuth (prefer https://).",
+                    name
+                ));
+            }
+        }
+        if let Some(headers) = srv.get("headers").and_then(|v| v.as_array()) {
+            for hdr in headers {
+                let h_name = hdr.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let h_val = hdr.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                if h_name.is_empty() {
+                    continue;
+                }
+                if MCP_FORBIDDEN_FRAMING_HEADERS.contains(&h_name.to_ascii_lowercase().as_str()) {
+                    warnings.push(format!(
+                        "MCP '{}': framing header '{}' will be dropped by agy 1.6.4+.",
+                        name, h_name
+                    ));
+                } else if !h_name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+                {
+                    warnings.push(format!(
+                        "MCP '{}': invalid header name '{}' will be dropped by agy 1.6.4+.",
+                        name, h_name
+                    ));
+                } else if h_val.chars().any(|c| c == '\r' || c == '\n' || (c.is_control() && c != '\t'))
+                    || h_val.len() > 8192
+                {
+                    warnings.push(format!(
+                        "MCP '{}': header '{}' has invalid characters or exceeds 8192 bytes and will be dropped by agy 1.6.4+.",
+                        name, h_name
+                    ));
+                }
+            }
+        }
+    }
+    warnings
 }
 
 fn is_non_local_cleartext_http(url: &str) -> bool {
@@ -1241,5 +1370,44 @@ W1125 09:37:06.200000 12 mcp_manager.go:100] mcp disabled by BAIC admin controls
         assert_eq!(std::fs::read_to_string(&mcp_path).unwrap(), "{ broken json");
 
         let _ = std::fs::remove_dir_all(&temp_ws);
+    }
+
+    #[test]
+    fn test_validate_mcp_http_url_and_diagnose_agy_headers() {
+        assert!(validate_mcp_http_url("https://mcp.example.com/sse").is_ok());
+        assert!(validate_mcp_http_url("http://127.0.0.1:8080/mcp").is_ok());
+        assert!(validate_mcp_http_url("https://[::1]:8443/mcp").is_ok());
+
+        let cred_err = validate_mcp_http_url("https://alice:secret123@mcp.example.com/sse").unwrap_err();
+        assert!(cred_err.contains("credentials"));
+        assert!(!cred_err.contains("secret123"));
+        assert!(!cred_err.contains("alice"));
+
+        assert!(validate_mcp_http_url("https://mcp.example.com:/sse").is_err());
+        assert!(validate_mcp_http_url("https://münchen.example.com/sse").is_err());
+
+        let agy_servers = serde_json::json!([
+            {
+                "name": "cred_srv",
+                "url": "https://user:pw99@mcp.example.com/mcp",
+                "headers": [
+                    { "name": "Content-Length", "value": "123" },
+                    { "name": "X-Goog-User-Project", "value": "my-proj" }
+                ]
+            },
+            {
+                "name": "plain_srv",
+                "url": "http://api.example.com/mcp",
+                "headers": [
+                    { "name": "X-Bad", "value": "a\nb" }
+                ]
+            }
+        ]);
+        let diags = diagnose_agy_mcp_entries(agy_servers.as_array().unwrap());
+        assert!(diags.iter().any(|d| d.contains("cred_srv") && d.contains("credentials") && !d.contains("pw99")));
+        assert!(diags.iter().any(|d| d.contains("Content-Length")));
+        assert!(!diags.iter().any(|d| d.contains("X-Goog-User-Project")));
+        assert!(diags.iter().any(|d| d.contains("plain_srv") && d.contains("OAuth")));
+        assert!(diags.iter().any(|d| d.contains("X-Bad")));
     }
 }

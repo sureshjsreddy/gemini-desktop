@@ -10,6 +10,8 @@ import {
   resolveDirectSubmitSlashCommand,
   resolveDualEngineSlashPromptExpansion,
   shouldAutoTitleFromPrompt,
+  getModelFamilyKey,
+  hasAlternateModelFamily,
 } from "../src/lib/utils/engineModels.ts";
 import { parseDebugError } from "../src/lib/utils/debugParser.ts";
 import { isHiddenOrIgnored, isNodeVisible } from "../src/lib/utils/fileFilters.ts";
@@ -17,6 +19,8 @@ import {
   buildMcpPresets,
   PINNED_AKBO_CLI_VERSION,
   isAkboCliVersionOutdated,
+  validateMcpHttpUrl,
+  findInvalidMcpHeaders,
 } from "../src/lib/utils/mcpPresets.ts";
 import {
   mergeContextUsage,
@@ -67,8 +71,13 @@ import {
   isSensitivePermissionPath,
   hasUnsafeWindowsPathSegment,
   restrictsPersistentPermissionGrant,
+  enqueueToolPermission,
 } from "../src/lib/utils/permissionDiffs.ts";
-import { parseAcpErrorNotice, isSafeHttpsUrl } from "../src/lib/utils/acpErrors.ts";
+import {
+  parseAcpErrorNotice,
+  isSafeHttpsUrl,
+  dedupeAdjacentQuotaWord,
+} from "../src/lib/utils/acpErrors.ts";
 import { resolveEffectiveTheme } from "../src/lib/utils/themeResolver.ts";
 import {
   ALLOWED_MARKDOWN_URI_REGEXP,
@@ -1624,4 +1633,82 @@ test("agy 1.6.1-1.6.3 alignment helpers: error classes, inline env guard, titles
   );
   assert.equal(classifyMarkdownLink("file:///C:/app/(dashboard)/page.tsx"), "file");
   assert.equal(classifyMarkdownLink("file:///C:/docs/notes (1).md"), "file");
+});
+
+test("agy 1.6.4 alignment helpers: MCP URL/header guards, ask_question queue dedup, quota dedup, model families", () => {
+  // Canonical MCP HTTP URL validation (never echoes credentials)
+  assert.equal(validateMcpHttpUrl("https://mcp.example.com/sse").isValid, true);
+  assert.equal(validateMcpHttpUrl("http://127.0.0.1:8080/mcp").warnings.length, 0);
+  const plainRemote = validateMcpHttpUrl("http://api.example.com/mcp");
+  assert.equal(plainRemote.isValid, true);
+  assert.equal(plainRemote.warnings.length, 1);
+  assert.match(plainRemote.warnings[0], /OAuth|agy 1\.6\.4/i);
+
+  const credCheck = validateMcpHttpUrl("https://bob:supersecret@mcp.example.com/sse");
+  assert.equal(credCheck.isValid, false);
+  assert.match(credCheck.error || "", /credentials/i);
+  assert.equal((credCheck.error || "").includes("supersecret"), false);
+  assert.equal((credCheck.error || "").includes("bob"), false);
+
+  assert.equal(validateMcpHttpUrl("https://mcp.example.com:/sse").isValid, false);
+  assert.equal(validateMcpHttpUrl("https://mcp.example.com:99999/sse").isValid, false);
+  assert.equal(validateMcpHttpUrl("https://münchen.example.com/sse").isValid, false);
+  assert.equal(validateMcpHttpUrl("https://[::1]:9000/mcp").isValid, true);
+  assert.equal(validateMcpHttpUrl("https://[::1]:/mcp").isValid, false);
+
+  // Header validation drops framing/control-char/invalid-name/oversized headers while keeping X-Goog-User-Project
+  const badHeaders = findInvalidMcpHeaders([
+    { key: "X-Goog-User-Project", value: "corp-proj" },
+    { key: "Content-Length", value: "42" },
+    { key: "Host", value: "evil.example" },
+    { key: "Bad Header", value: "oops" },
+    { key: "X-Injected", value: "a\nb" },
+    { key: "X-Huge", value: "x".repeat(9000) },
+  ]);
+  assert.equal(badHeaders.length, 5);
+  assert.equal(badHeaders.some((w) => w.includes("X-Goog-User-Project")), false);
+
+  // ask_question clears superseded earlier prompt for the same session + tool_call_id
+  const queued = [
+    { session_id: "s1", request_id: 1, tool_call_id: "tc-ask" },
+    { session_id: "s1", request_id: 2, tool_call_id: "tc-other" },
+    { session_id: "s2", request_id: 3, tool_call_id: "tc-ask" },
+  ];
+  const afterAsk = enqueueToolPermission(
+    queued,
+    { session_id: "s1", request_id: 4, tool_call_id: "tc-ask" },
+    true,
+  );
+  assert.deepEqual(
+    afterAsk.map((x) => x.request_id),
+    [2, 3, 4],
+  );
+  // Duplicate request_id is replaced rather than duplicated
+  const afterDup = enqueueToolPermission(
+    afterAsk,
+    { session_id: "s1", request_id: 4, tool_call_id: "tc-ask" },
+    true,
+  );
+  assert.deepEqual(
+    afterDup.map((x) => x.request_id),
+    [2, 3, 4],
+  );
+
+  // Quota deduplication & model family switching check
+  assert.equal(dedupeAdjacentQuotaWord("Plan Quota quota reached"), "Plan Quota reached");
+  const parsedQuota = parseAcpErrorNotice({ message: "Team Quota quota reached" });
+  assert.equal(parsedQuota.details.toLowerCase().includes("quota quota"), false);
+
+  assert.equal(getModelFamilyKey("gemini-helium-xhigh"), "gemini-helium");
+  assert.equal(getModelFamilyKey("gemini-4-hydrogen-low"), "gemini-4-hydrogen");
+  assert.equal(getModelFamilyKey("claude-sonnet-4-6"), "claude-sonnet");
+  assert.equal(
+    hasAlternateModelFamily([{ options: [{ value: "gemini-helium-high" }, { value: "gemini-helium-low" }] }], "gemini-helium-high"),
+    false,
+  );
+  assert.equal(
+    hasAlternateModelFamily([{ options: [{ value: "gemini-helium-high" }, { value: "claude-sonnet-4-6" }] }], "gemini-helium-high"),
+    true,
+  );
+  assert.equal(hasAlternateModelFamily([], "gemini-helium-high"), true);
 });

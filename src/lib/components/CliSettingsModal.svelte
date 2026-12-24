@@ -88,6 +88,7 @@
   let orchPlannerModel = $state("");
   let orchExecutorModel = $state("");
   let orchEffort = $state("");
+  let orchRawExtra = $state<Record<string, any>>({});
   let agyAutoCompactOverride = $state("");
   let agyDisableEmbeddedRipgrep = $state(false);
   let agyUsageIndicatorContext = $state(false);
@@ -97,6 +98,9 @@
   let agyPermAskText = $state("");
   let agyPermDenyText = $state("");
   let useG1Credits = $state(false);
+  let showHeadlessSessions = $state(true);
+  let terminalTitleEnabled = $state(false);
+  let terminalTitleIsCustom = $state(false);
 
   let permAllowAskConflicts = $derived.by(() => {
     const parse = (raw: string) =>
@@ -127,10 +131,23 @@
     rawJson = res.rawJson;
     agyAgentMode = res.agyAgentMode || "auto";
     showThinking = res.showThinking ?? true;
-    const orch = res.orchestrator || {};
-    orchPlannerModel = typeof orch.plannerModel === "string" ? orch.plannerModel : "";
-    orchExecutorModel = typeof orch.executorModel === "string" ? orch.executorModel : "";
+    const orch = res.orchestrator && typeof res.orchestrator === "object" ? res.orchestrator : {};
+    // agy 1.6.4 uses `orchestrator.planner` / `orchestrator.executor` (case-insensitive model IDs).
+    // Fall back to legacy `plannerModel` / `executorModel` for display and preserve all other keys.
+    orchPlannerModel =
+      typeof orch.planner === "string"
+        ? orch.planner
+        : typeof orch.plannerModel === "string"
+          ? orch.plannerModel
+          : "";
+    orchExecutorModel =
+      typeof orch.executor === "string"
+        ? orch.executor
+        : typeof orch.executorModel === "string"
+          ? orch.executorModel
+          : "";
     orchEffort = typeof orch.effort === "string" ? orch.effort : "";
+    orchRawExtra = { ...orch };
     agyAutoCompactOverride = res.agyAutoCompactOverride || "";
     agyDisableEmbeddedRipgrep = res.agyDisableEmbeddedRipgrep ?? false;
     const indicators = res.usageIndicators || [];
@@ -141,6 +158,14 @@
     agyPermAskText = (res.permissions?.ask || []).join("\n");
     agyPermDenyText = (res.permissions?.deny || []).join("\n");
     useG1Credits = res.useG1Credits ?? false;
+    showHeadlessSessions = res.showHeadlessSessions ?? true;
+    if (res.terminalTitle === null || res.terminalTitle === undefined || typeof res.terminalTitle === "boolean") {
+      terminalTitleIsCustom = false;
+      terminalTitleEnabled = res.terminalTitle === true;
+    } else {
+      terminalTitleIsCustom = true;
+      terminalTitleEnabled = false;
+    }
   }
 
   async function loadSettings() {
@@ -303,11 +328,25 @@
     try {
       let orchestratorPayload: Record<string, any> | null | undefined = undefined;
       if (activeEngine === "agy") {
-        const orchObj: Record<string, string> = {};
-        if (orchPlannerModel.trim()) orchObj.plannerModel = orchPlannerModel.trim();
-        if (orchExecutorModel.trim()) orchObj.executorModel = orchExecutorModel.trim();
-        if (orchEffort.trim()) orchObj.effort = orchEffort.trim();
-        orchestratorPayload = Object.keys(orchObj).length > 0 ? orchObj : null;
+        // Send explicit nulls for cleared keys so the backend merge helper removes them
+        // while preserving any unrecognized keys (e.g. per-role effort) set by `agy`.
+        const orchObj: Record<string, any> = {};
+        if (orchPlannerModel.trim()) {
+          orchObj.planner = orchPlannerModel.trim();
+          if ("plannerModel" in orchRawExtra) orchObj.plannerModel = null;
+        } else {
+          orchObj.planner = null;
+          if ("plannerModel" in orchRawExtra) orchObj.plannerModel = null;
+        }
+        if (orchExecutorModel.trim()) {
+          orchObj.executor = orchExecutorModel.trim();
+          if ("executorModel" in orchRawExtra) orchObj.executorModel = null;
+        } else {
+          orchObj.executor = null;
+          if ("executorModel" in orchRawExtra) orchObj.executorModel = null;
+        }
+        orchObj.effort = orchEffort.trim() ? orchEffort.trim() : null;
+        orchestratorPayload = orchObj;
       }
 
       let timeoutPayload: number | undefined = undefined;
@@ -348,6 +387,8 @@
               deny: parseRuleLines(agyPermDenyText),
             },
             useG1Credits,
+            showHeadlessSessions,
+            ...(terminalTitleIsCustom ? {} : { terminalTitle: terminalTitleEnabled }),
             agyAutoCompactOverride: agyAutoCompactOverride.trim(),
             agyDisableEmbeddedRipgrep: agyDisableEmbeddedRipgrep,
           }
@@ -606,6 +647,37 @@
                   class="rounded accent-amber-500"
                 />
               </label>
+
+              <div class="grid grid-cols-2 gap-3">
+                <label class="flex items-center justify-between p-2.5 rounded-lg border border-subtle bg-surface-elevated cursor-pointer">
+                  <div class="pr-2">
+                    <span class="text-xs font-medium text-primary-theme">Show Headless Sessions</span>
+                    <p class="text-[10px] text-muted-theme">List <code class="font-mono">-p</code> runs in <code class="font-mono">/resume</code> &amp; Agent View (<code class="font-mono">showHeadlessSessions</code>; on by default in 1.6.4+).</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    bind:checked={showHeadlessSessions}
+                    class="rounded accent-purple-500 shrink-0"
+                  />
+                </label>
+
+                <label class="flex items-center justify-between p-2.5 rounded-lg border border-subtle bg-surface-elevated {terminalTitleIsCustom ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'}">
+                  <div class="pr-2">
+                    <span class="text-xs font-medium text-primary-theme">Terminal Tab Title</span>
+                    {#if terminalTitleIsCustom}
+                      <p class="text-[10px] text-amber-300">Custom <code class="font-mono">terminalTitle</code> config preserved — edit in Raw JSON or <code class="font-mono">/config</code>.</p>
+                    {:else}
+                      <p class="text-[10px] text-muted-theme">Opt-in dynamic status/session/project title in TUI (<code class="font-mono">terminalTitle</code>; off by default in 1.6.4+).</p>
+                    {/if}
+                  </div>
+                  <input
+                    type="checkbox"
+                    bind:checked={terminalTitleEnabled}
+                    disabled={terminalTitleIsCustom}
+                    class="rounded accent-purple-500 shrink-0"
+                  />
+                </label>
+              </div>
             </div>
 
             <div class="p-4 rounded-lg border border-subtle bg-surface space-y-3">
@@ -615,7 +687,7 @@
                   Orchestrator Sub-Model Configuration (<code class="font-mono text-secondary-theme">orchestrator</code>)
                 </span>
                 <p class="text-[11px] text-muted-theme mt-1 leading-relaxed">
-                  Optional planner/executor overrides when using the <code class="font-mono text-secondary-theme">orchestrator</code> multi-model coordinator.
+                  Optional <code class="font-mono text-secondary-theme">planner</code> / <code class="font-mono text-secondary-theme">executor</code> model IDs (matched case-insensitively in <code class="font-mono">agy 1.6.4+</code>). Other keys saved by <code class="font-mono">/model</code> are preserved.
                 </p>
               </div>
 

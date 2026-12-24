@@ -831,6 +831,11 @@
                     {noteCount} note{noteCount === 1 ? "" : "s"}
                   </span>
                 {/if}
+                {#if validationResult.agentPluginsSpec}
+                  <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                    Agent Plugins spec
+                  </span>
+                {/if}
               </div>
               <button
                 type="button"
@@ -841,6 +846,26 @@
                 <X size={12} />
               </button>
             </div>
+            {#if validationResult.components}
+              {@const c = validationResult.components}
+              <div class="flex items-center flex-wrap gap-1.5 text-[10px] font-mono opacity-90">
+                {#each [
+                  ["skill", c.skills],
+                  ["rule", c.rules],
+                  ["hook", c.hooks],
+                  ["agent", c.agents],
+                  ["mcp", c.mcpServers],
+                  ["theme", c.themes],
+                  ["sidecar", c.sidecars],
+                ] as [label, count]}
+                  {#if Number(count) > 0}
+                    <span class="px-1.5 py-0.5 rounded bg-surface/60 border border-subtle">
+                      {count} {label}{Number(count) === 1 || label === "mcp" ? "" : "s"}
+                    </span>
+                  {/if}
+                {/each}
+              </div>
+            {/if}
             {#if validationResult.issues.length > 0}
               <ul class="list-disc pl-5 space-y-0.5 text-[11px] font-mono">
                 {#each validationResult.issues as issue}
@@ -1052,7 +1077,7 @@
                             </button>
                           </Tooltip>
                         {/if}
-                        <Tooltip text="Validate plugin manifest, skills, and hooks (agy plugin validate)" position="top">
+                        <Tooltip text="Validate plugin manifest, skills, hooks, auth.json, and themes (agy plugin validate)" position="top">
                           <button
                             type="button"
                             onclick={() => handleValidatePlugin(plugin, false)}

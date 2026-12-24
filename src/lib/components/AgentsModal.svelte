@@ -701,7 +701,7 @@
       <div class="p-3 rounded-xl bg-app/60 border border-subtle text-[11px] text-secondary-theme flex items-start gap-2.5">
         <Sparkles size={14} class="text-purple-400 shrink-0 mt-0.5" />
         <div>
-          Built-in runtime subagents (<code class="font-mono text-primary-theme">research</code>, <code class="font-mono text-primary-theme">browser</code>, <code class="font-mono text-primary-theme">image-generator</code>, <code class="font-mono text-primary-theme">define_subagent</code>) launch automatically during turns and appear in the chat timeline. For interactive TUI <code class="font-mono">/agents</code> inspection or <code class="font-mono">Alt+S</code> Swarm Board, run <code class="font-mono text-primary-theme">agy</code> in the Terminal drawer.
+          Built-in runtime subagents (<code class="font-mono text-primary-theme">research</code>, <code class="font-mono text-primary-theme">browser</code>, <code class="font-mono text-primary-theme">image-generator</code>, <code class="font-mono text-primary-theme">define_subagent</code>) launch automatically during turns and appear in the chat timeline. Local <code class="font-mono text-primary-theme">agy 1.6.4+</code> sessions cap subagent nesting at 5 levels deep. For interactive TUI <code class="font-mono">/agents</code> inspection or <code class="font-mono">Alt+S</code> Swarm Board, run <code class="font-mono text-primary-theme">agy</code> in the Terminal drawer.
         </div>
       </div>
 

@@ -118,6 +118,7 @@
     errorNotice = null,
     onDismissErrorNotice,
     onSelectAnotherModel,
+    hasAlternateModelFamily = true,
     onOpenUsage,
     activeDebugError = null,
     activeFileSnippet = null,
@@ -174,6 +175,7 @@
     errorNotice?: AcpErrorNotice | null;
     onDismissErrorNotice?: () => void;
     onSelectAnotherModel?: () => void;
+    hasAlternateModelFamily?: boolean;
     onOpenUsage?: () => void;
     activeDebugError?: ParsedDebugError | null;
     activeFileSnippet?: FileSnippetResult | null;
@@ -1409,7 +1411,7 @@
                 <span>Check Usage</span>
               </button>
             {/if}
-            {#if onSelectAnotherModel}
+            {#if onSelectAnotherModel && hasAlternateModelFamily}
               <button
                 type="button"
                 onclick={() => onSelectAnotherModel?.()}
