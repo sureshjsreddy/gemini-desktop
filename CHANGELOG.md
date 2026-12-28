@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.24.1] - 2026-12-28
+
+### Fixed
+- **Antigravity CLI (`agy 1.6.4`) Plugin List Hook Deserialization (`commands/plugins.rs`)**:
+  - `agy plugin list --json` emits `"hooks"` as an array of hook group name strings (e.g. `["akbo-central-pool-sync"]`) instead of `AgyPluginHookEntry` objects, which caused Plugins Hub loading to fail with a JSON deserialization error whenever any plugin declared hooks.
+  - Added `RawAgyPluginHook` (`#[serde(untagged)]`) and `deserialize_plugin_hooks` on `AgyPluginInfo.hooks` to accept both string hook group names and structured `AgyPluginHookEntry` entries while keeping the Tauri IPC contract unchanged. String-only entries deserialize to `None` so `parse_plugin_hooks_json` still enriches full read-only `SessionStart`/`Stop` command entries from `hooks.json`.
+  - Extracted `parse_agy_plugin_list_json` and updated the enrichment check to `plugin.hooks.as_deref().unwrap_or_default().is_empty()`.
+- **Standalone Power Tools `akbo-cli` Resolution in Harvest Digest (`commands/headless_ai.rs`)**:
+  - `collect_akbo_harvest_digest` previously called `resolve_akbo_runner_for_home` (`standalone_tools_root = None`), causing AI agent suggestions (`suggest_workspace_agents`) to report `akbo-cli is not installed locally or on PATH`—and workspace rule/skill generation (`workspace.rs`) to silently fall back to `"lightweight"`—when the `akbo` plugin was uninstalled and standalone `akbo-cli` was installed via Power Tools.
+  - Added `collect_akbo_harvest_digest_in_roots` and routed `collect_akbo_harvest_digest` to pass `Some(&power_tools::local_tools_root_dir())`.
+  - Gated the now test-only `resolve_akbo_runner_for_home` helper with `#[cfg(test)]` to eliminate the release build `dead_code` warning.
+
+### Changed & Verified
+- **Version Alignment**: Patch bump from `0.24.0` to `0.24.1` across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`; updated `README.md` with standalone `akbo-cli` harvest and `agy 1.6.4` string hook parsing notes.
+- **Test Coverage**: Added `test_parse_agy_plugin_list_json_accepts_string_hook_names_and_entries` (`commands/plugins.rs`) and `test_collect_akbo_harvest_digest_in_roots_uses_standalone_cli_without_plugin` (`commands/headless_ai.rs`).
+- **Verification**: Verified `npm test` (23/23 passing), `npm run check` (0 errors, 0 warnings), `cargo test --lib` (238/238 passing), `cargo check --release --bin gemini-desktop` (0 warnings), and `akbo validate . -j`.
+- **Knowledge Base**: Updated `PROD-PLUGIN-001` (`v1.18.0`), `PROD-WS-001` (`v1.18.0`), `DEV-TEST-001` (`v1.26.0`), and `knowledge/index.yaml` (`last_updated: "2026-12-28"`).
+
+---
+
 ## [0.24.0] - 2026-12-24
 
 ### Added

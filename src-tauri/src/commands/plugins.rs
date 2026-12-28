@@ -10,6 +10,39 @@ pub struct AgyPluginHookEntry {
     pub hook_name: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawAgyPluginHook {
+    Entry(AgyPluginHookEntry),
+    Name(#[allow(dead_code)] String),
+}
+
+fn deserialize_plugin_hooks<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<AgyPluginHookEntry>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<Vec<RawAgyPluginHook>> = Option::deserialize(deserializer)?;
+    let Some(items) = raw else {
+        return Ok(None);
+    };
+    let entries: Vec<AgyPluginHookEntry> = items
+        .into_iter()
+        .filter_map(|item| match item {
+            RawAgyPluginHook::Entry(entry) => Some(entry),
+            // `agy plugin list --json` emits hook group names as strings (e.g. "akbo-central-pool-sync");
+            // full command entries are enriched from hooks.json via `parse_plugin_hooks_json`.
+            RawAgyPluginHook::Name(_) => None,
+        })
+        .collect();
+    if entries.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(entries))
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AgyPluginInfo {
     pub name: String,
@@ -32,7 +65,7 @@ pub struct AgyPluginInfo {
     pub mcp_servers: Option<Vec<String>>,
     #[serde(default)]
     pub logo: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_plugin_hooks")]
     pub hooks: Option<Vec<AgyPluginHookEntry>>,
     #[serde(rename = "needsReview", default)]
     pub needs_review: Option<bool>,
@@ -207,6 +240,11 @@ pub fn parse_plugin_hooks_json(plugin_dir: &std::path::Path) -> Vec<AgyPluginHoo
     entries
 }
 
+pub fn parse_agy_plugin_list_json(raw: &str) -> Result<Vec<AgyPluginInfo>, String> {
+    serde_json::from_str(crate::commands::strip_utf8_bom(raw.trim()))
+        .map_err(|e| format!("Failed to parse agy plugin list JSON: {}", e))
+}
+
 pub fn list_agy_plugins_internal() -> Result<Vec<AgyPluginInfo>, String> {
     let bin = match crate::process_manager::find_agy_executable() {
         Some(p) => p,
@@ -227,8 +265,7 @@ pub fn list_agy_plugins_internal() -> Result<Vec<AgyPluginInfo>, String> {
     }
 
     let json_text = String::from_utf8_lossy(&out.stdout);
-    let mut plugins: Vec<AgyPluginInfo> = serde_json::from_str(crate::commands::strip_utf8_bom(json_text.trim()))
-        .map_err(|e| format!("Failed to parse agy plugin list JSON: {}", e))?;
+    let mut plugins = parse_agy_plugin_list_json(&json_text)?;
 
     // Enrich each plugin with JSONC-safe metadata & read-only hook inspection confined to plugin root
     for plugin in &mut plugins {
@@ -262,7 +299,7 @@ pub fn list_agy_plugins_internal() -> Result<Vec<AgyPluginInfo>, String> {
                     }
                 }
             }
-            if plugin.hooks.is_none() {
+            if plugin.hooks.as_deref().unwrap_or_default().is_empty() {
                 let parsed_hooks = parse_plugin_hooks_json(&plugin_dir);
                 if !parsed_hooks.is_empty() {
                     plugin.hooks = Some(parsed_hooks);
@@ -2729,5 +2766,71 @@ process.stdin.on('data', (chunk) => {
         assert!(parsed.errors[0].contains("auth.json"));
         assert_eq!(parsed.warnings.len(), 1);
         assert!(parsed.warnings[0].contains("themes/dark.json"));
+    }
+
+    #[test]
+    fn test_parse_agy_plugin_list_json_accepts_string_hook_names_and_entries() {
+        let json_out = "\u{FEFF}[
+          {
+            \"name\": \"akbo\",
+            \"enabled\": true,
+            \"version\": \"3.7.0\",
+            \"path\": \"C:\\\\Users\\\\demo\\\\.gemini\\\\config\\\\plugins\\\\akbo\",
+            \"skills\": [\"akbo\"],
+            \"rules\": [\"AGENTS.md\"],
+            \"hooks\": [\"akbo-central-pool-sync\"]
+          },
+          {
+            \"name\": \"structured-plugin\",
+            \"enabled\": false,
+            \"hooks\": [
+              \"group-name\",
+              {
+                \"event\": \"SessionStart\",
+                \"command\": \"node ./hooks/start.cjs\",
+                \"hookName\": \"group-name\"
+              }
+            ]
+          },
+          {
+            \"name\": \"null-hooks\",
+            \"enabled\": true,
+            \"hooks\": null
+          }
+        ]";
+
+        let plugins = parse_agy_plugin_list_json(json_out).expect("should parse agy plugin list JSON");
+        assert_eq!(plugins.len(), 3);
+        assert_eq!(plugins[0].name, "akbo");
+        assert!(plugins[0].hooks.is_none(), "string hook names defer to hooks.json enrichment");
+
+        let structured_hooks = plugins[1].hooks.as_ref().expect("structured hook entry should be kept");
+        assert_eq!(structured_hooks.len(), 1);
+        assert_eq!(structured_hooks[0].event, "SessionStart");
+        assert_eq!(structured_hooks[0].command, "node ./hooks/start.cjs");
+        assert_eq!(structured_hooks[0].hook_name.as_deref(), Some("group-name"));
+
+        assert!(plugins[2].hooks.is_none());
+
+        assert!(parse_agy_plugin_list_json(r#"[{"name":"bad","enabled":true,"hooks":123}]"#).is_err());
+
+        // End-to-end check: enrich a plugin whose agy JSON listed a string hook name from hooks.json
+        let tmp = std::env::temp_dir().join(format!("gemini_akbo_list_enrich_{}", uuid::Uuid::new_v4()));
+        let plugin_dir = write_builtin_akbo_plugin_bundle(&tmp).unwrap();
+        let single_json = serde_json::json!([{
+            "name": "akbo",
+            "enabled": true,
+            "version": "3.7.0",
+            "path": plugin_dir.to_string_lossy(),
+            "hooks": ["akbo-central-pool-sync"]
+        }])
+        .to_string();
+        let mut enriched = parse_agy_plugin_list_json(&single_json).unwrap();
+        assert!(enriched[0].hooks.is_none());
+        let parsed_hooks = parse_plugin_hooks_json(&plugin_dir);
+        assert_eq!(parsed_hooks.len(), 2);
+        enriched[0].hooks = Some(parsed_hooks);
+        assert_eq!(enriched[0].hooks.as_ref().unwrap()[0].hook_name.as_deref(), Some("akbo-central-pool-sync"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

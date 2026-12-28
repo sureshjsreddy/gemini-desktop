@@ -181,6 +181,7 @@ pub fn resolve_akbo_runner_in_roots(
     )
 }
 
+#[cfg(test)]
 pub fn resolve_akbo_runner_for_home(
     home_dir: &Path,
     global_akbo_bin: Option<PathBuf>,
@@ -645,7 +646,27 @@ pub fn collect_akbo_harvest_digest(
     home_dir: &Path,
     focus_hint: Option<&str>,
 ) -> Result<HarvestDigestData, String> {
-    let runner = resolve_akbo_runner_for_home(home_dir, find_global_akbo_binary())?;
+    let standalone_root = crate::commands::power_tools::local_tools_root_dir();
+    collect_akbo_harvest_digest_in_roots(
+        job_assigner,
+        ws_path,
+        home_dir,
+        Some(&standalone_root),
+        find_global_akbo_binary(),
+        focus_hint,
+    )
+}
+
+/// Runs `akbo harvest --summary --no-write-skeleton -j` + optional `invariants` using explicit roots.
+pub fn collect_akbo_harvest_digest_in_roots(
+    job_assigner: Option<JobAssigner>,
+    ws_path: &Path,
+    home_dir: &Path,
+    standalone_tools_root: Option<&Path>,
+    global_akbo_bin: Option<PathBuf>,
+    focus_hint: Option<&str>,
+) -> Result<HarvestDigestData, String> {
+    let runner = resolve_akbo_runner_in_roots(home_dir, standalone_tools_root, global_akbo_bin)?;
     let akbo_source = runner.source_label().to_string();
 
     let ws_arg = ws_path.to_string_lossy().to_string();
@@ -1112,5 +1133,64 @@ mod tests {
         assert_eq!(truncate_with_notice(sample, 8, "\n... [truncated]"), "hello 🚀 \n... [truncated]");
         assert_eq!(truncate_with_notice("short", 10, "\n... [truncated]"), "short");
         assert_eq!(truncate_with_notice("short", 0, "[cut]"), "[cut]");
+    }
+
+    #[test]
+    fn test_collect_akbo_harvest_digest_in_roots_uses_standalone_cli_without_plugin() {
+        let tmp = std::env::temp_dir().join(format!(
+            "gemini_standalone_harvest_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let home_dir = tmp.join("home");
+        let tools_root = tmp.join("tools");
+        let ws_dir = tmp.join("workspace");
+        let cli_dir = tools_root
+            .join("akbo-cli")
+            .join("node_modules")
+            .join("akbo-cli")
+            .join("dist");
+        std::fs::create_dir_all(&home_dir).unwrap();
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let mock_cli = cli_dir.join("cli.js");
+        std::fs::write(
+            &mock_cli,
+            r#"const args = process.argv.slice(2);
+if (args[0] !== '--central') {
+  console.error('missing --central flag');
+  process.exit(2);
+}
+const cmd = args[1];
+if (cmd === 'harvest') {
+  console.log(JSON.stringify({
+    topology: { totalFiles: 7, topLevelDirectories: ['src'], entryPoints: ['src/main.rs'] },
+    manifests: [{ type: 'rust', path: 'Cargo.toml', name: 'demo' }]
+  }));
+} else if (cmd === 'invariants') {
+  console.log('- [ARCH-1] Keep modules clean');
+} else {
+  process.exit(1);
+}
+"#,
+        )
+        .unwrap();
+
+        let digest = collect_akbo_harvest_digest_in_roots(
+            None,
+            &ws_dir,
+            &home_dir,
+            Some(&tools_root),
+            None,
+            Some("focus on rust"),
+        )
+        .expect("standalone akbo-cli should run without plugin or global PATH");
+
+        assert_eq!(digest.akbo_source, "standalone_cli");
+        assert!(digest.digest_text.contains("Cargo.toml"));
+        assert!(digest.digest_text.contains("ARCH-1"));
+        assert!(digest.digest_text.contains("focus on rust"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
