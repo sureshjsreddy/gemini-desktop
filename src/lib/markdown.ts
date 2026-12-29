@@ -56,8 +56,8 @@ import {
   classifyMarkdownLink,
   preprocessAgentEmbedTags,
   transformMathSegments,
-} from "$lib/utils/markdownMath";
-import { findSafeStreamingSplitIndex } from "$lib/utils/streamingMarkdown";
+} from "#lib/utils/markdownMath.ts";
+import { findSafeStreamingSplitIndex } from "#lib/utils/streamingMarkdown.ts";
 
 function escapeHtmlAttr(value: string): string {
   return value

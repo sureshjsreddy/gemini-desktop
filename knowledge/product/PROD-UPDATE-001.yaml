@@ -3,7 +3,7 @@ type: product_standard
 title: WinGet Update Detection & Interactive User Notification
 domain: product
 status: approved
-version: 1.3.0
+version: 1.4.0
 authority:
   level: official
   confidence: high
@@ -23,7 +23,8 @@ rule:
   "WinGet updates (`SureshJanakiReddy.GeminiDesktop`, UpgradeCode `{985AFC27-7B36-5C34-AD21-7F9C5862BA55}`) are checked asynchronously and upgraded via a detached updater script outside `%TEMP%` after graceful app exit."
 
 do:
-  - "Use `InstallerType: wix` (.msi) in WinGet v1.12.0 manifests (`winget validate --manifest`) so installs target `C:\\Program Files\\Gemini Desktop` rather than volatile `%TEMP%`."
+  - "Use `InstallerType: wix` (.msi) in WinGet v1.28.0 manifests (`wingetcreate` v1.28.1.0+ / `winget validate --manifest`) so installs target `C:\\Program Files\\Gemini Desktop` rather than volatile `%TEMP%`."
+  - "Submit `microsoft/winget-pkgs` PRs with the standard tool title format `New version: SureshJanakiReddy.GeminiDesktop version <VER>` (`--prtitle` on `wingetcreate submit`, after syncing the fork via `merge-upstream`) so moderator automation matches the commit and approves without manual delay."
   - "Run `winget show SureshJanakiReddy.GeminiDesktop --accept-source-agreements` off-thread via `spawn_blocking` (3s post-launch delay) and compare versions with semver."
   - "Require `dialogManager.confirm` before launching `gemini_desktop_updater.bat` staged in `%LOCALAPPDATA%\\GeminiDesktop\\updates\\`, then call `app.exit(0)` (after ~600ms) so Windows releases file locks."
   - "Resolve app version dynamically via `get_app_version` (`CARGO_PKG_VERSION`) with `__APP_VERSION__` fallback."
@@ -31,6 +32,7 @@ do:
 dont:
   - "Do not hardcode version strings in UI components or block startup on WinGet queries."
   - "Do not stage updater scripts in `%TEMP%` or attempt in-place upgrades while `gemini-desktop.exe` is running."
+  - "Do not use friendly names (such as `Gemini Desktop version <VER>`) in `--prtitle`; `wingetcreate submit` sets both the PR title and commit headline from it, breaking WinGet moderator automation matching."
 
 reason:
   "Windows locks running `.exe` binaries and enterprise EDR flags `%TEMP%` updaters; staging in `%LOCALAPPDATA%` + clean exit prevents `ERROR_SHARING_VIOLATION` and IOAs."

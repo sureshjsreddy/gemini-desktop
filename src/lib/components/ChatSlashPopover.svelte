@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { SlashCommandOption, CliEngine } from "$lib/types";
-  import { engineStore } from "$lib/stores/engineStore.svelte";
+  import type { SlashCommandOption, CliEngine } from "#lib/types.ts";
+  import { engineStore } from "#lib/stores/engineStore.svelte.ts";
   import {
     X,
     Minimize2,

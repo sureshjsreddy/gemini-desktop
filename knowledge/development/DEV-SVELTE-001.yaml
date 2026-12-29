@@ -3,7 +3,7 @@ type: development_standard
 title: Svelte 5 Runes State Management & Tailwind CSS v4 Component Standard
 domain: development
 status: approved
-version: 1.23.0
+version: 1.24.0
 authority:
   level: official
   confidence: high
@@ -32,6 +32,7 @@ rule:
   "Frontend code uses Svelte 5 runes (`$state`, `$derived`, `$effect`, `$props`), Tailwind CSS v4 utilities, accessible modals/dialogs, and pure TypeScript utility modules."
 
 do:
+  - "Use Svelte 5.63+ `{const name = $derived(...)}` syntax instead of deprecated `{@const}`, import internal modules via Node subpath imports (`#lib/*` in `package.json`, replacing `$lib/*`), and keep `@sveltejs/ts-content-mapper` configured in `tsconfig.json` for TypeScript 7.1+ checking."
   - "Derive `activeEngine` (`$derived(engineStore.activeEngine)`) and `activeSession` cleanly from stores/collections, prune all session/message state maps on deletion via `pruneSessionRecords` + `clearLocalSessionMilestones`, and extract heavy page concerns into `acpBridge.ts` / `debugDoctorStore.svelte.ts`."
   - "Reuse `<ModalShell>` across top-level modals (including `AgentsModal.svelte` for `/agents` with `modalManager`, `modalManager.openWithTab('cli-setup', 'tools')` deep-linking from `SolutionExplorer`/`WorkspaceModal`, passing `activeWorkspace` to `PluginsModal.svelte`, `TemplatesModal.svelte`, & `CliSettingsModal.svelte`, and lazy dynamic `import()` chunks), route local modal slash commands (`/agents`, `/plugins`, `/templates`, etc.) via `getDirectModalSlashActionIds` / `resolveDirectSubmitSlashCommand`, route `/model <name>` via `parseSlashModelCommand` + `set_active_session_model`, and route dual-engine `/plan`/`/browser` prompts via `resolveDualEngineSlashPromptExpansion` (`engineModels.ts`), share `<DiffViewer>` + `diffViewer.ts` across diff views, and use `dialogManager` (`DialogModal.svelte`) for confirm/alert/prompt flows."
   - "Enforce modal a11y (`role=\"presentation\"` + Escape backdrop; `role=\"dialog\"`, `aria-modal=\"true\"`, `tabindex=\"-1\"`, `stopPropagation` card) and programmatic focus inside `$effect` (no HTML `autofocus`, avoiding `a11y_autofocus`)."

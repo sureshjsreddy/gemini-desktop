@@ -4,7 +4,7 @@ import {
   type ConcreteThemeId,
   type ThemeId,
   type FontSize,
-} from "$lib/utils/themeResolver";
+} from "#lib/utils/themeResolver.ts";
 
 export type { ConcreteThemeId, ThemeId, FontSize };
 

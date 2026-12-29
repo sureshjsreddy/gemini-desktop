@@ -3,7 +3,7 @@ type: development_standard
 title: Rust Backend Command Pattern, Async Tokio & IPC Serialization
 domain: development
 status: approved
-version: 1.3.0
+version: 1.4.0
 authority:
   level: official
   confidence: high
@@ -16,13 +16,14 @@ applies_to:
   - src-tauri/Cargo.toml
 
 rule:
-  "All Tauri IPC commands must be `async fn` returning `Result<T, String>`, sharing synchronized state via `State<'_, AppState>` (`Arc` + `tokio::sync::Mutex`) with zero compiler warnings."
+  "All Tauri IPC commands must be `async fn` returning `Result<T, String>`, compiled under Rust Edition 2024 with trimmed `tokio` features, `rusqlite 0.44` (`bundled`), `windows-sys 0.101`, and zero compiler warnings, sharing synchronized state via `State<'_, AppState>` (`Arc` + `tokio::sync::Mutex`)."
 
 do:
   - "Decorate IPC commands with `#[tauri::command]` and register in `tauri::generate_handler![]` (`src-tauri/src/lib.rs`), organized under `src-tauri/src/commands/`."
   - "Offload blocking filesystem/CLI work to `tokio::task::spawn_blocking` (using `Arc<AtomicU64>` cancellation tokens for recursive searches)."
   - "Spawn async tasks from non-Tokio threads (`std::thread` stdout/stderr loops) via `tauri::async_runtime::spawn`, never `tokio::spawn`."
   - "Use native OS launchers (`open::that_detached` / Notepad fallback in `open_workspace_file`) rather than restricted webview opener ACLs."
+  - "Under Rust Edition 2024, avoid reserved keyword identifiers (`gen`) and wrap unavoidable `std::env::set_var`/`remove_var` calls (e.g. Windows User Env sync) in minimal `unsafe` blocks with `// SAFETY:` comments."
 
 dont:
   - "Do not `.unwrap()` or panic in Tauri command handlers; return `Err(e.to_string())`."

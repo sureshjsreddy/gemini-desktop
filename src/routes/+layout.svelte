@@ -1,7 +1,7 @@
 <script lang="ts">
   import "../app.css";
-  import DialogModal from "$lib/components/DialogModal.svelte";
-  import { dialogManager } from "$lib/dialog.svelte";
+  import DialogModal from "#lib/components/DialogModal.svelte";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
   import { onMount } from "svelte";
 
   let { children } = $props();

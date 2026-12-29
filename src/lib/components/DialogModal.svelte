@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { dialogManager } from "$lib/dialog.svelte";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
   import { AlertCircle, HelpCircle, Info, Sparkles, X, Check } from "lucide-svelte";
 
   let inputEl = $state<HTMLInputElement | null>(null);

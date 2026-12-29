@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import type { Workspace, TerminalCommandResult } from "$lib/types";
+  import type { Workspace, TerminalCommandResult } from "#lib/types.ts";
   import {
     Terminal,
     X,
@@ -21,10 +21,10 @@
     Puzzle,
     Paperclip,
   } from "lucide-svelte";
-  import { dialogManager } from "$lib/dialog.svelte";
-  import Tooltip from "$lib/components/Tooltip.svelte";
-  import { terminalContextStore } from "$lib/stores/terminalContextStore.svelte";
-  import { truncateTerminalContext } from "$lib/utils/mentionFilter";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
+  import Tooltip from "#lib/components/Tooltip.svelte";
+  import { terminalContextStore } from "#lib/stores/terminalContextStore.svelte.ts";
+  import { truncateTerminalContext } from "#lib/utils/mentionFilter.ts";
 
   let {
     isOpen = $bindable(false),

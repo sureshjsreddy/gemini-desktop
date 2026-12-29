@@ -8,9 +8,9 @@
     GeminiSandboxReadiness,
     DraftWorkspaceInstructionsResult,
     OsvAuditReport,
-  } from "$lib/types";
-  import { renderMarkdown } from "$lib/markdown";
-  import { modalManager } from "$lib/modal.svelte";
+  } from "#lib/types.ts";
+  import { renderMarkdown } from "#lib/markdown.ts";
+  import { modalManager } from "#lib/modal.svelte.ts";
   import {
     X,
     Plus,
@@ -38,23 +38,23 @@
     isNotificationSettingEnabled,
     setNotificationSetting,
     notifyBackgroundTaskComplete,
-  } from "$lib/utils/notifications";
-  import { dialogManager } from "$lib/dialog.svelte";
-  import ModalShell from "$lib/components/ModalShell.svelte";
-  import { engineStore } from "$lib/stores/engineStore.svelte";
+  } from "#lib/utils/notifications.ts";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
+  import ModalShell from "#lib/components/ModalShell.svelte";
+  import { engineStore } from "#lib/stores/engineStore.svelte.ts";
   import {
     formatContextLimitLabel,
     getEffectiveModel,
     saveRememberedWorkspaceModel,
     getRememberedWorkspaceModel,
-  } from "$lib/utils/engineModels";
-  import { APPROVAL_MODES, getModeConfig } from "$lib/utils/approvalModes";
+  } from "#lib/utils/engineModels.ts";
+  import { APPROVAL_MODES, getModeConfig } from "#lib/utils/approvalModes.ts";
   import {
     normalizeWorkspaceDraft,
     isWorkspaceDraftDirty,
     suggestWorkspaceNameFromPath,
     shouldAutoSyncProfileName,
-  } from "$lib/utils/workspaceDraft";
+  } from "#lib/utils/workspaceDraft.ts";
   import { invoke } from "@tauri-apps/api/core";
 
   function isDeprecatedModel(model: string): boolean {
@@ -995,8 +995,8 @@
             {/if}
 
             {#each filteredWorkspaces as ws (ws.id)}
-              {@const isSelected = !isNewDraft && editingWorkspace.id === ws.id}
-              {@const isCurrentActive = activeWorkspace?.id === ws.id}
+              {const isSelected = $derived(!isNewDraft && editingWorkspace.id === ws.id)}
+              {const isCurrentActive = $derived(activeWorkspace?.id === ws.id)}
               <div
                 class="group relative rounded-lg border transition-colors {isSelected
                   ? 'bg-surface-elevated border-accent-theme/40 text-accent-theme'
@@ -1235,8 +1235,8 @@
                   class="flex items-center gap-1 p-1 rounded-xl bg-app border border-subtle"
                 >
                   {#each availableApprovalModes as mode (mode.id)}
-                    {@const ModeIcon = mode.icon}
-                    {@const isModeSelected = (editingWorkspace.approval_mode || "default") === mode.id}
+                    {const ModeIcon = $derived(mode.icon)}
+                    {const isModeSelected = $derived((editingWorkspace.approval_mode || "default") === mode.id)}
                     <button
                       type="button"
                       aria-pressed={isModeSelected}
@@ -1252,7 +1252,7 @@
                   {/each}
                 </div>
                 {#if selectedApprovalModeConfig}
-                  {@const SelectedModeIcon = selectedApprovalModeConfig.icon}
+                  {const SelectedModeIcon = $derived(selectedApprovalModeConfig.icon)}
                   <p class="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-theme leading-snug">
                     <SelectedModeIcon size={12} class="{selectedApprovalModeConfig.iconClass} shrink-0" />
                     <span>{selectedApprovalModeConfig.description}</span>
@@ -1284,7 +1284,7 @@
                   {#if liveDiscoveredModels.length > 0}
                     <optgroup label={`Discovered via ${activeDescriptor.shortName} (Live API)`}>
                       {#each liveDiscoveredModels as lm}
-                        {@const ctxLabel = formatContextLimitLabel(lm.input_token_limit, lm.output_token_limit)}
+                        {const ctxLabel = $derived(formatContextLimitLabel(lm.input_token_limit, lm.output_token_limit))}
                         <option value={lm.id}>
                           {lm.id} {ctxLabel ? `(${ctxLabel})` : ""} {lm.is_default ? "— Default" : ""}
                         </option>

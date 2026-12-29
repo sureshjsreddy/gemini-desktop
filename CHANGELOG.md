@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.26.0] - 2026-12-29
+
+### Added
+- **Antigravity CLI (`agy 1.6.5`) Alignment**:
+  - **HEIC / HEIF Image Attachments (`commands/session.rs`, `ChatPromptComposer.svelte`, `src/lib/utils/fileIcons.ts`)**: Added `image/heic` and `image/heif` MIME handling, `is_valid_heif_ftyp()` ISO-BMFF container brand validation inside `check_image_dimensions_within_limit()` (returning `Ok((0, 0))` for valid HEIC/HEIF containers), drag/drop and chip preview matching, and `IMG` badge icon metadata.
+  - **`agy models` Failure Error Surfacing (`commands/setup.rs`)**: Added `format_agy_models_failure()` so `discover_gemini_models` surfaces ANSI-stripped single-line `stderr` (or non-zero `stdout`) errors instead of a generic empty-model message.
+
+### Changed
+- **Frontend Stack Modernization (0 `npm audit` Vulnerabilities)**:
+  - Upgraded to **SvelteKit `3.7.0`** and **`@sveltejs/adapter-static` `4.0.2`** via `sv migrate sveltekit-3` (migrated `svelte.config.js` into `vite.config.js`, switched `$lib/*` to native `#lib/*` subpath imports in `package.json`, extended `$app/tsconfig` in `tsconfig.json`, and removed `tests/` from `tsconfig.json` `include`).
+  - Upgraded **TypeScript** from `6.0.3` to **`7.1.2`** with `@sveltejs/ts-content-mapper` `0.2.2` configured in `tsconfig.json`; removed unused `export type { TreeNode };` re-export from `SolutionExplorer.svelte`.
+  - Upgraded `svelte` (`5.63.0`, migrating 58 deprecated `{@const}` tags to `{const ... = $derived(...)}` across 15 `.svelte` files), `vite` (`8.4.6`), `svelte-check` (`4.8.2`), `@tauri-apps/cli` (`2.13.1`), `@tauri-apps/api` (`2.13.0`), `tailwindcss` (`4.3.5`), `dompurify` (`3.5.2`), `marked` (`18.4.5`), `katex` (`0.19.4`), and `highlight.js` (`11.13.0`), clearing all `npm audit` findings (`0` vulnerabilities).
+  - Updated GitHub Actions release workflow (`.github/workflows/release.yml`) from `node-version: 20` to `24`.
+- **Rust Stack & Edition 2024 Modernization (`src-tauri/Cargo.toml`, `commands/workspace.rs`, `commands/setup.rs`)**:
+  - Updated Tauri crates together (`tauri 2.13.1`, `tauri-build 2.8.1`, `tauri-plugin-notification 2.8.1`, `tauri-plugin-opener 2.7.3`, `static_vcruntime 3.0.0`), resolving the `STATIC_VCRUNTIME` build warning.
+  - Upgraded `rusqlite` `0.31` (`bundled-full`) → **`0.44`** (`bundled`, `libsqlite3-sys v0.41.0`), `similar` `2.6` → **`3.3`** (`inline`), `base64` `0.22` → **`0.23`**, and trimmed `tokio` from `full` to `["rt-multi-thread", "macros", "sync", "time", "fs", "process"]`.
+  - Upgraded `windows-sys` `0.59` → **`0.101.0`** and bumped crate edition from `2021` to **`2024`** (renamed reserved keyword `gen` → `generation` in `commands/workspace.rs`, wrapped `std::env::set_var`/`remove_var` in `unsafe` blocks with `// SAFETY:` comments in `commands/setup.rs`).
+- **Knowledge Base, Docs & Version Alignment**:
+  - Minor bump from `0.25.0` to `0.26.0` across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`.
+  - Updated `README.md`, `AGENTS.md`, `ARCH-SYS-001` (`v1.3.0`), `ADR-001` (`v1.2.0`), `DEV-SVELTE-001` (`v1.24.0`), `DEV-RUST-001` (`v1.4.0`), `DEV-TEST-001` (`v1.27.0`), `PROD-ATTACH-001` (`v1.7.0`), `PROD-SETUP-001` (`v1.14.0`), and `knowledge/index.yaml`; preserved `PROD-UPDATE-001` (`v1.4.0`) WinGet `v1.28.0` PR title convention (`New version: SureshJanakiReddy.GeminiDesktop version <VER>`).
+- **Test Coverage**:
+  - Added Rust unit tests for HEIC/HEIF `ftyp` validation and HEIC ACP `image` block serialization (`commands/session.rs`) and `test_format_agy_models_failure_strips_ansi_and_surfaces_stderr` (`commands/setup.rs`).
+  - Added frontend unit test covering `getFileIconMeta` for `.heic`, `.heif`, and `.webp` (`tests/pure-utils.test.mjs`).
+
+---
+
 ## [0.25.0] - 2026-12-29
 
 ### Changed

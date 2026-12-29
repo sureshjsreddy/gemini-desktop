@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { THEMES, themeManager, type ConcreteThemeId } from "$lib/theme.svelte";
+  import { THEMES, themeManager, type ConcreteThemeId } from "#lib/theme.svelte.ts";
   import { X, Check, Palette, Eye, Type, Sparkles, Monitor } from "lucide-svelte";
-  import ModalShell from "$lib/components/ModalShell.svelte";
+  import ModalShell from "#lib/components/ModalShell.svelte";
 
   let {
     isOpen = false,
@@ -119,7 +119,7 @@
             </div>
 
             {#each THEMES as theme}
-              {@const isSelected = themeManager.current === theme.id}
+              {const isSelected = $derived(themeManager.current === theme.id)}
               <button
                 type="button"
                 onclick={() => themeManager.setTheme(theme.id)}

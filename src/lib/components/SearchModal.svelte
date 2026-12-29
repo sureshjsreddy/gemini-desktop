@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type { SearchResult } from "$lib/types";
+  import type { SearchResult } from "#lib/types.ts";
   import { Search, X, MessageSquare } from "lucide-svelte";
-  import ModalShell from "$lib/components/ModalShell.svelte";
-  import { parseHighlightSnippet } from "$lib/utils/mentionFilter";
+  import ModalShell from "#lib/components/ModalShell.svelte";
+  import { parseHighlightSnippet } from "#lib/utils/mentionFilter.ts";
 
   let {
     isOpen = false,

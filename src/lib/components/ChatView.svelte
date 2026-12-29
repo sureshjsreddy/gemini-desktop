@@ -17,28 +17,28 @@
     ContextUsageStats,
     QueuedPromptItem,
     AcpErrorNotice,
-  } from "$lib/types";
+  } from "#lib/types.ts";
   import { invoke } from "@tauri-apps/api/core";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import ToolCallGroup from "$lib/components/ToolCallGroup.svelte";
-  import { parseToolSteps, cleanMessageContent, formatDuration } from "$lib/utils/toolSteps";
-  import ToolPermissionCard from "$lib/components/ToolPermissionCard.svelte";
-  import DebugDoctorBanner from "$lib/components/DebugDoctorBanner.svelte";
-  import ChatPromptComposer from "$lib/components/ChatPromptComposer.svelte";
-  import { modalManager } from "$lib/modal.svelte";
-  import EngineSwitcher from "$lib/components/EngineSwitcher.svelte";
-  import { engineStore } from "$lib/stores/engineStore.svelte";
-  import { getEffectiveModel } from "$lib/utils/engineModels";
-  import { formatTokenCount, estimateSessionFallbackTokens } from "$lib/utils/contextUsage";
-  import Tooltip from "$lib/components/Tooltip.svelte";
-  import { renderMarkdown, renderStreamingMarkdown } from "$lib/markdown";
+  import ToolCallGroup from "#lib/components/ToolCallGroup.svelte";
+  import { parseToolSteps, cleanMessageContent, formatDuration } from "#lib/utils/toolSteps.ts";
+  import ToolPermissionCard from "#lib/components/ToolPermissionCard.svelte";
+  import DebugDoctorBanner from "#lib/components/DebugDoctorBanner.svelte";
+  import ChatPromptComposer from "#lib/components/ChatPromptComposer.svelte";
+  import { modalManager } from "#lib/modal.svelte.ts";
+  import EngineSwitcher from "#lib/components/EngineSwitcher.svelte";
+  import { engineStore } from "#lib/stores/engineStore.svelte.ts";
+  import { getEffectiveModel } from "#lib/utils/engineModels.ts";
+  import { formatTokenCount, estimateSessionFallbackTokens } from "#lib/utils/contextUsage.ts";
+  import Tooltip from "#lib/components/Tooltip.svelte";
+  import { renderMarkdown, renderStreamingMarkdown } from "#lib/markdown.ts";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { dialogManager } from "$lib/dialog.svelte";
-  import { getModeConfig } from "$lib/utils/approvalModes";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
+  import { getModeConfig } from "#lib/utils/approvalModes.ts";
   import {
     evaluateEscEscRewind,
     extractConversationId,
-  } from "$lib/utils/markdownMath";
+  } from "#lib/utils/markdownMath.ts";
   import {
     Download,
     Sparkles,
@@ -1070,7 +1070,7 @@
         {/if}
 
         {#each visibleMessages as msg, i (msg.id)}
-          {@const absIdx = msgWindowOffset + i}
+          {const absIdx = $derived(msgWindowOffset + i)}
           <div
             data-user-turn-idx={msg.role === "user" ? absIdx : undefined}
             class="flex gap-3.5 {msg.role === 'user' ? 'justify-end' : 'justify-start'}"
@@ -1135,11 +1135,11 @@
               </Tooltip>
             </div>
           {:else}
-            {@const toolSteps = parseToolSteps(msg)}
-            {@const msgMilestones = messageMilestones?.[msg.id] || []}
-            {@const cleanContent = cleanMessageContent(msg.content, toolSteps.length > 0)}
-            {@const turnDurationMs = getTurnDurationMs(absIdx, msg)}
-            {@const msgThought = messageThoughts?.[msg.id]}
+            {const toolSteps = $derived(parseToolSteps(msg))}
+            {const msgMilestones = $derived(messageMilestones?.[msg.id] || [])}
+            {const cleanContent = $derived(cleanMessageContent(msg.content, toolSteps.length > 0))}
+            {const turnDurationMs = $derived(getTurnDurationMs(absIdx, msg))}
+            {const msgThought = $derived(messageThoughts?.[msg.id])}
 
             {#if msgThought && msgThought.text}
               <div class="mb-3 rounded-lg border border-subtle/80 bg-surface/60 overflow-hidden text-xs">
@@ -1300,7 +1300,7 @@
           {/if}
 
           {#if streamingThoughtText}
-            {@const liveExpanded = expandedThinkingMap["__live__"] ?? false}
+            {const liveExpanded = $derived(expandedThinkingMap["__live__"] ?? false)}
             <div class="mb-3 rounded-lg border border-purple-500/30 bg-purple-500/5 overflow-hidden text-xs">
               <button
                 type="button"
@@ -1508,14 +1508,14 @@
 
   <!-- Terminal Drawer (lazy-loaded on first open) -->
   {#if hasOpenedTerminal || showTerminalDrawer}
-    {#await import("$lib/components/TerminalDrawer.svelte") then { default: TerminalDrawer }}
+    {#await import("#lib/components/TerminalDrawer.svelte") then { default: TerminalDrawer }}
       <TerminalDrawer bind:isOpen={showTerminalDrawer} {workspace} {activeEngine} />
     {/await}
   {/if}
 
   <!-- Session Changes & Visual Diff Modal (lazy-loaded on open) -->
   {#if isChangesModalOpen}
-    {#await import("$lib/components/SessionChangesModal.svelte") then { default: SessionChangesModal }}
+    {#await import("#lib/components/SessionChangesModal.svelte") then { default: SessionChangesModal }}
       <SessionChangesModal
         isOpen={isChangesModalOpen}
         changes={sessionChanges}

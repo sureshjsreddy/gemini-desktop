@@ -1,9 +1,9 @@
 <script lang="ts">
-  import type { PromptTemplate, Workspace, GeneratedSkillResult } from "$lib/types";
+  import type { PromptTemplate, Workspace, GeneratedSkillResult } from "#lib/types.ts";
   import { X, BookOpen, Sparkles, Save, Copy, Check } from "lucide-svelte";
-  import ModalShell from "$lib/components/ModalShell.svelte";
+  import ModalShell from "#lib/components/ModalShell.svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { dialogManager } from "$lib/dialog.svelte";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
 
   let {
     isOpen = false,

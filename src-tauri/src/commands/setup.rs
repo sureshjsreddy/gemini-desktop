@@ -895,6 +895,29 @@ pub fn get_cli_binary_version(bin_path: &std::path::Path) -> Option<String> {
     })
 }
 
+/// Formats a failure message for `agy models` (aligned with `agy 1.6.5+` emitting
+/// ANSI-stripped single-line permission-denied errors on stderr instead of timing out).
+pub fn format_agy_models_failure(stdout: &str, stderr: &str, exit_success: bool) -> String {
+    let clean_err = crate::commands::strip_ansi_and_control_chars(stderr)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !clean_err.is_empty() {
+        return clean_err;
+    }
+    if !exit_success {
+        let clean_out = crate::commands::strip_ansi_and_control_chars(stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !clean_out.is_empty() {
+            return clean_out;
+        }
+        return "agy models command failed.".to_string();
+    }
+    "No models returned from agy models.".to_string()
+}
+
 #[tauri::command]
 pub async fn discover_gemini_models(
     state: State<'_, AppState>,
@@ -942,6 +965,7 @@ pub async fn discover_gemini_models(
             };
 
             let stdout_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let stderr_str = String::from_utf8_lossy(&output.stderr).trim().to_string();
             let parsed = parse_cli_models_json(&stdout_str);
             if !parsed.is_empty() {
                 let ver_str = cli_version.as_deref().map(|v| format!(" (v{})", v.trim_start_matches('v'))).unwrap_or_default();
@@ -957,7 +981,7 @@ pub async fn discover_gemini_models(
             Ok(CliModelDiscoveryResult {
                 supported: false,
                 models: Vec::new(),
-                message: "No models returned from agy models.".to_string(),
+                message: format_agy_models_failure(&stdout_str, &stderr_str, output.status.success()),
                 engine: Some("agy".to_string()),
                 cli_version,
             })
@@ -1358,9 +1382,12 @@ for ($i = 0; $i -lt $count; $i++) {
                 Ok(out) if out.status.success() => {
                     // Keep the desktop app's own process environment in sync immediately too
                     for (key, val_opt) in &plan {
-                        match val_opt {
-                            Some(v) => std::env::set_var(key, v),
-                            None => std::env::remove_var(key),
+                        // SAFETY: User-initiated env sync on Windows (SetEnvironmentVariableW is OS-synchronized).
+                        unsafe {
+                            match val_opt {
+                                Some(v) => std::env::set_var(key, v),
+                                None => std::env::remove_var(key),
+                            }
                         }
                     }
 
@@ -1512,7 +1539,10 @@ pub async fn add_cli_to_user_path(engine: String) -> Result<PathAddResult, Strin
                     if out.status.success() {
                         if let Ok(curr_proc_path) = std::env::var("PATH") {
                             let updated_proc_path = format!("{};{}", target_dir_str, curr_proc_path);
-                            std::env::set_var("PATH", updated_proc_path);
+                            // SAFETY: User-initiated PATH update on Windows (SetEnvironmentVariableW is OS-synchronized).
+                            unsafe {
+                                std::env::set_var("PATH", updated_proc_path);
+                            }
                         }
                         crate::process_manager::invalidate_cli_path_cache();
 
@@ -2683,6 +2713,30 @@ mod tests {
         assert_eq!(models[0].name.as_deref(), Some("Gemini 3.8 Flash (High)"));
         assert_eq!(models[1].id, "claude-sonnet-4-6");
         assert_eq!(models[2].id, "gpt-oss-120b-medium");
+    }
+
+    #[test]
+    fn test_format_agy_models_failure_strips_ansi_and_surfaces_stderr() {
+        assert_eq!(
+            format_agy_models_failure(
+                "",
+                "\x1b[31mPermission denied:\n  model catalog disabled\x1b[0m",
+                false
+            ),
+            "Permission denied: model catalog disabled"
+        );
+        assert_eq!(
+            format_agy_models_failure("Auth\nrequired", "", false),
+            "Auth required"
+        );
+        assert_eq!(
+            format_agy_models_failure("", "", false),
+            "agy models command failed."
+        );
+        assert_eq!(
+            format_agy_models_failure("", "", true),
+            "No models returned from agy models."
+        );
     }
 
     #[test]

@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { TreeNode, GitFileItem } from "$lib/types";
-  import Tooltip from "$lib/components/Tooltip.svelte";
-  import { getFileIconMeta } from "$lib/utils/fileIcons";
-  import { isNodeVisible } from "$lib/utils/fileFilters";
-  import { getGitStatusBadge } from "$lib/utils/gitStatus";
-  import ExplorerTreeRow from "$lib/components/ExplorerTreeRow.svelte";
+  import type { TreeNode, GitFileItem } from "#lib/types.ts";
+  import Tooltip from "#lib/components/Tooltip.svelte";
+  import { getFileIconMeta } from "#lib/utils/fileIcons.ts";
+  import { isNodeVisible } from "#lib/utils/fileFilters.ts";
+  import { getGitStatusBadge } from "#lib/utils/gitStatus.ts";
+  import ExplorerTreeRow from "#lib/components/ExplorerTreeRow.svelte";
   import {
     Folder,
     FolderOpen,

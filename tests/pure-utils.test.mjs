@@ -15,6 +15,7 @@ import {
 } from "../src/lib/utils/engineModels.ts";
 import { parseDebugError } from "../src/lib/utils/debugParser.ts";
 import { isHiddenOrIgnored, isNodeVisible } from "../src/lib/utils/fileFilters.ts";
+import { getFileIconMeta } from "../src/lib/utils/fileIcons.ts";
 import {
   buildMcpPresets,
   PINNED_AKBO_CLI_VERSION,
@@ -1712,4 +1713,22 @@ test("agy 1.6.4 alignment helpers: MCP URL/header guards, ask_question queue ded
     true,
   );
   assert.equal(hasAlternateModelFamily([], "gemini-helium-high"), true);
+});
+
+test("fileIcons: recognizes HEIC and HEIF image extensions (agy 1.6.5+)", () => {
+  assert.deepEqual(getFileIconMeta({ name: "photo.heic" }), {
+    type: "image",
+    color: "#c084fc",
+    badge: "IMG",
+  });
+  assert.deepEqual(getFileIconMeta({ name: "PHOTO.HEIF" }), {
+    type: "image",
+    color: "#c084fc",
+    badge: "IMG",
+  });
+  assert.deepEqual(getFileIconMeta({ name: "avatar.webp" }), {
+    type: "image",
+    color: "#c084fc",
+    badge: "IMG",
+  });
 });

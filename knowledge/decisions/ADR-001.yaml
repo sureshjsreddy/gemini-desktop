@@ -1,9 +1,9 @@
 id: ADR-001
 type: decision_record
-title: Selection of Tauri v2 with Rust and SvelteKit 2
+title: Selection of Tauri v2 with Rust and SvelteKit 3
 domain: decisions
 status: accepted
-version: 1.1.0
+version: 1.2.0
 authority:
   level: official
   confidence: high
@@ -14,14 +14,14 @@ applies_to:
   - decisions
   - src-tauri/Cargo.toml
   - package.json
-  - svelte.config.js
+  - vite.config.js
   - src-tauri/src/lib.rs
 
 context:
   "Needed a lightweight native Windows desktop client with instant startup, low RAM usage, and Win32 Job Object control."
 
 decision:
-  "Selected Tauri v2 (Rust backend) + static SvelteKit 2 / Svelte 5 frontend over Electron or Python GUI frameworks."
+  "Selected Tauri v2 (Rust 2024 edition backend) + static SvelteKit 3 / Svelte 5 / TypeScript 7 frontend over Electron or Python GUI frameworks."
 
 consequences:
   positive:

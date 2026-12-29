@@ -13,8 +13,8 @@
     McpRuntimeDiagnostics,
     GeminiExtensionInfo,
     Workspace,
-  } from "$lib/types";
-  import { dialogManager } from "$lib/dialog.svelte";
+  } from "#lib/types.ts";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
   import {
     X,
     Plus,
@@ -35,9 +35,9 @@
     CheckCircle2,
     AlertCircle,
   } from "lucide-svelte";
-  import Tooltip from "$lib/components/Tooltip.svelte";
-  import ModalShell from "$lib/components/ModalShell.svelte";
-  import { PINNED_AKBO_CLI_VERSION, isAkboCliVersionOutdated } from "$lib/utils/mcpPresets";
+  import Tooltip from "#lib/components/Tooltip.svelte";
+  import ModalShell from "#lib/components/ModalShell.svelte";
+  import { PINNED_AKBO_CLI_VERSION, isAkboCliVersionOutdated } from "#lib/utils/mcpPresets.ts";
 
   let {
     isOpen = false,
@@ -814,19 +814,19 @@
                   </span>
                 {/if}
                 {#if (validationResult.errors?.length ?? 0) > 0}
-                  {@const errCount = validationResult.errors?.length ?? 0}
+                  {const errCount = $derived(validationResult.errors?.length ?? 0)}
                   <span class="px-1.5 py-0.5 rounded text-[10px] bg-rose-500/20 text-rose-300">
                     {errCount} error{errCount === 1 ? "" : "s"}
                   </span>
                 {/if}
                 {#if (validationResult.warnings?.length ?? 0) > 0}
-                  {@const warnCount = validationResult.warnings?.length ?? 0}
+                  {const warnCount = $derived(validationResult.warnings?.length ?? 0)}
                   <span class="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-300">
                     {warnCount} warning{warnCount === 1 ? "" : "s"}
                   </span>
                 {/if}
                 {#if (validationResult.notes?.length ?? 0) > 0}
-                  {@const noteCount = validationResult.notes?.length ?? 0}
+                  {const noteCount = $derived(validationResult.notes?.length ?? 0)}
                   <span class="px-1.5 py-0.5 rounded text-[10px] bg-sky-500/20 text-sky-300">
                     {noteCount} note{noteCount === 1 ? "" : "s"}
                   </span>
@@ -847,7 +847,7 @@
               </button>
             </div>
             {#if validationResult.components}
-              {@const c = validationResult.components}
+              {const c = $derived(validationResult.components)}
               <div class="flex items-center flex-wrap gap-1.5 text-[10px] font-mono opacity-90">
                 {#each [
                   ["skill", c.skills],
@@ -996,7 +996,7 @@
                           </span>
                         {/if}
                         {#if plugin.hooks && plugin.hooks.length > 0}
-                          {@const pluginKey = `${plugin.name}@${plugin.source || ''}`}
+                          {const pluginKey = $derived(`${plugin.name}@${plugin.source || ''}`)}
                           <button
                             type="button"
                             onclick={() => (expandedHooksPluginKey = expandedHooksPluginKey === pluginKey ? null : pluginKey)}
@@ -1366,7 +1366,7 @@
 
               <div class="grid grid-cols-1 gap-3">
                 {#each CURATED_CATALOG as item (item.id)}
-                  {@const isInstalled = plugins.some((p) => p.name === item.id)}
+                  {const isInstalled = $derived(plugins.some((p) => p.name === item.id))}
                   <div class="p-4 rounded-xl border border-theme-default bg-surface flex items-start justify-between gap-4">
                     <div class="space-y-1 min-w-0">
                       <div class="flex items-center gap-2">

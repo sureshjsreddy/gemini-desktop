@@ -98,6 +98,8 @@ export function getFileIconMeta(item: FileLikeItem): FileIconMeta {
     case "svg":
     case "ico":
     case "webp":
+    case "heic":
+    case "heif":
       return { type: "image", color: "#c084fc", badge: "IMG" };
     default:
       return { type: "text", color: "#94a3b8", badge: "" };

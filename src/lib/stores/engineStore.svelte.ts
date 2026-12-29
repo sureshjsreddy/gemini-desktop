@@ -6,8 +6,8 @@ import type {
   EngineDescriptor,
   GeminiEnvStatus,
   PathAddResult,
-} from "$lib/types";
-import { getEffectiveModel as getEffectiveModelHelper } from "$lib/utils/engineModels";
+} from "#lib/types.ts";
+import { getEffectiveModel as getEffectiveModelHelper } from "#lib/utils/engineModels.ts";
 
 const ACTIVE_ENGINE_STORAGE_KEY = "gemini_desktop_active_engine";
 

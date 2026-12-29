@@ -7,7 +7,7 @@ import type {
   GeminiEnvStatus,
   UserEnvSyncRequest,
   UserEnvVarStatus,
-} from "$lib/types";
+} from "#lib/types.ts";
 
 export interface AuthDraftSnapshot {
   authMode: GeminiAuthMode;

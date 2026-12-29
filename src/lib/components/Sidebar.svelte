@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { Workspace, Session } from "$lib/types";
-  import { themeManager } from "$lib/theme.svelte";
+  import type { Workspace, Session } from "#lib/types.ts";
+  import { themeManager } from "#lib/theme.svelte.ts";
   import {
     Plus,
     Search,
@@ -25,9 +25,9 @@
     Package,
     Bot,
   } from "lucide-svelte";
-  import Tooltip from "$lib/components/Tooltip.svelte";
-  import { engineStore } from "$lib/stores/engineStore.svelte";
-  import { APP_VERSION_FALLBACK } from "$lib/version";
+  import Tooltip from "#lib/components/Tooltip.svelte";
+  import { engineStore } from "#lib/stores/engineStore.svelte.ts";
+  import { APP_VERSION_FALLBACK } from "#lib/version.ts";
 
   let {
     isOpen = false,

@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type { Workspace, Session, CliEngine } from "$lib/types";
-  import ModalShell from "$lib/components/ModalShell.svelte";
-  import { themeManager, THEMES, type ThemeId } from "$lib/theme.svelte";
-  import { engineStore } from "$lib/stores/engineStore.svelte";
+  import type { Workspace, Session, CliEngine } from "#lib/types.ts";
+  import ModalShell from "#lib/components/ModalShell.svelte";
+  import { themeManager, THEMES, type ThemeId } from "#lib/theme.svelte.ts";
+  import { engineStore } from "#lib/stores/engineStore.svelte.ts";
   import {
     Search,
     X,
@@ -407,8 +407,8 @@
           </div>
         {:else}
           {#each filteredItems as item, idx (item.id)}
-            {@const Icon = item.icon}
-            {@const isSelected = idx === selectedIndex}
+            {const Icon = $derived(item.icon)}
+            {const isSelected = $derived(idx === selectedIndex)}
             <button
               type="button"
               onclick={() => item.action()}

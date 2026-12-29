@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { SessionFileChange, SessionHandoffSummaryResult } from "$lib/types";
-  import { renderMarkdown } from "$lib/markdown";
+  import type { SessionFileChange, SessionHandoffSummaryResult } from "#lib/types.ts";
+  import { renderMarkdown } from "#lib/markdown.ts";
   import {
     X,
     FileDiff,
@@ -17,10 +17,10 @@
     Copy,
     Sparkles,
   } from "lucide-svelte";
-  import DiffViewer from "$lib/components/DiffViewer.svelte";
-  import ModalShell from "$lib/components/ModalShell.svelte";
-  import Tooltip from "$lib/components/Tooltip.svelte";
-  import { resolveWorkspaceFilePath } from "$lib/utils/diffViewer";
+  import DiffViewer from "#lib/components/DiffViewer.svelte";
+  import ModalShell from "#lib/components/ModalShell.svelte";
+  import Tooltip from "#lib/components/Tooltip.svelte";
+  import { resolveWorkspaceFilePath } from "#lib/utils/diffViewer.ts";
   import { invoke } from "@tauri-apps/api/core";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
@@ -369,7 +369,7 @@
             </div>
             <div class="flex-1 overflow-y-auto p-2 space-y-1">
               {#each changes as item (item.file_path)}
-                {@const isSelected = selectedFilePath === item.file_path}
+                {const isSelected = $derived(selectedFilePath === item.file_path)}
                 <div
                   role="button"
                   tabindex="0"

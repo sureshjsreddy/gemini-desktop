@@ -11,7 +11,7 @@ Do **not** preload `knowledge/index.yaml` or bulk-read unrelated KB units upfron
 - **Note:** Requires `akbo-cli@3.7.0+` and `--central` on `search`/`context`/`impact` so caches stay in `~/.akb/central-pool` (never commit `.akb/`). `akbo` indexes Rust, `.ts`/`.js` (including exported arrow/function expressions), `.svelte` `<script>` components/imports, and Tauri `invoke()` RPC calls; use normal search/read for `.svelte` HTML template markup.
 
 ## Core Invariants
-- **Stack:** Tauri v2 (Rust) + SvelteKit 2 (Svelte 5 runes, `adapter-static`) + local SQLite FTS5 (`gemini_desktop.db`).
+- **Stack:** Tauri v2 (Rust 2024) + SvelteKit 3 (Svelte 5 runes, `adapter-static` v4) + local SQLite FTS5 (`gemini_desktop.db`).
 - **Dual-Engine & Safety:** Global `active_cli_engine` (`gemini` vs `agy`) with isolated configs (`~/.gemini/settings.json` vs `~/.gemini/antigravity-cli/settings.json`). Spawned CLI/child processes require Win32 Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), ACP tool permission gating, and EDR-safe CWDs (never `%TEMP%` or `C:\Program Files`).
 - **Verification Gate:** Pass `npm test`, `npm run check` (0 errors, 0 warnings), `cargo test --lib`, and `akbo validate . -j` (if `knowledge/` changed). For native desktop builds/releases, always run `npm run tauri build` (never stop at `npm run build`).
 <!-- akbo:end -->

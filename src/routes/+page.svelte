@@ -20,21 +20,21 @@
     QueuedPromptItem,
     TurnMilestoneStep,
     AcpErrorNotice,
-  } from "$lib/types";
-  import { finalizeThinkingDurationMs } from "$lib/utils/toolSteps";
-  import { notifyBackgroundTaskComplete, setupNotificationActionListener } from "$lib/utils/notifications";
-  import { pruneSessionRecords, clearLocalSessionMilestones } from "$lib/utils/sessionCleanup";
-  import Sidebar from "$lib/components/Sidebar.svelte";
-  import ChatView from "$lib/components/ChatView.svelte";
-  import SolutionExplorer from "$lib/components/SolutionExplorer.svelte";
-  import UpdateNotificationBanner from "$lib/components/UpdateNotificationBanner.svelte";
-  import { themeManager } from "$lib/theme.svelte";
-  import { dialogManager } from "$lib/dialog.svelte";
-  import { modalManager } from "$lib/modal.svelte";
-  import { engineStore } from "$lib/stores/engineStore.svelte";
-  import { debugDoctorStore } from "$lib/stores/debugDoctorStore.svelte";
-  import { createAcpEventBridge } from "$lib/stores/acpBridge";
-  import { getAppVersion, APP_VERSION_FALLBACK } from "$lib/version";
+  } from "#lib/types.ts";
+  import { finalizeThinkingDurationMs } from "#lib/utils/toolSteps.ts";
+  import { notifyBackgroundTaskComplete, setupNotificationActionListener } from "#lib/utils/notifications.ts";
+  import { pruneSessionRecords, clearLocalSessionMilestones } from "#lib/utils/sessionCleanup.ts";
+  import Sidebar from "#lib/components/Sidebar.svelte";
+  import ChatView from "#lib/components/ChatView.svelte";
+  import SolutionExplorer from "#lib/components/SolutionExplorer.svelte";
+  import UpdateNotificationBanner from "#lib/components/UpdateNotificationBanner.svelte";
+  import { themeManager } from "#lib/theme.svelte.ts";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
+  import { modalManager } from "#lib/modal.svelte.ts";
+  import { engineStore } from "#lib/stores/engineStore.svelte.ts";
+  import { debugDoctorStore } from "#lib/stores/debugDoctorStore.svelte.ts";
+  import { createAcpEventBridge } from "#lib/stores/acpBridge.ts";
+  import { getAppVersion, APP_VERSION_FALLBACK } from "#lib/version.ts";
   import {
     hasAlternateModelFamily,
     resolveDualEngineSlashPromptExpansion,
@@ -42,8 +42,8 @@
     sanitizeModelForEngine,
     saveRememberedWorkspaceModel,
     shouldAutoTitleFromPrompt,
-  } from "$lib/utils/engineModels";
-  import { formatAttachmentFallbackLabel } from "$lib/utils/mentionFilter";
+  } from "#lib/utils/engineModels.ts";
+  import { formatAttachmentFallbackLabel } from "#lib/utils/mentionFilter.ts";
 
   const LAST_WORKSPACE_KEY = "gemini_desktop_last_workspace_id";
 
@@ -1225,7 +1225,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
       }}
     />
     {#if modalManager.isOpen("rewind")}
-      {#await import("$lib/components/RewindModal.svelte") then { default: RewindModal }}
+      {#await import("#lib/components/RewindModal.svelte") then { default: RewindModal }}
         <RewindModal
           isOpen={true}
           workspace={activeWorkspace}
@@ -1273,7 +1273,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
 
   <!-- Modals Consolidated with modalManager (lazy-loaded chunks) -->
   {#if modalManager.isOpen("search")}
-    {#await import("$lib/components/SearchModal.svelte") then { default: SearchModal }}
+    {#await import("#lib/components/SearchModal.svelte") then { default: SearchModal }}
       <SearchModal
         isOpen={true}
         onClose={() => modalManager.close()}
@@ -1289,7 +1289,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
   {/if}
 
   {#if modalManager.isOpen("workspace")}
-    {#await import("$lib/components/WorkspaceModal.svelte") then { default: WorkspaceModal }}
+    {#await import("#lib/components/WorkspaceModal.svelte") then { default: WorkspaceModal }}
       <WorkspaceModal
         isOpen={true}
         {activeWorkspace}
@@ -1303,7 +1303,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
   {/if}
 
   {#if modalManager.isOpen("templates")}
-    {#await import("$lib/components/TemplatesModal.svelte") then { default: TemplatesModal }}
+    {#await import("#lib/components/TemplatesModal.svelte") then { default: TemplatesModal }}
       <TemplatesModal
         isOpen={true}
         templates={promptTemplates}
@@ -1317,7 +1317,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
   {/if}
 
   {#if modalManager.isOpen("theme")}
-    {#await import("$lib/components/ThemeModal.svelte") then { default: ThemeModal }}
+    {#await import("#lib/components/ThemeModal.svelte") then { default: ThemeModal }}
       <ThemeModal
         isOpen={true}
         onClose={() => modalManager.close()}
@@ -1326,7 +1326,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
   {/if}
 
   {#if modalManager.isOpen("mcp")}
-    {#await import("$lib/components/McpModal.svelte") then { default: McpModal }}
+    {#await import("#lib/components/McpModal.svelte") then { default: McpModal }}
       <McpModal
         isOpen={true}
         {activeWorkspace}
@@ -1337,7 +1337,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
   {/if}
 
   {#if modalManager.isOpen("plugins")}
-    {#await import("$lib/components/PluginsModal.svelte") then { default: PluginsModal }}
+    {#await import("#lib/components/PluginsModal.svelte") then { default: PluginsModal }}
       <PluginsModal
         isOpen={true}
         {activeEngine}
@@ -1348,7 +1348,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
   {/if}
 
   {#if modalManager.isOpen("agents")}
-    {#await import("$lib/components/AgentsModal.svelte") then { default: AgentsModal }}
+    {#await import("#lib/components/AgentsModal.svelte") then { default: AgentsModal }}
       <AgentsModal
         isOpen={true}
         {activeWorkspace}
@@ -1370,7 +1370,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
   {/if}
 
   {#if modalManager.isOpen("cli-setup")}
-    {#await import("$lib/components/CliSetupModal.svelte") then { default: CliSetupModal }}
+    {#await import("#lib/components/CliSetupModal.svelte") then { default: CliSetupModal }}
       <CliSetupModal
         isOpen={true}
         {envStatus}
@@ -1387,7 +1387,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
   {/if}
 
   {#if modalManager.isOpen("cli-settings")}
-    {#await import("$lib/components/CliSettingsModal.svelte") then { default: CliSettingsModal }}
+    {#await import("#lib/components/CliSettingsModal.svelte") then { default: CliSettingsModal }}
       <CliSettingsModal
         isOpen={true}
         {activeWorkspace}
@@ -1400,7 +1400,7 @@ Keep this summary dense, structured, and actionable so it serves as our clean wo
   {/if}
 
   {#if modalManager.isOpen("palette")}
-    {#await import("$lib/components/CommandPaletteModal.svelte") then { default: CommandPaletteModal }}
+    {#await import("#lib/components/CommandPaletteModal.svelte") then { default: CommandPaletteModal }}
       <CommandPaletteModal
         isOpen={true}
         {workspaces}

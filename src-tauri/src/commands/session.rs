@@ -197,8 +197,47 @@ fn parse_u16_be(b: &[u8]) -> u16 {
     u16::from_be_bytes([b[0], b[1]])
 }
 
-/// Inspects encoded image headers (PNG, JPEG, GIF, WebP) without external image crates,
+fn is_valid_heif_ftyp(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return false;
+    }
+    let box_size = parse_u32_be(&bytes[0..4]) as usize;
+    let end = if box_size >= 12 {
+        box_size.min(bytes.len())
+    } else {
+        bytes.len()
+    };
+    let is_heif_brand = |b: &[u8]| {
+        matches!(
+            b,
+            b"heic"
+                | b"heix"
+                | b"hevc"
+                | b"hevx"
+                | b"heim"
+                | b"heis"
+                | b"hevm"
+                | b"hevs"
+                | b"mif1"
+                | b"msf1"
+        )
+    };
+    if is_heif_brand(&bytes[8..12]) {
+        return true;
+    }
+    let mut offset = 16usize;
+    while offset + 4 <= end {
+        if is_heif_brand(&bytes[offset..offset + 4]) {
+            return true;
+        }
+        offset += 4;
+    }
+    false
+}
+
+/// Inspects encoded image headers (PNG, JPEG, GIF, WebP, HEIC/HEIF) without external image crates,
 /// rejecting truncated headers or dimensions exceeding `max_dim` (aligned with agy 1.5.21's 32,768px cap).
+/// For HEIC/HEIF (aligned with agy 1.6.5+), validates the ISO-BMFF `ftyp` container brand and returns `(0, 0)`.
 pub fn check_image_dimensions_within_limit(
     bytes: &[u8],
     mime: &str,
@@ -206,6 +245,13 @@ pub fn check_image_dimensions_within_limit(
 ) -> Result<(u32, u32), String> {
     if bytes.len() < 10 {
         return Err("Image file is truncated or too small".to_string());
+    }
+
+    if mime == "image/heic" || mime == "image/heif" || is_valid_heif_ftyp(bytes) {
+        if is_valid_heif_ftyp(bytes) {
+            return Ok((0, 0));
+        }
+        return Err("Invalid or truncated HEIC/HEIF header".to_string());
     }
 
     let dims: (u32, u32) = if mime == "image/png" || bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -399,6 +445,8 @@ fn build_attachment_acp_block_checked(
         "jpg" | "jpeg" => Some("image/jpeg"),
         "webp" => Some("image/webp"),
         "gif" => Some("image/gif"),
+        "heic" => Some("image/heic"),
+        "heif" => Some("image/heif"),
         _ => None,
     };
 
@@ -2176,9 +2224,35 @@ mod tests {
         webp.extend_from_slice(&h_m1[..3]);
         assert_eq!(check_image_dimensions_within_limit(&webp, "image/webp", 32_768).unwrap(), (320, 240));
 
-        // CSV, PDF blob, and audio block generation gated by AgentCapabilitiesState
+        // Valid HEIC / HEIF ISO-BMFF ftyp headers (agy 1.6.5+)
+        let mut heic = Vec::new();
+        heic.extend_from_slice(&20u32.to_be_bytes());
+        heic.extend_from_slice(b"ftypheic");
+        heic.extend_from_slice(&0u32.to_be_bytes());
+        heic.extend_from_slice(b"mif1");
+        assert_eq!(check_image_dimensions_within_limit(&heic, "image/heic", 32_768).unwrap(), (0, 0));
+
+        let mut heif_compat = Vec::new();
+        heif_compat.extend_from_slice(&20u32.to_be_bytes());
+        heif_compat.extend_from_slice(b"ftypmp41");
+        heif_compat.extend_from_slice(&0u32.to_be_bytes());
+        heif_compat.extend_from_slice(b"heix");
+        assert_eq!(check_image_dimensions_within_limit(&heif_compat, "image/heif", 32_768).unwrap(), (0, 0));
+        assert!(check_image_dimensions_within_limit(b"not-a-valid-heic-file", "image/heic", 32_768).is_err());
+
+        // CSV, PDF blob, audio, and HEIC image block generation gated by AgentCapabilitiesState
         let tmp_dir = std::env::temp_dir().join(format!("gemini_desktop_mm_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
+        let heic_path = tmp_dir.join("photo.heic");
+        std::fs::write(&heic_path, &heic).unwrap();
+        let mut img_caps = crate::acp_client::AgentCapabilitiesState::default();
+        img_caps.supports_image = true;
+        let heic_block = build_attachment_acp_block(
+            &PromptAttachment { path: heic_path.to_string_lossy().to_string(), mime_type: None, name: None },
+            &img_caps,
+        ).expect("heic attachment should serialize when image capability is enabled");
+        assert_eq!(heic_block["type"], "image");
+        assert_eq!(heic_block["mimeType"], "image/heic");
         let csv_path = tmp_dir.join("metrics.csv");
         let pdf_path = tmp_dir.join("spec.pdf");
         let mp3_path = tmp_dir.join("voice.mp3");

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { dialogManager } from "$lib/dialog.svelte";
-import type { FileSnippetResult, ParsedDebugError } from "$lib/types";
-import { parseDebugError } from "$lib/utils/debugParser";
+import { dialogManager } from "#lib/dialog.svelte.ts";
+import type { FileSnippetResult, ParsedDebugError } from "#lib/types.ts";
+import { parseDebugError } from "#lib/utils/debugParser.ts";
 
 export interface VsSelectionContext {
   SelectedText?: string;

@@ -1,5 +1,5 @@
-import type { TerminalContextSnippet } from "$lib/types";
-import { MAX_TERMINAL_ATTACH_BYTES, truncateTerminalContext } from "$lib/utils/mentionFilter";
+import type { TerminalContextSnippet } from "#lib/types.ts";
+import { MAX_TERMINAL_ATTACH_BYTES, truncateTerminalContext } from "#lib/utils/mentionFilter.ts";
 
 class TerminalContextStore {
   snippets = $state<TerminalContextSnippet[]>([]);

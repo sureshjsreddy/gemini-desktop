@@ -3,7 +3,7 @@ import type {
   PlanStepStatus,
   ToolExecutionStep,
   TurnMilestoneStep,
-} from "$lib/types";
+} from "#lib/types.ts";
 
 export interface SubagentStepMeta {
   actionKind: "invoke" | "define" | "message" | "manage" | "swarm" | "workflow";

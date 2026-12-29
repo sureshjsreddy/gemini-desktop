@@ -5,9 +5,9 @@
     GitFileItem,
     GitPreflightReport,
     GitDiffReviewReport,
-  } from "$lib/types";
+  } from "#lib/types.ts";
   import { invoke } from "@tauri-apps/api/core";
-  import { renderMarkdown } from "$lib/markdown";
+  import { renderMarkdown } from "#lib/markdown.ts";
   import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
   import {
     GitBranch,
@@ -42,15 +42,15 @@
     AtSign,
     CheckCircle2,
   } from "lucide-svelte";
-  import Tooltip from "$lib/components/Tooltip.svelte";
-  import { dialogManager } from "$lib/dialog.svelte";
-  import { resolveWorkspaceFilePath } from "$lib/utils/diffViewer";
-  import { getFileIconMeta } from "$lib/utils/fileIcons";
+  import Tooltip from "#lib/components/Tooltip.svelte";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
+  import { resolveWorkspaceFilePath } from "#lib/utils/diffViewer.ts";
+  import { getFileIconMeta } from "#lib/utils/fileIcons.ts";
   import {
     getGitStatusBadge,
     splitGitFilePath,
     toWorkspaceRelativeGitPath,
-  } from "$lib/utils/gitStatus";
+  } from "#lib/utils/gitStatus.ts";
 
   let {
     workspace = null,
@@ -1102,8 +1102,8 @@
 
   <!-- Right-Click Context Menu -->
   {#if contextMenu}
-    {@const menuBadge = getGitStatusBadge(contextMenu.item.status)}
-    {@const menuFileMeta = splitGitFilePath(contextMenu.item.path)}
+    {const menuBadge = $derived(getGitStatusBadge(contextMenu.item.status))}
+    {const menuFileMeta = $derived(splitGitFilePath(contextMenu.item.path))}
     <div
       class="fixed z-50 bg-surface-elevated border border-theme-default rounded-lg shadow-2xl py-1 w-56 text-xs text-primary-theme backdrop-blur-md"
       style="left: {Math.min(contextMenu.x, window.innerWidth - 235)}px; top: {Math.min(contextMenu.y, window.innerHeight - 330)}px;"
@@ -1270,9 +1270,9 @@
 </div>
 
 {#snippet gitFileRow(item: GitFileItem, isStaged: boolean)}
-  {@const badge = getGitStatusBadge(item.status)}
-  {@const fileMeta = splitGitFilePath(item.path)}
-  {@const iconMeta = getFileIconMeta({ name: fileMeta.name })}
+  {const badge = $derived(getGitStatusBadge(item.status))}
+  {const fileMeta = $derived(splitGitFilePath(item.path))}
+  {const iconMeta = $derived(getFileIconMeta({ name: fileMeta.name }))}
 
   <div
     role="button"

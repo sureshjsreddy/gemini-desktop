@@ -1,4 +1,4 @@
-import type { ContextUsageStats, TurnUsageStats } from "$lib/types";
+import type { ContextUsageStats, TurnUsageStats } from "#lib/types.ts";
 
 export const DEFAULT_CONTEXT_WINDOW = 1_000_000;
 

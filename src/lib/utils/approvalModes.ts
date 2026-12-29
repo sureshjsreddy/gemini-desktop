@@ -1,4 +1,4 @@
-import type { ApprovalMode } from "$lib/types";
+import type { ApprovalMode } from "#lib/types.ts";
 import { Zap, Rocket, Shield, BookOpen } from "lucide-svelte";
 
 export interface ApprovalModeConfig {

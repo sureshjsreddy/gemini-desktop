@@ -16,13 +16,13 @@
     AgentCapabilitiesState,
     PowerToolStatus,
     PowerToolInstallResult,
-  } from "$lib/types";
-  import { modalManager } from "$lib/modal.svelte";
-  import EngineSwitcher from "$lib/components/EngineSwitcher.svelte";
-  import CliPathStatusBanner from "$lib/components/CliPathStatusBanner.svelte";
-  import ModalShell from "$lib/components/ModalShell.svelte";
-  import { engineStore } from "$lib/stores/engineStore.svelte";
-  import { isSafeHttpsUrl } from "$lib/utils/acpErrors";
+  } from "#lib/types.ts";
+  import { modalManager } from "#lib/modal.svelte.ts";
+  import EngineSwitcher from "#lib/components/EngineSwitcher.svelte";
+  import CliPathStatusBanner from "#lib/components/CliPathStatusBanner.svelte";
+  import ModalShell from "#lib/components/ModalShell.svelte";
+  import { engineStore } from "#lib/stores/engineStore.svelte.ts";
+  import { isSafeHttpsUrl } from "#lib/utils/acpErrors.ts";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import {
     type AuthDraftSnapshot,
@@ -31,7 +31,7 @@
     buildUserEnvComparison,
     evaluateConnectionDiagnostics,
     isValidVertexLocation,
-  } from "$lib/utils/cliSetup";
+  } from "#lib/utils/cliSetup.ts";
   import {
     Terminal,
     Key,
@@ -1520,7 +1520,7 @@
                 <!-- Live Variable Comparison Grid -->
                 <div class="space-y-1.5">
                   {#each userEnvComparison.rows as row (row.name)}
-                    {@const badge = formatEnvBadge(row.state)}
+                    {const badge = $derived(formatEnvBadge(row.state))}
                     <div class="px-2.5 py-1.5 rounded bg-surface-elevated border border-subtle/80 flex items-center justify-between gap-2 text-[11px]">
                       <div class="flex items-center gap-2 min-w-0">
                         <code class="font-mono font-medium text-primary-theme shrink-0">{row.name}</code>
@@ -1819,7 +1819,7 @@
             {/if}
 
             {#if activeEngine === "agy"}
-              {@const displayedUsage = usageReport?.success ? usageReport : lastKnownUsageReport}
+              {const displayedUsage = $derived(usageReport?.success ? usageReport : lastKnownUsageReport)}
               <div class="p-4 rounded-lg bg-surface border border-purple-500/25 space-y-3">
                 <div class="flex items-center justify-between gap-3">
                   <div>
@@ -1843,7 +1843,7 @@
                 </div>
 
                 {#if usageReport && !usageReport.success && usageReport.error}
-                  {@const usageActionUrl = extractHttpsUrlFromText(usageReport.error)}
+                  {const usageActionUrl = $derived(extractHttpsUrlFromText(usageReport.error))}
                   <div class="p-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-300 text-xs flex items-start gap-2">
                     <AlertCircle size={14} class="text-rose-400 shrink-0 mt-0.5" />
                     <div class="min-w-0 space-y-1.5">
@@ -1897,9 +1897,9 @@
                           {:else}
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                               {#each grp.buckets as bucket}
-                                {@const hasFraction = typeof bucket.remainingFraction === "number" && Number.isFinite(bucket.remainingFraction)}
-                                {@const hasAmount = typeof bucket.remainingAmount === "number" && Number.isFinite(bucket.remainingAmount)}
-                                {@const pct = hasFraction ? Math.max(0, Math.min(100, Math.round((bucket.remainingFraction as number) * 100))) : null}
+                                {const hasFraction = $derived(typeof bucket.remainingFraction === "number" && Number.isFinite(bucket.remainingFraction))}
+                                {const hasAmount = $derived(typeof bucket.remainingAmount === "number" && Number.isFinite(bucket.remainingAmount))}
+                                {const pct = $derived(hasFraction ? Math.max(0, Math.min(100, Math.round((bucket.remainingFraction as number) * 100))) : null)}
                                 <div class="p-2.5 rounded-lg bg-app border border-subtle space-y-1.5">
                                   <div class="flex items-center justify-between gap-2 text-xs">
                                     <span class="font-medium text-primary-theme truncate">{bucket.name}</span>
@@ -2012,7 +2012,7 @@
 
               <div class="grid grid-cols-1 gap-2">
                 {#each powerTools as tool (tool.id)}
-                  {@const isBusy = installingPowerToolId === tool.id}
+                  {const isBusy = $derived(installingPowerToolId === tool.id)}
                   <div class="p-2.5 rounded-lg border border-subtle bg-app/50 flex items-start justify-between gap-3">
                     <div class="min-w-0 space-y-0.5">
                       <div class="flex items-center gap-2 flex-wrap">

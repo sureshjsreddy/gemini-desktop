@@ -1,4 +1,4 @@
-import type { AcpErrorNotice } from "$lib/types";
+import type { AcpErrorNotice } from "#lib/types.ts";
 
 export function isSafeHttpsUrl(raw: unknown): raw is string {
   if (typeof raw !== "string") return false;

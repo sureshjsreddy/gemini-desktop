@@ -1,4 +1,4 @@
-import type { Workspace } from "$lib/types";
+import type { Workspace } from "#lib/types.ts";
 
 /**
  * Normalizes optional workspace fields into consistent defaults for editing and dirty comparison.

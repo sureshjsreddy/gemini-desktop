@@ -1,4 +1,4 @@
-import type { ParsedDebugError, FileSnippetResult } from "$lib/types";
+import type { ParsedDebugError, FileSnippetResult } from "#lib/types.ts";
 
 /**
  * Extracts the file name from a Windows or Unix file path

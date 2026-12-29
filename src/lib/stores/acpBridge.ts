@@ -14,16 +14,16 @@ import type {
   ToolPermissionPayload,
   TurnUsageStats,
   Workspace,
-} from "$lib/types";
-import { parseAcpErrorNotice } from "$lib/utils/acpErrors";
-import { mergeContextUsage, mergeTurnUsage } from "$lib/utils/contextUsage";
-import { notifyBackgroundTaskComplete } from "$lib/utils/notifications";
-import { enqueueToolPermission, shouldAutoApproveInAutoEdit } from "$lib/utils/permissionDiffs";
+} from "#lib/types.ts";
+import { parseAcpErrorNotice } from "#lib/utils/acpErrors.ts";
+import { mergeContextUsage, mergeTurnUsage } from "#lib/utils/contextUsage.ts";
+import { notifyBackgroundTaskComplete } from "#lib/utils/notifications.ts";
+import { enqueueToolPermission, shouldAutoApproveInAutoEdit } from "#lib/utils/permissionDiffs.ts";
 import {
   beginThinkingSegment,
   normalizeAcpPlanEntries,
   pauseThinkingSegment,
-} from "$lib/utils/toolSteps";
+} from "#lib/utils/toolSteps.ts";
 
 export interface AcpBridgeDeps {
   getStreamStates: () => Record<string, SessionStreamState>;

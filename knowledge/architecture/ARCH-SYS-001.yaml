@@ -3,7 +3,7 @@ type: architecture_standard
 title: Tauri v2 Native Desktop & SvelteKit Hybrid Architecture
 domain: architecture
 status: approved
-version: 1.2.0
+version: 1.3.0
 authority:
   level: official
   confidence: high
@@ -16,12 +16,13 @@ applies_to:
   - src-tauri/src/main.rs
   - src-tauri/Cargo.toml
   - src-tauri/tauri.conf.json
-  - svelte.config.js
+  - vite.config.js
+  - tsconfig.json
   - package.json
   - src/routes/**
 
 rule:
-  "Gemini Desktop is a Tauri v2 native desktop app: static SvelteKit 2 SPA (`@sveltejs/adapter-static` -> `build/`) paired with an async Rust backend managing OS processes, SQLite storage, and CLI ACP bridges."
+  "Gemini Desktop is a Tauri v2 native desktop app: static SvelteKit 3 SPA (`@sveltejs/adapter-static` v4 -> `build/`, configured inside `vite.config.js` with `#lib/*` subpath imports) paired with an async Rust 2024 edition backend managing OS processes, SQLite storage, and CLI ACP bridges."
 
 do:
   - "Keep frontend static (`adapter-static` with `fallback: 'index.html'`)."

@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { TreeNode, GitFileItem } from "$lib/types";
-  import { getGitStatusBadge } from "$lib/utils/gitStatus";
+  import type { TreeNode, GitFileItem } from "#lib/types.ts";
+  import { getGitStatusBadge } from "#lib/utils/gitStatus.ts";
   import {
     Paperclip,
     AtSign,
@@ -43,7 +43,7 @@
 </script>
 
 {#if contextMenu}
-  {@const gitBadge = gitItem ? getGitStatusBadge(gitItem.status) : null}
+  {const gitBadge = $derived(gitItem ? getGitStatusBadge(gitItem.status) : null)}
 
   <!-- Backdrop to close context menu -->
   <div

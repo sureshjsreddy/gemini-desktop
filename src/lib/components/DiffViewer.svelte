@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Info } from "lucide-svelte";
-  import { parseUnifiedDiff } from "$lib/utils/diffViewer";
+  import { parseUnifiedDiff } from "#lib/utils/diffViewer.ts";
 
   let {
     diffText = "",

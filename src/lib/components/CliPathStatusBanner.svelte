@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { engineStore } from "$lib/stores/engineStore.svelte";
+  import { engineStore } from "#lib/stores/engineStore.svelte.ts";
   import { Globe, Check, CheckCircle2, AlertCircle } from "lucide-svelte";
 
   let {

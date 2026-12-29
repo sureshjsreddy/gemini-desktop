@@ -10,7 +10,7 @@
     AgentSaveScope,
     SuggestedAgentDraft,
     SuggestWorkspaceAgentsResult,
-  } from "$lib/types";
+  } from "#lib/types.ts";
   import {
     NATIVE_ANTIGRAVITY_AGENT_TOOLS,
     evaluateAkboGate,
@@ -19,11 +19,11 @@
     buildSavePayloadFromSuggestion,
     getCachedWorkspaceSuggestions,
     setCachedWorkspaceSuggestions,
-  } from "$lib/utils/agentSuggestions";
-  import { PINNED_AKBO_CLI_VERSION } from "$lib/utils/mcpPresets";
-  import { dialogManager } from "$lib/dialog.svelte";
-  import ModalShell from "$lib/components/ModalShell.svelte";
-  import Tooltip from "$lib/components/Tooltip.svelte";
+  } from "#lib/utils/agentSuggestions.ts";
+  import { PINNED_AKBO_CLI_VERSION } from "#lib/utils/mcpPresets.ts";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
+  import ModalShell from "#lib/components/ModalShell.svelte";
+  import Tooltip from "#lib/components/Tooltip.svelte";
   import {
     Bot,
     Plus,
@@ -752,8 +752,8 @@
       {:else}
         <div class="grid grid-cols-1 gap-3">
           {#each filteredPersonas as p (`${p.name}::${p.source}`)}
-            {@const isCurrent = activePersonaName.toLowerCase() === p.name.toLowerCase()}
-            {@const canEditFile = !!p.filePath && (p.scope === "workspace" || p.scope === "global")}
+            {const isCurrent = $derived(activePersonaName.toLowerCase() === p.name.toLowerCase())}
+            {const canEditFile = $derived(!!p.filePath && (p.scope === "workspace" || p.scope === "global"))}
             <div
               class="p-4 rounded-xl border transition-all flex flex-col gap-2.5 {isCurrent
                 ? 'border-accent-theme/60 bg-accent-theme/5'
@@ -1005,9 +1005,9 @@
               </div>
             </div>
           {:else if suggestResult}
-            {@const unsavedSelectedCount = suggestResult.suggestions.filter(
+            {const unsavedSelectedCount = $derived(suggestResult.suggestions.filter(
               (d) => selectedDraftNames.includes(d.name) && !savedDraftNames.includes(d.name),
-            ).length}
+            ).length)}
             <div class="flex items-center justify-between gap-2 flex-wrap px-1">
               <div class="flex items-center gap-2 flex-wrap text-[11px] text-secondary-theme">
                 <span class="font-mono px-2 py-0.5 rounded bg-surface border border-subtle">
@@ -1041,14 +1041,14 @@
 
             <div class="grid grid-cols-1 gap-3">
               {#each suggestResult.suggestions as draft (draft.name)}
-                {@const currentScope = resolveSuggestedSaveScope(
+                {const currentScope = $derived(resolveSuggestedSaveScope(
                   draftScopes[draft.name],
                   draft.recommendedScope,
                   Boolean(activeWorkspace?.path),
-                )}
-                {@const isSaved = savedDraftNames.includes(draft.name)}
-                {@const isChecked = selectedDraftNames.includes(draft.name)}
-                {@const isPromptOpen = expandedPromptNames.includes(draft.name)}
+                ))}
+                {const isSaved = $derived(savedDraftNames.includes(draft.name))}
+                {const isChecked = $derived(selectedDraftNames.includes(draft.name))}
+                {const isPromptOpen = $derived(expandedPromptNames.includes(draft.name))}
                 <div
                   class="p-4 rounded-xl border transition-all space-y-2.5 {isSaved
                     ? 'border-emerald-500/40 bg-emerald-500/5'
@@ -1284,7 +1284,7 @@
           <div class="text-xs font-medium text-primary-theme">Permitted Tools (<code class="font-mono text-[11px]">tools:</code>)</div>
           <div class="flex items-center gap-1.5 flex-wrap">
             {#each COMMON_TOOLS as tool}
-              {@const checked = formTools.includes(tool)}
+              {const checked = $derived(formTools.includes(tool))}
               <button
                 type="button"
                 onclick={() => toggleTool(tool)}

@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { engineStore } from "$lib/stores/engineStore.svelte";
-  import type { CliEngine } from "$lib/types";
+  import { engineStore } from "#lib/stores/engineStore.svelte.ts";
+  import type { CliEngine } from "#lib/types.ts";
   import { ChevronDown, Check } from "lucide-svelte";
 
   let {

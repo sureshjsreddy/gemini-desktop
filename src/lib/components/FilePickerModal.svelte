@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { WorkspaceFileEntry } from "$lib/types";
+  import type { WorkspaceFileEntry } from "#lib/types.ts";
   import {
     Search,
     X,
@@ -12,9 +12,9 @@
     Eye,
     EyeOff,
   } from "lucide-svelte";
-  import Tooltip from "$lib/components/Tooltip.svelte";
-  import { isHiddenOrIgnored } from "$lib/utils/fileFilters";
-  import { getFileIconColor } from "$lib/utils/fileIcons";
+  import Tooltip from "#lib/components/Tooltip.svelte";
+  import { isHiddenOrIgnored } from "#lib/utils/fileFilters.ts";
+  import { getFileIconColor } from "#lib/utils/fileIcons.ts";
 
   let {
     isOpen = false,
@@ -434,8 +434,8 @@
           </div>
         {:else}
           {#each activeItems as entry, idx (entry.relative_path)}
-            {@const isSelected = idx === selectedIndex}
-            {@const isHiddenItem = entry.name.startsWith(".")}
+            {const isSelected = $derived(idx === selectedIndex)}
+            {const isHiddenItem = $derived(entry.name.startsWith("."))}
 
             <div
               role="button"

@@ -12,15 +12,15 @@
     ContextRuleItem,
     SessionMentionMatch,
     AgyAgentPersona,
-  } from "$lib/types";
-  import FilePickerModal from "$lib/components/FilePickerModal.svelte";
-  import ChatMentionPopover from "$lib/components/ChatMentionPopover.svelte";
-  import ChatSlashPopover from "$lib/components/ChatSlashPopover.svelte";
-  import { modalManager } from "$lib/modal.svelte";
-  import { engineStore } from "$lib/stores/engineStore.svelte";
-  import { terminalContextStore } from "$lib/stores/terminalContextStore.svelte";
-  import Tooltip from "$lib/components/Tooltip.svelte";
-  import { dialogManager } from "$lib/dialog.svelte";
+  } from "#lib/types.ts";
+  import FilePickerModal from "#lib/components/FilePickerModal.svelte";
+  import ChatMentionPopover from "#lib/components/ChatMentionPopover.svelte";
+  import ChatSlashPopover from "#lib/components/ChatSlashPopover.svelte";
+  import { modalManager } from "#lib/modal.svelte.ts";
+  import { engineStore } from "#lib/stores/engineStore.svelte.ts";
+  import { terminalContextStore } from "#lib/stores/terminalContextStore.svelte.ts";
+  import Tooltip from "#lib/components/Tooltip.svelte";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
   import { invoke } from "@tauri-apps/api/core";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import {
@@ -48,19 +48,19 @@
     Command,
     ListChecks,
   } from "lucide-svelte";
-  import { parseDebugError } from "$lib/utils/debugParser";
-  import { resolvePromptHistoryNavigation } from "$lib/utils/promptHistory";
+  import { parseDebugError } from "#lib/utils/debugParser.ts";
+  import { resolvePromptHistoryNavigation } from "#lib/utils/promptHistory.ts";
   import {
     buildMentionOptions,
     composePromptWithContextChips,
     normalizeAttachUrl,
-  } from "$lib/utils/mentionFilter";
+  } from "#lib/utils/mentionFilter.ts";
   import {
     supportsAcpUsageCommand,
     getDirectModalSlashActionIds,
     resolveDirectSubmitSlashCommand,
-  } from "$lib/utils/engineModels";
-  import type { ParsedDebugError } from "$lib/types";
+  } from "#lib/utils/engineModels.ts";
+  import type { ParsedDebugError } from "#lib/types.ts";
   import { tick, onMount } from "svelte";
 
   let {
@@ -1276,7 +1276,7 @@
   export async function handleDroppedFiles(fileList: FileList | File[]) {
     const files = Array.from(fileList);
     for (const file of files) {
-      if (file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(file.name)) {
+      if (file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|svg|heic|heif)$/i.test(file.name)) {
         await handleImagePaste(file);
       } else {
         const filePath = (file as any).path as string | undefined;
@@ -1419,7 +1419,7 @@
               <Bot size={12} class="text-indigo-400 shrink-0" />
             {:else if att.kind === "url"}
               <Globe size={12} class="text-sky-400 shrink-0" />
-            {:else if att.previewUrl || att.name.match(/\.(png|jpe?g|gif|webp|bmp)$/i)}
+            {:else if att.previewUrl || att.name.match(/\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i)}
               {#if att.previewUrl}
                 <img src={att.previewUrl} alt={att.name} class="w-4 h-4 object-cover rounded shrink-0 border border-subtle" />
               {:else}

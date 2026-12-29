@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type { ParsedDebugError, FileSnippetResult, QuickExplainResult } from "$lib/types";
-  import { formatDebugPrompt } from "$lib/utils/debugParser";
+  import type { ParsedDebugError, FileSnippetResult, QuickExplainResult } from "#lib/types.ts";
+  import { formatDebugPrompt } from "#lib/utils/debugParser.ts";
   import { invoke } from "@tauri-apps/api/core";
-  import { renderMarkdown } from "$lib/markdown";
+  import { renderMarkdown } from "#lib/markdown.ts";
   import {
     Bug,
     Sparkles,

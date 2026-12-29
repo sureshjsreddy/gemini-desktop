@@ -1,11 +1,11 @@
 <script lang="ts">
-  import type { ToolExecutionStep } from "$lib/types";
+  import type { ToolExecutionStep } from "#lib/types.ts";
   import {
     resolveHumanFriendlyTitle,
     formatDuration,
     stripToolEmojiPrefix,
     extractSubagentMeta,
-  } from "$lib/utils/toolSteps";
+  } from "#lib/utils/toolSteps.ts";
   import {
     ChevronRight,
     CheckCircle2,

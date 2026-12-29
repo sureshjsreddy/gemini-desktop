@@ -210,8 +210,8 @@ fn walk_search_dir(
     }
 
     // Abort traversal if cancelled or superseded by newer search
-    if let Some((gen, id)) = cancellation {
-        if gen.load(Ordering::Relaxed) != id {
+    if let Some((generation, id)) = cancellation {
+        if generation.load(Ordering::Relaxed) != id {
             return;
         }
     }
@@ -224,8 +224,8 @@ fn walk_search_dir(
     let mut subdirs = Vec::new();
 
     for entry in read_dir.flatten() {
-        if let Some((gen, id)) = cancellation {
-            if gen.load(Ordering::Relaxed) != id {
+        if let Some((generation, id)) = cancellation {
+            if generation.load(Ordering::Relaxed) != id {
                 return;
             }
         }

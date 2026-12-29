@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { ToolExecutionStep, TurnMilestoneStep } from "$lib/types";
-  import ToolCallNode from "$lib/components/ToolCallNode.svelte";
+  import type { ToolExecutionStep, TurnMilestoneStep } from "#lib/types.ts";
+  import ToolCallNode from "#lib/components/ToolCallNode.svelte";
   import {
     formatDuration,
     buildLiveWorkFocus,
@@ -10,7 +10,7 @@
     extractImpactChips,
     extractTodoMilestonesFromToolStep,
     isTodoMetaStep,
-  } from "$lib/utils/toolSteps";
+  } from "#lib/utils/toolSteps.ts";
   import {
     ChevronRight,
     CheckCircle2,
@@ -380,7 +380,7 @@
       {/if}
 
       {#if liveFocus}
-        {@const FocusIcon = getFocusIcon(liveFocus.category)}
+        {const FocusIcon = $derived(getFocusIcon(liveFocus.category))}
         <div class="px-3 py-2 flex items-center justify-between gap-2">
           <div class="flex items-center gap-2 min-w-0 flex-1">
             {#if liveFocus.category === "other" && !liveFocus.target}

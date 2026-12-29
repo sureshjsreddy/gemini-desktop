@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ToolPermissionPayload } from "$lib/types";
+  import type { ToolPermissionPayload } from "#lib/types.ts";
   import {
     extractPermissionPreviewData,
     extractAutoReviewEscalationTrigger,
@@ -7,7 +7,7 @@
     collectPermissionPaths,
     isSensitivePermissionPath,
     restrictsPersistentPermissionGrant,
-  } from "$lib/utils/permissionDiffs";
+  } from "#lib/utils/permissionDiffs.ts";
   import {
     CheckCircle,
     XCircle,

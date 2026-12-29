@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { Session, Message, Workspace } from "$lib/types";
-  import { modalManager } from "$lib/modal.svelte";
-  import { dialogManager } from "$lib/dialog.svelte";
+  import type { Session, Message, Workspace } from "#lib/types.ts";
+  import { modalManager } from "#lib/modal.svelte.ts";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
   import { RotateCcw, History, Clock, X, CheckCircle2, AlertTriangle, FileCode2, MessageSquare } from "lucide-svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import ModalShell from "$lib/components/ModalShell.svelte";
+  import ModalShell from "#lib/components/ModalShell.svelte";
 
   let {
     isOpen = false,
@@ -173,8 +173,8 @@
             <span class="text-muted-theme font-mono text-[10px]">Total Turns: {turns.length}</span>
           </div>
           {#each turns as turn, idx (turn.id)}
-            {@const isSelected = targetId === turn.id}
-            {@const willBeRemoved = turnsToRemove.some(t => t.id === turn.id)}
+            {const isSelected = $derived(targetId === turn.id)}
+            {const willBeRemoved = $derived(turnsToRemove.some(t => t.id === turn.id))}
             <button
               type="button"
               onclick={() => (targetId = turn.id)}

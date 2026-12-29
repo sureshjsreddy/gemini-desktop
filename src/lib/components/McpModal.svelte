@@ -1,13 +1,13 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import type { Workspace, McpServerConfig, McpConfigResponse } from "$lib/types";
-  import { dialogManager } from "$lib/dialog.svelte";
+  import type { Workspace, McpServerConfig, McpConfigResponse } from "#lib/types.ts";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
   import {
     buildMcpPresets,
     validateMcpHttpUrl,
     findInvalidMcpHeaders,
     type McpPreset,
-  } from "$lib/utils/mcpPresets";
+  } from "#lib/utils/mcpPresets.ts";
   import {
     X,
     Plus,
@@ -23,8 +23,8 @@
     Info,
     RefreshCw,
   } from "lucide-svelte";
-  import Tooltip from "$lib/components/Tooltip.svelte";
-  import ModalShell from "$lib/components/ModalShell.svelte";
+  import Tooltip from "#lib/components/Tooltip.svelte";
+  import ModalShell from "#lib/components/ModalShell.svelte";
 
   let {
     isOpen = false,

@@ -6,7 +6,7 @@ import type {
   SessionMentionMatch,
   TerminalContextSnippet,
   WorkspaceFileEntry,
-} from "$lib/types";
+} from "#lib/types.ts";
 
 export const MAX_TERMINAL_ATTACH_BYTES = 8192;
 

@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type { UpdateInfo } from "$lib/types";
+  import type { UpdateInfo } from "#lib/types.ts";
   import { invoke } from "@tauri-apps/api/core";
   import { openPath } from "@tauri-apps/plugin-opener";
-  import { dialogManager } from "$lib/dialog.svelte";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
   import { Sparkles, Terminal, Copy, Check, ExternalLink, X } from "lucide-svelte";
 
   let {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { MentionOption } from "$lib/types";
+  import type { MentionOption } from "#lib/types.ts";
   import {
     X,
     GitBranch,

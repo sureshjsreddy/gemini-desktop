@@ -8,8 +8,8 @@
     AgyConversationOpResult,
     GeminiRuntimeInsights,
     Workspace,
-  } from "$lib/types";
-  import { dialogManager } from "$lib/dialog.svelte";
+  } from "#lib/types.ts";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
   import {
     Sliders,
     Zap,
@@ -32,11 +32,11 @@
     ShieldAlert,
     Palette,
   } from "lucide-svelte";
-  import Tooltip from "$lib/components/Tooltip.svelte";
-  import EngineSwitcher from "$lib/components/EngineSwitcher.svelte";
-  import CliPathStatusBanner from "$lib/components/CliPathStatusBanner.svelte";
-  import ModalShell from "$lib/components/ModalShell.svelte";
-  import { engineStore } from "$lib/stores/engineStore.svelte";
+  import Tooltip from "#lib/components/Tooltip.svelte";
+  import EngineSwitcher from "#lib/components/EngineSwitcher.svelte";
+  import CliPathStatusBanner from "#lib/components/CliPathStatusBanner.svelte";
+  import ModalShell from "#lib/components/ModalShell.svelte";
+  import { engineStore } from "#lib/stores/engineStore.svelte.ts";
 
   let {
     isOpen = false,
@@ -1215,7 +1215,7 @@
                 Analyzing Gemini CLI usage stats, themes, temp cache, and policy TOML rules...
               </div>
             {:else if insightsData}
-              {@const maxDayTokens = Math.max(...insightsData.heatmapDays.map((d) => d.tokens), 1)}
+              {const maxDayTokens = $derived(Math.max(...insightsData.heatmapDays.map((d) => d.tokens), 1))}
               <!-- 16-Week Token Activity Heatmap -->
               <div class="p-4 rounded-lg border border-theme-default bg-surface space-y-3">
                 <div class="flex items-start justify-between gap-3 flex-wrap">

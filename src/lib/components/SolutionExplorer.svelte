@@ -9,18 +9,18 @@
     AkboImpactFilesResult,
     CodeSearchMatch,
     CodeSearchReport,
-  } from "$lib/types";
-  import ExplorerContextMenu from "$lib/components/ExplorerContextMenu.svelte";
-  import ExplorerTreeRow from "$lib/components/ExplorerTreeRow.svelte";
-  import GitChangesWindow from "$lib/components/GitChangesWindow.svelte";
-  import Tooltip from "$lib/components/Tooltip.svelte";
+  } from "#lib/types.ts";
+  import ExplorerContextMenu from "#lib/components/ExplorerContextMenu.svelte";
+  import ExplorerTreeRow from "#lib/components/ExplorerTreeRow.svelte";
+  import GitChangesWindow from "#lib/components/GitChangesWindow.svelte";
+  import Tooltip from "#lib/components/Tooltip.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
-  import { dialogManager } from "$lib/dialog.svelte";
-  import { modalManager } from "$lib/modal.svelte";
-  import { getFileIconMeta } from "$lib/utils/fileIcons";
-  import { isNodeVisible } from "$lib/utils/fileFilters";
-  import { buildGitStatusMaps, getGitStatusBadge } from "$lib/utils/gitStatus";
+  import { dialogManager } from "#lib/dialog.svelte.ts";
+  import { modalManager } from "#lib/modal.svelte.ts";
+  import { getFileIconMeta } from "#lib/utils/fileIcons.ts";
+  import { isNodeVisible } from "#lib/utils/fileFilters.ts";
+  import { buildGitStatusMaps, getGitStatusBadge } from "#lib/utils/gitStatus.ts";
   import {
     RotateCw,
     ChevronsDownUp,
@@ -45,8 +45,6 @@
     FolderGit2,
     MoreHorizontal,
   } from "lucide-svelte";
-
-  export type { TreeNode };
 
   const EXPLORER_WIDTH_KEY = "gemini_explorer_width";
   const EXPLORER_TAB_KEY = "gemini_explorer_tab";
@@ -1395,7 +1393,7 @@
 
 <!-- Git Changes Visual Line Diff Modal (lazy-loaded) -->
 {#if isGitDiffModalOpen}
-  {#await import("$lib/components/SessionChangesModal.svelte") then { default: SessionChangesModal }}
+  {#await import("#lib/components/SessionChangesModal.svelte") then { default: SessionChangesModal }}
     <SessionChangesModal
       isOpen={isGitDiffModalOpen}
       changes={gitDiffChanges}
@@ -1428,14 +1426,14 @@
 
 <!-- Search Result Row Snippet (Files Only with Path Context) -->
 {#snippet searchResultRow(node: TreeNode)}
-  {@const isSelected = selectedNode?.path === node.path}
-  {@const isChecked = checkedItems.has(node.path)}
-  {@const isAttached = attachedPath === node.path}
-  {@const meta = getFileIconMeta(node)}
-  {@const isHiddenItem = node.name.startsWith(".")}
-  {@const dirPath = node.path.includes("/") ? node.path.slice(0, node.path.lastIndexOf("/")) : ""}
-  {@const gitItem = gitMaps.fileStatusMap.get(node.path)}
-  {@const gitBadge = gitItem ? getGitStatusBadge(gitItem.status) : null}
+  {const isSelected = $derived(selectedNode?.path === node.path)}
+  {const isChecked = $derived(checkedItems.has(node.path))}
+  {const isAttached = $derived(attachedPath === node.path)}
+  {const meta = $derived(getFileIconMeta(node))}
+  {const isHiddenItem = $derived(node.name.startsWith("."))}
+  {const dirPath = $derived(node.path.includes("/") ? node.path.slice(0, node.path.lastIndexOf("/")) : "")}
+  {const gitItem = $derived(gitMaps.fileStatusMap.get(node.path))}
+  {const gitBadge = $derived(gitItem ? getGitStatusBadge(gitItem.status) : null)}
 
   <div
     role="treeitem"
