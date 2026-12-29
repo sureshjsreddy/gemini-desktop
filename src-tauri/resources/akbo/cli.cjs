@@ -51,8 +51,8 @@ if (!existingDisallowed.some(d => samePath(d, resolvedPluginDir))) {
 }
 env.AKBO_DISALLOW_DIRS = existingDisallowed.join(',');
 
-// Resolve akbo-cli runner: workspace repo -> plugin-local node_modules -> global akbo -> npx pinned 3.7.0
-const PINNED_PKG = 'akbo-cli@3.7.0';
+// Resolve akbo-cli runner: workspace repo -> plugin-local node_modules -> global akbo -> npx pinned 4.0.0
+const PINNED_PKG = 'akbo-cli@4.0.0';
 let command = null;
 let args = [];
 let useShell = false;

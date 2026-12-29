@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.25.0] - 2026-12-29
+
+### Changed
+- **AKBO `v4.0.0` Plugin Bundle, Preset & Power Tools Alignment (`src-tauri/resources/akbo/`, `commands/plugins.rs`, `commands/power_tools.rs`, `src/lib/utils/mcpPresets.ts`)**:
+  - Bumped pinned `akbo-cli` from `3.7.0` to **`4.0.0`** across `AKBO_CLI_VERSION`, `PINNED_AKBO_CLI_VERSION` (`mcpPresets.ts`, propagating to `PluginsModal.svelte` and `AgentsModal.svelte`), `power_tools.rs` (`manual_cmd`), `plugin.json` manifest metadata, `cli.cjs`, `mcp.cjs`, `hooks/on-session-start.cjs`, `hooks/on-stop.cjs`, and `skills/akbo/SKILL.md` (requires Node `>=22.13.0` for built-in `node:sqlite` + FTS5 caching, git incremental invalidation, fail-fast large-repo guards, `--no-refresh`/`--stale-ok`, `--path`, and parallel WASM tree-sitter harvesting).
+  - Slimmed always-on `src-tauri/resources/akbo/akbo-rules.md` (`rules/AGENTS.md`) by ~81.5% (`4,285` chars / ~`1,071` tokens -> `794` chars / ~`198` tokens), moving full command tables, `v4.0.0` flags, unit schemas, and `observe` parameters into on-demand `skills/akbo/SKILL.md`.
+- **Fast Stop Hook & Index-Aware SessionStart Hook (`src-tauri/resources/akbo/on-stop.cjs`, `src-tauri/resources/akbo/on-session-start.cjs`)**:
+  - Added pure-JS `.git/config` `resolveProjectNameFast()` to both hooks (falling back to `git` only for `.git` worktree/submodule files) to avoid spawning `git.exe` on every hook execution.
+  - Updated `hooks/on-stop.cjs` to check `workspace/.akb` and `<pool>/.akb/sessions/.pending` (with `.checked` mtime fallback for legacy JSONL files) **before** creating pool directories or mirroring `knowledge/`, avoiding unnecessary disk walks on idle turns.
+  - Updated `hooks/on-session-start.cjs` to surface `indexed: true/false`, `indexedFiles`, and `invariants` counts from `pool-sync` (or cheap pure-Node fallback), advising agents to run `harvest` / `--path` on unindexed repos and `--no-refresh` on indexed repos.
+- **Version Alignment & Docs**: Minor bump from `0.24.1` to `0.25.0` across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`; updated `README.md`, `PROD-PLUGIN-001` (`v1.19.0`), `PROD-MCP-001` (`v1.13.0`), and `knowledge/index.yaml` (`last_updated: "2026-12-29"`).
+- **Test Coverage**: Updated `tests/pure-utils.test.mjs`, `commands/power_tools.rs`, and `commands/plugins.rs` assertions for `akbo-cli@4.0.0`, slim `rules/AGENTS.md` size/content, `.pending` marker, and `indexed`/`invariants` SessionStart reporting; added runtime assertions covering `indexed: false` / `invariants: 1`, idle Stop no-op (zero `.akb/` creation), and `.pending` dream triggering.
+
+---
+
 ## [0.24.1] - 2026-12-28
 
 ### Fixed

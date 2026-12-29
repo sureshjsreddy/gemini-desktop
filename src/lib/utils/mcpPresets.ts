@@ -1,4 +1,4 @@
-export const PINNED_AKBO_CLI_VERSION = "3.7.0";
+export const PINNED_AKBO_CLI_VERSION = "4.0.0";
 
 export interface McpPreset {
   id: string;

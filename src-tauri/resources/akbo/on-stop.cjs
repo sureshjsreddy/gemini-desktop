@@ -14,8 +14,45 @@ function wrapWinShellArg(arg) {
   return `"${String(arg).replace(/"/g, '\\"')}"`;
 }
 
-function resolveProjectName(targetDir) {
+function extractOriginRepoName(gitConfigText) {
+  const remoteMatch = gitConfigText.match(/\[remote\s+"origin"\]([\s\S]*?)(?:\r?\n\[|$)/i);
+  if (!remoteMatch) return null;
+  const urlMatch = remoteMatch[1].match(/^\s*url\s*=\s*(.+)$/im);
+  if (!urlMatch) return null;
+  const url = urlMatch[1].trim();
+  const nameMatch = url.match(/[:\/]([^\/:]+?)(\.git)?$/);
+  return nameMatch && nameMatch[1] ? nameMatch[1] : null;
+}
+
+function resolveProjectNameFast(targetDir) {
   const absTarget = path.resolve(targetDir);
+  let cur = absTarget;
+  while (true) {
+    const dotGit = path.join(cur, '.git');
+    try {
+      const st = fs.statSync(dotGit);
+      if (st.isDirectory()) {
+        const cfgPath = path.join(dotGit, 'config');
+        if (fs.existsSync(cfgPath)) {
+          const name = extractOriginRepoName(fs.readFileSync(cfgPath, 'utf-8'));
+          if (name) return name;
+        }
+        const topBase = path.basename(cur);
+        return topBase && topBase !== '.' && topBase !== '..' ? topBase : 'root';
+      }
+      if (st.isFile()) {
+        // Git worktree or submodule: fall back to git CLI
+        break;
+      }
+    } catch {}
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      const base = path.basename(absTarget);
+      return base && base !== '.' && base !== '..' ? base : 'root';
+    }
+    cur = parent;
+  }
+
   let projectName = path.basename(absTarget);
   if (fs.existsSync(absTarget)) {
     try {
@@ -42,6 +79,62 @@ function resolveProjectName(targetDir) {
     } catch {}
   }
   return projectName && projectName !== '.' && projectName !== '..' ? projectName : 'root';
+}
+
+function hasPendingObservationsFast(poolSessionsDir) {
+  if (!fs.existsSync(poolSessionsDir)) return false;
+
+  // Fast path: `.pending` marker written by `akbo observe` (>=4.0.0)
+  const pendingMarker = path.join(poolSessionsDir, '.pending');
+  if (fs.existsSync(pendingMarker)) return true;
+
+  // Legacy guard: skip full JSONL reads if no observation file is newer than `.checked`
+  const checkedMarker = path.join(poolSessionsDir, '.checked');
+  let lastCheckedMs = 0;
+  try {
+    if (fs.existsSync(checkedMarker)) {
+      lastCheckedMs = Number(fs.readFileSync(checkedMarker, 'utf-8').trim()) || 0;
+    }
+  } catch {}
+
+  let needsScan = false;
+  const filesToScan = [];
+  try {
+    for (const entry of fs.readdirSync(poolSessionsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const obsFile = path.join(poolSessionsDir, entry.name, 'observations.jsonl');
+      try {
+        const st = fs.statSync(obsFile);
+        if (st.mtimeMs > lastCheckedMs) {
+          needsScan = true;
+          filesToScan.push(obsFile);
+        }
+      } catch {}
+    }
+  } catch {
+    return false;
+  }
+
+  if (!needsScan) return false;
+
+  for (const obsFile of filesToScan) {
+    try {
+      const lines = fs.readFileSync(obsFile, 'utf-8').split('\n').filter(Boolean);
+      for (const line of lines) {
+        try {
+          const parsed = JSON.parse(line);
+          if (!parsed.status || parsed.status === 'recorded') {
+            return true;
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+
+  try {
+    fs.writeFileSync(checkedMarker, `${Date.now()}\n`, 'utf-8');
+  } catch {}
+  return false;
 }
 
 function main() {
@@ -108,22 +201,32 @@ function main() {
     centralPoolRoot = path.join(userHome, '.akb', 'central-pool');
   }
 
-  const projectName = resolveProjectName(workspacePath);
+  const projectName = resolveProjectNameFast(workspacePath);
   const targetProjectPool = explicitProjectPool && !process.env.AKBO_CENTRAL_POOL_DIR
     ? path.resolve(explicitProjectPool)
     : path.join(path.resolve(centralPoolRoot), 'projects', projectName);
+
+  const wsAkb = path.join(workspacePath, '.akb');
+  const hasWsAkb = fs.existsSync(wsAkb);
+  const poolSessions = path.join(targetProjectPool, '.akb', 'sessions');
+
+  // Fast <5ms exit when no workspace .akb needs migrating and no pending observations exist
+  if (!hasWsAkb && !hasPendingObservationsFast(poolSessions)) {
+    allowStop();
+    return;
+  }
+
   try {
     fs.mkdirSync(targetProjectPool, { recursive: true });
   } catch {}
 
   // Migrate any leftover workspace session files into central pool and purge workspace .akb
-  try {
-    const wsAkb = path.join(workspacePath, '.akb');
-    if (fs.existsSync(wsAkb)) {
+  if (hasWsAkb) {
+    try {
       const wsSessions = path.join(wsAkb, 'sessions');
-      const poolSessions = path.join(targetProjectPool, '.akb', 'sessions');
       if (fs.existsSync(wsSessions)) {
         fs.mkdirSync(poolSessions, { recursive: true });
+        let migratedAny = false;
         for (const agent of fs.readdirSync(wsSessions)) {
           const srcAgent = path.join(wsSessions, agent);
           const destAgent = path.join(poolSessions, agent);
@@ -145,18 +248,27 @@ function main() {
                 const parsed = JSON.parse(line);
                 if (!existingIds.has(parsed.id)) {
                   destLines.push(line);
+                  migratedAny = true;
                 }
               } catch {}
             }
             fs.writeFileSync(destObs, destLines.join('\n') + '\n', 'utf8');
           }
         }
+        if (migratedAny) {
+          fs.writeFileSync(path.join(poolSessions, '.pending'), `${Date.now()}\n`, 'utf-8');
+        }
       }
       fs.rmSync(wsAkb, { recursive: true, force: true });
-    }
-  } catch {}
+    } catch {}
 
-  // Mirror repo-local knowledge/ non-destructively into the central pool
+    if (!hasPendingObservationsFast(poolSessions)) {
+      allowStop();
+      return;
+    }
+  }
+
+  // Mirror repo-local knowledge/ non-destructively only when actually running dream
   try {
     const localKDir = path.join(workspacePath, 'knowledge');
     if (fs.existsSync(localKDir) && !isSameDir(workspacePath, targetProjectPool)) {
@@ -217,38 +329,10 @@ function main() {
     }
   } catch {}
 
-  // Skip spawning CLI entirely if there are no pending unconsolidated observations
-  let hasPendingObservations = false;
-  try {
-    const poolSessions = path.join(targetProjectPool, '.akb', 'sessions');
-    if (fs.existsSync(poolSessions)) {
-      for (const agent of fs.readdirSync(poolSessions)) {
-        const obsFile = path.join(poolSessions, agent, 'observations.jsonl');
-        if (!fs.existsSync(obsFile)) continue;
-        const lines = fs.readFileSync(obsFile, 'utf-8').split('\n').filter(Boolean);
-        for (const line of lines) {
-          try {
-            const parsed = JSON.parse(line);
-            if (!parsed.status || parsed.status === 'recorded') {
-              hasPendingObservations = true;
-              break;
-            }
-          } catch {}
-        }
-        if (hasPendingObservations) break;
-      }
-    }
-  } catch {}
-
-  if (!hasPendingObservations) {
-    allowStop();
-    return;
-  }
-
   // Run dreaming exclusively in targetProjectPool
   try {
     const stageFlag = stageOnly ? '--stage-only' : '--auto-approve';
-    const PINNED_PKG = 'akbo-cli@3.7.0';
+    const PINNED_PKG = 'akbo-cli@4.0.0';
     const dreamArgs = ['dream', workspacePath, '--pool', targetProjectPool, stageFlag, '--json'];
 
     let cliEntry = null;
@@ -327,9 +411,9 @@ function main() {
 
     // Ensure workspace remains unpolluted (clean any stray .akb created during dream)
     try {
-      const wsAkb = path.join(workspacePath, '.akb');
-      if (fs.existsSync(wsAkb)) {
-        fs.rmSync(wsAkb, { recursive: true, force: true });
+      const wsAkbAfter = path.join(workspacePath, '.akb');
+      if (fs.existsSync(wsAkbAfter)) {
+        fs.rmSync(wsAkbAfter, { recursive: true, force: true });
       }
     } catch {}
   } catch (err) {

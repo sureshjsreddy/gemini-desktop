@@ -75,7 +75,7 @@ impl PowerToolKind {
                 win_arm64_asset_regex: "",
                 checksum_asset_regex: None,
                 is_zip: false,
-                manual_cmd: "npm install -g akbo-cli@3.7.0",
+                manual_cmd: "npm install -g akbo-cli@4.0.0",
             },
             Self::Gitleaks => PowerToolSpec {
                 id: "gitleaks",
@@ -2059,7 +2059,7 @@ mod tests {
         std::fs::write(pkg_dir.join("dist").join("cli.js"), "// standalone akbo").unwrap();
         std::fs::write(
             pkg_dir.join("package.json"),
-            r#"{"name":"akbo-cli","version":"3.7.0"}"#,
+            r#"{"name":"akbo-cli","version":"4.0.0"}"#,
         )
         .unwrap();
 

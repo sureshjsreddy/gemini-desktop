@@ -13,8 +13,45 @@ function isSameDir(a, b) {
   return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
 }
 
-function resolveProjectName(targetDir) {
+function extractOriginRepoName(gitConfigText) {
+  const remoteMatch = gitConfigText.match(/\[remote\s+"origin"\]([\s\S]*?)(?:\r?\n\[|$)/i);
+  if (!remoteMatch) return null;
+  const urlMatch = remoteMatch[1].match(/^\s*url\s*=\s*(.+)$/im);
+  if (!urlMatch) return null;
+  const url = urlMatch[1].trim();
+  const nameMatch = url.match(/[:\/]([^\/:]+?)(\.git)?$/);
+  return nameMatch && nameMatch[1] ? nameMatch[1] : null;
+}
+
+function resolveProjectNameFast(targetDir) {
   const absTarget = path.resolve(targetDir);
+  let cur = absTarget;
+  while (true) {
+    const dotGit = path.join(cur, '.git');
+    try {
+      const st = fs.statSync(dotGit);
+      if (st.isDirectory()) {
+        const cfgPath = path.join(dotGit, 'config');
+        if (fs.existsSync(cfgPath)) {
+          const name = extractOriginRepoName(fs.readFileSync(cfgPath, 'utf-8'));
+          if (name) return name;
+        }
+        const topBase = path.basename(cur);
+        return topBase && topBase !== '.' && topBase !== '..' ? topBase : 'root';
+      }
+      if (st.isFile()) {
+        // Git worktree or submodule: fall back to git CLI
+        break;
+      }
+    } catch {}
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      const base = path.basename(absTarget);
+      return base && base !== '.' && base !== '..' ? base : 'root';
+    }
+    cur = parent;
+  }
+
   let projectName = path.basename(absTarget);
   if (fs.existsSync(absTarget)) {
     try {
@@ -41,6 +78,24 @@ function resolveProjectName(targetDir) {
     } catch {}
   }
   return projectName && projectName !== '.' && projectName !== '..' ? projectName : 'root';
+}
+
+function countKnowledgeUnitFiles(dir, seenRel, baseDir = dir) {
+  if (!fs.existsSync(dir)) return;
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        countKnowledgeUnitFiles(full, seenRel, baseDir);
+      } else if (
+        entry.isFile() &&
+        (entry.name.endsWith('.yaml') || entry.name.endsWith('.yml')) &&
+        entry.name.toLowerCase() !== 'index.yaml'
+      ) {
+        seenRel.add(path.relative(baseDir, full).replace(/\\/g, '/').toLowerCase());
+      }
+    }
+  } catch {}
 }
 
 function quickMirrorLocalKnowledge(targetDir, targetPoolDir) {
@@ -196,7 +251,7 @@ function main() {
       syncSummary = JSON.parse(out);
     } catch {}
   } else {
-    // Fast pure-Node fallback mirror without spawning npx
+    // Fast pure-Node fallback mirror without spawning npx or git.exe
     const userHome = process.env.USERPROFILE || process.env.HOME || '';
     const cfgPath = path.join(userHome, '.gemini', 'config', 'akbo_pool.json');
     let centralRoot = process.env.AKBO_CENTRAL_POOL_DIR || '';
@@ -207,21 +262,52 @@ function main() {
       } catch {}
     }
     if (!centralRoot) centralRoot = path.join(userHome, '.akb', 'central-pool');
-    const targetPool = path.join(path.resolve(centralRoot), 'projects', resolveProjectName(workspacePath));
+    const targetPool = path.join(path.resolve(centralRoot), 'projects', resolveProjectNameFast(workspacePath));
     quickMirrorLocalKnowledge(workspacePath, targetPool);
-    syncSummary = { poolDir: targetPool, writable: true, offlineBinaryMissing: true };
+
+    const seenUnits = new Set();
+    countKnowledgeUnitFiles(path.join(workspacePath, 'knowledge'), seenUnits);
+    countKnowledgeUnitFiles(path.join(targetPool, 'knowledge'), seenUnits);
+    const cacheDir = path.join(targetPool, '.akb', 'caches');
+    let hasSqlite = false;
+    try {
+      if (fs.existsSync(cacheDir)) {
+        hasSqlite = fs.readdirSync(cacheDir).some(f => f.endsWith('.sqlite'));
+      }
+    } catch {}
+    syncSummary = {
+      poolDir: targetPool,
+      writable: true,
+      indexed: hasSqlite,
+      indexedFiles: 0,
+      invariantsCount: seenUnits.size,
+      offlineBinaryMissing: true
+    };
   }
 
-  const poolNote = syncSummary && syncSummary.poolDir
-    ? ` (pool: ${syncSummary.poolDir}, writable: ${syncSummary.writable !== false}${syncSummary.writable === false && syncSummary.writeError ? ` [${syncSummary.writeError}]` : ''})`
-    : '';
+  const parts = [];
+  if (syncSummary && syncSummary.poolDir) parts.push(`pool: ${syncSummary.poolDir}`);
+  if (syncSummary) parts.push(`writable: ${syncSummary.writable !== false}${syncSummary.writable === false && syncSummary.writeError ? ` [${syncSummary.writeError}]` : ''}`);
+  if (syncSummary && typeof syncSummary.indexed === 'boolean') {
+    parts.push(syncSummary.indexed ? `indexed: true${syncSummary.indexedFiles ? ` (${syncSummary.indexedFiles} files)` : ''}` : 'indexed: false');
+  }
+  if (syncSummary && typeof syncSummary.invariantsCount === 'number') {
+    parts.push(`invariants: ${syncSummary.invariantsCount}`);
+  }
+  const poolNote = parts.length > 0 ? ` (${parts.join(', ')})` : '';
+  const indexHint =
+    syncSummary && syncSummary.indexed === false
+      ? ' CKG index not built yet: run "harvest" (or pass --path <subfolder>) before calling search/context/impact.'
+      : syncSummary && syncSummary.indexed === true
+        ? ' Tip: pass --no-refresh on read-only CLI lookups.'
+        : '';
   const offlineHint = syncSummary && syncSummary.offlineBinaryMissing
-    ? ' Note: install akbo-cli@3.7.0 locally in Plugins -> AKBO for offline speed.'
+    ? ' Note: install akbo-cli@4.0.0 locally in Plugins -> AKBO for offline speed.'
     : '';
 
   const message =
     `AKBO CLI fallback: node "${cliWrapper}" <cmd> "${workspacePath}"${poolNote}. ` +
-    `Use akbo_* MCP tools if present; otherwise activate skill "akbo" (skills/akbo/SKILL.md).${offlineHint}`;
+    `Use akbo_* MCP tools if present; otherwise activate skill "akbo" (skills/akbo/SKILL.md).${indexHint}${offlineHint}`;
 
   process.stdout.write(JSON.stringify({
     injectSteps: [

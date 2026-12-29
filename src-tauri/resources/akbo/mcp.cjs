@@ -232,7 +232,7 @@ if (isPluginFallback) {
   env.AKBO_POOL_DIR = pinnedProjectPool;
 }
 
-const PINNED_PKG = 'akbo-cli@3.7.0';
+const PINNED_PKG = 'akbo-cli@4.0.0';
 let command = 'npx';
 let args = pinnedProjectPool
   ? ['-y', PINNED_PKG, 'mcp', workspacePath, '--pool', pinnedProjectPool]
